@@ -34,6 +34,86 @@ const CACHE_TTL: Duration = Duration::from_secs(3);
 const SIGNATURE_NAME: &str = "module.sig";
 const SIGNATURE_SCHEMA: &str = "nai.module.signature.v1";
 
+/// Independent identity for the sandbox bridge/SDK contract. It is deliberately
+/// not the host version or the dashboard version: those move independently.
+pub(crate) const SDK_PROTOCOL: &str = "nai.module.sdk.v1";
+pub(crate) const SDK_VERSION: u32 = 1;
+
+/// Capabilities a manifest may request from the shell. This is the host/shell
+/// allowlist; an unknown value invalidates the manifest instead of being
+/// silently granted.
+pub(crate) const MODULE_CAPABILITIES: &[&str] = &[
+    "telemetry.read",
+    "telemetry.subscribe",
+    "fdc3.broadcast",
+    "fdc3.intent",
+    "investigation.read",
+    "investigation.control",
+    "workspace.config",
+    "catalog.open",
+    "ticker.read",
+    "ticker.control",
+];
+
+/// The host-side identity used to decide extension compatibility. The native
+/// host is authoritative for this decision; the dashboard must consume it.
+#[derive(Clone, Debug)]
+pub(crate) struct HostIdentity {
+    pub version: String,
+    pub dashboard_version: String,
+    pub sdk_protocol: String,
+    pub sdk_version: u32,
+    pub manifest_schema: String,
+    pub capabilities: Vec<String>,
+}
+
+impl HostIdentity {
+    pub(crate) fn production() -> Self {
+        Self {
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            dashboard_version: crate::lattice_assets::bundle_version().to_string(),
+            sdk_protocol: SDK_PROTOCOL.to_string(),
+            sdk_version: SDK_VERSION,
+            manifest_schema: MANIFEST_SCHEMA.to_string(),
+            capabilities: crate::lattice_dashboard::HOST_FEATURES
+                .iter()
+                .map(|value| (*value).to_string())
+                .collect(),
+        }
+    }
+
+    fn identity_json(&self) -> Value {
+        json!({
+            "nativeHost": self.version,
+            "dashboardBundle": self.dashboard_version,
+            "extensionSdk": {
+                "protocol": self.sdk_protocol,
+                "version": self.sdk_version,
+            },
+            "manifestSchema": self.manifest_schema,
+            "extensionPackage": "id@version",
+            "externalProductRuntime": "manifest.product",
+        })
+    }
+
+    fn host_json(&self) -> Value {
+        json!({
+            "version": self.version,
+            "dashboardVersion": self.dashboard_version,
+            "sdk": {
+                "protocol": self.sdk_protocol,
+                "version": self.sdk_version,
+            },
+            "manifestSchema": self.manifest_schema,
+            "capabilities": self.capabilities,
+            "protocolMin": 1,
+            "protocolMax": 1,
+            "storageSchema": 1,
+        })
+    }
+}
+
+
 /// Trusted extension-publisher keys. Publisher authenticity is verified with
 /// Ed25519 over the exact `module.json` bytes; this is independent of the
 /// per-file SHA-256 integrity map. Rotate by adding a new key id, never by
@@ -168,6 +248,10 @@ struct ManifestFacts {
     version: String,
     entry: String,
     files: Vec<(String, String)>,
+    min_lattice_version: String,
+    sdk_protocol: String,
+    sdk_min_version: u32,
+    required_host_capabilities: Vec<String>,
 }
 
 fn manifest_facts(manifest: &Value, dir_id: &str, dir_version: &str) -> Result<ManifestFacts, String> {
@@ -194,6 +278,71 @@ fn manifest_facts(manifest: &Value, dir_id: &str, dir_version: &str) -> Result<M
     if !safe_relative_path(entry) || !entry.ends_with(".html") {
         return Err("manifest entry must be a package-relative .html path".to_string());
     }
+    let min_lattice_version = obj
+        .get("minLatticeVersion")
+        .and_then(Value::as_str)
+        .unwrap_or("0.0.0")
+        .to_string();
+    if crate::activation::compare_versions(&min_lattice_version, &min_lattice_version).is_none() {
+        return Err("manifest minLatticeVersion must be semver".to_string());
+    }
+    let sdk_protocol = match obj.get("sdk") {
+        None => SDK_PROTOCOL.to_string(),
+        Some(sdk) => {
+            let sdk = sdk.as_object().ok_or("manifest sdk must be an object")?;
+            sdk.get("protocol")
+                .and_then(Value::as_str)
+                .unwrap_or(SDK_PROTOCOL)
+                .to_string()
+        }
+    };
+    let sdk_min_version = match obj.get("sdk").and_then(|sdk| sdk.get("minVersion")) {
+        None => SDK_VERSION,
+        Some(value) => value
+            .as_u64()
+            .filter(|value| *value <= u32::MAX as u64)
+            .map(|value| value as u32)
+            .ok_or("manifest sdk.minVersion must be a non-negative integer")?,
+    };
+    let required_host_capabilities = match obj.get("requiresHostCapabilities") {
+        None => Vec::new(),
+        Some(value) => value
+            .as_array()
+            .ok_or("manifest requiresHostCapabilities must be an array")?
+            .iter()
+            .map(|entry| {
+                entry
+                    .as_str()
+                    .filter(|entry| !entry.trim().is_empty())
+                    .map(str::to_string)
+                    .ok_or("manifest requiresHostCapabilities entries must be strings")
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+    };
+    let capabilities = obj
+        .get("capabilities")
+        .and_then(Value::as_array)
+        .ok_or("manifest capabilities is missing")?
+        .iter()
+        .map(|entry| {
+            entry
+                .as_str()
+                .filter(|entry| MODULE_CAPABILITIES.contains(entry))
+                .map(str::to_string)
+                .ok_or_else(|| "manifest requests an unknown capability".to_string())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if let Some(publisher) = obj.get("publisher").and_then(Value::as_object) {
+        let vendor_id = obj
+            .get("vendor")
+            .and_then(|value| value.get("id"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if publisher.get("vendorId").and_then(Value::as_str) != Some(vendor_id) {
+            return Err("manifest publisher.vendorId must match vendor.id".to_string());
+        }
+    }
+    let _ = capabilities;
     let integrity = obj
         .get("integrity")
         .and_then(Value::as_object)
@@ -230,6 +379,10 @@ fn manifest_facts(manifest: &Value, dir_id: &str, dir_version: &str) -> Result<M
         version: version.to_string(),
         entry: entry.to_string(),
         files,
+        min_lattice_version,
+        sdk_protocol,
+        sdk_min_version,
+        required_host_capabilities,
     })
 }
 
@@ -476,7 +629,81 @@ fn verify_publisher(
     }
 }
 
-fn module_entry(root: &Path, id: &str, version: &str, keys: &[PublisherKey]) -> Value {
+fn compatibility_report(host: &HostIdentity, facts: &ManifestFacts) -> Value {
+    let mut report = json!({
+        "state": "unresolved",
+        "reason": Value::Null,
+        "source": "host",
+        "hostVersion": host.version,
+        "requiredHostVersion": facts.min_lattice_version,
+        "sdk": {
+            "hostProtocol": host.sdk_protocol,
+            "hostVersion": host.sdk_version,
+            "requiredProtocol": facts.sdk_protocol,
+            "requiredMinVersion": facts.sdk_min_version,
+        },
+        "missingCapabilities": [],
+    });
+    if host.version.trim().is_empty() {
+        report["reason"] = Value::from("host identity is unavailable");
+        return report;
+    }
+    let Some(ordering) =
+        crate::activation::compare_versions(&host.version, &facts.min_lattice_version)
+    else {
+        report["reason"] = Value::from("host or required version is not semver");
+        return report;
+    };
+    if ordering == std::cmp::Ordering::Less {
+        report["state"] = Value::from("incompatible");
+        report["reason"] = Value::from(format!(
+            "native host {} is older than required {}",
+            host.version, facts.min_lattice_version
+        ));
+        return report;
+    }
+    if facts.sdk_protocol != host.sdk_protocol {
+        report["state"] = Value::from("incompatible");
+        report["reason"] = Value::from(format!(
+            "extension requires SDK protocol {} but host supports {}",
+            facts.sdk_protocol, host.sdk_protocol
+        ));
+        return report;
+    }
+    if facts.sdk_min_version > host.sdk_version {
+        report["state"] = Value::from("incompatible");
+        report["reason"] = Value::from(format!(
+            "extension requires SDK version {} but host supports {}",
+            facts.sdk_min_version, host.sdk_version
+        ));
+        return report;
+    }
+    let missing: Vec<String> = facts
+        .required_host_capabilities
+        .iter()
+        .filter(|capability| !host.capabilities.iter().any(|available| available == *capability))
+        .cloned()
+        .collect();
+    if !missing.is_empty() {
+        report["state"] = Value::from("incompatible");
+        report["reason"] = Value::from(format!(
+            "required host capabilities are unavailable: {}",
+            missing.join(", ")
+        ));
+        report["missingCapabilities"] = json!(missing);
+        return report;
+    }
+    report["state"] = Value::from("compatible");
+    report
+}
+
+fn module_entry(
+    root: &Path,
+    id: &str,
+    version: &str,
+    keys: &[PublisherKey],
+    host: &HostIdentity,
+) -> Value {
     let package_root = root.join(id).join(version);
     match read_manifest(&package_root) {
         Ok((manifest, bytes)) => {
@@ -485,8 +712,20 @@ fn module_entry(root: &Path, id: &str, version: &str, keys: &[PublisherKey]) -> 
                 Ok(facts) => {
                     let integrity = verify_files(&package_root, &facts);
                     let publisher = verify_publisher(&package_root, &bytes, &manifest, keys);
-                    let loadable = integrity.verified && publisher.verified;
-                    let error = integrity.error.clone().or_else(|| publisher.error.clone());
+                    let compatibility = compatibility_report(host, &facts);
+                    let compatible = compatibility["state"].as_str() == Some("compatible");
+                    let loadable = integrity.verified && publisher.verified && compatible;
+                    let error = integrity
+                        .error
+                        .clone()
+                        .or_else(|| publisher.error.clone())
+                        .or_else(|| {
+                            if compatible {
+                                None
+                            } else {
+                                compatibility["reason"].as_str().map(str::to_string)
+                            }
+                        });
                     let (name, vendor, product) = (
                         manifest.get("name").and_then(Value::as_str).unwrap_or(""),
                         manifest
@@ -507,6 +746,12 @@ fn module_entry(root: &Path, id: &str, version: &str, keys: &[PublisherKey]) -> 
                         "installedAtUnixMs": mtime_ms(&package_root),
                         "loadable": loadable,
                         "error": error,
+                        "identity": {
+                            "package": format!("{id}@{version}"),
+                            "manifestSchema": host.manifest_schema,
+                            "productRuntime": product,
+                        },
+                        "compatibility": compatibility,
                         "integrity": {
                             "algorithm": "sha256",
                             "verified": integrity.verified,
@@ -533,6 +778,20 @@ fn module_entry(root: &Path, id: &str, version: &str, keys: &[PublisherKey]) -> 
                     "installedAtUnixMs": mtime_ms(&package_root),
                     "loadable": false,
                     "error": error,
+                    "identity": {
+                        "package": format!("{id}@{version}"),
+                        "manifestSchema": host.manifest_schema,
+                        "productRuntime": Value::Null,
+                    },
+                    "compatibility": {
+                        "state": "unresolved",
+                        "reason": "manifest is invalid",
+                        "source": "host",
+                        "hostVersion": host.version,
+                        "requiredHostVersion": Value::Null,
+                        "sdk": Value::Null,
+                        "missingCapabilities": [],
+                    },
                     "integrity": {"algorithm":"sha256","verified":false,"filesChecked":0,"filesDeclared":0},
                     "publisher": {"verified": false, "keyId": Value::Null, "vendorId": Value::Null, "error": "manifest is invalid"},
                     "manifest": manifest,
@@ -550,6 +809,20 @@ fn module_entry(root: &Path, id: &str, version: &str, keys: &[PublisherKey]) -> 
             "installedAtUnixMs": mtime_ms(&package_root),
             "loadable": false,
             "error": error,
+            "identity": {
+                "package": format!("{id}@{version}"),
+                "manifestSchema": host.manifest_schema,
+                "productRuntime": Value::Null,
+            },
+            "compatibility": {
+                "state": "unresolved",
+                "reason": "manifest is unavailable",
+                "source": "host",
+                "hostVersion": host.version,
+                "requiredHostVersion": Value::Null,
+                "sdk": Value::Null,
+                "missingCapabilities": [],
+            },
             "integrity": {"algorithm":"sha256","verified":false,"filesChecked":0,"filesDeclared":0},
             "publisher": {"verified": false, "keyId": Value::Null, "vendorId": Value::Null, "error": "manifest is unavailable"},
             "manifest": Value::Null,
@@ -562,6 +835,14 @@ fn catalog_for_root(root: &Path) -> Value {
 }
 
 fn catalog_for_root_with_keys(root: &Path, keys: &[PublisherKey]) -> Value {
+    catalog_for_root_with_identity(root, keys, &HostIdentity::production())
+}
+
+fn catalog_for_root_with_identity(
+    root: &Path,
+    keys: &[PublisherKey],
+    host: &HostIdentity,
+) -> Value {
     let mut modules: Vec<Value> = Vec::new();
     let state = match std::fs::read_dir(root) {
         Ok(entries) => {
@@ -585,7 +866,7 @@ fn catalog_for_root_with_keys(root: &Path, keys: &[PublisherKey]) -> Value {
                     if !valid_version(&version) {
                         continue;
                     }
-                    modules.push(module_entry(root, &id, &version, keys));
+                    modules.push(module_entry(root, &id, &version, keys, host));
                 }
             }
             "ready"
@@ -606,6 +887,8 @@ fn catalog_for_root_with_keys(root: &Path, keys: &[PublisherKey]) -> Value {
         "schema": CATALOG_SCHEMA,
         "state": state,
         "generatedAtUnixMs": now_ms(),
+        "host": host.host_json(),
+        "identities": host.identity_json(),
         "modules": modules,
     })
 }
@@ -618,10 +901,13 @@ pub(crate) fn catalog() -> Value {
     let root = match extensions_root() {
         Some(root) => root,
         None => {
+            let host = HostIdentity::production();
             return json!({
                 "schema": CATALOG_SCHEMA,
                 "state": "unavailable",
                 "generatedAtUnixMs": now_ms(),
+                "host": host.host_json(),
+                "identities": host.identity_json(),
                 "modules": [],
                 "detail": "LOCALAPPDATA is not available",
             })
@@ -899,6 +1185,131 @@ mod tests {
             .unwrap();
         }
         package
+    }
+
+    fn rewrite_manifest(package: &Path, key: &TestKey, mutate: impl FnOnce(&mut Value)) {
+        let path = package.join(MANIFEST_NAME);
+        let mut manifest: Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).expect("manifest");
+        mutate(&mut manifest);
+        let bytes = serde_json::to_vec_pretty(&manifest).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        let signature = key.pair.sign(&bytes);
+        let envelope = json!({
+            "schema": SIGNATURE_SCHEMA,
+            "algorithm": "ed25519",
+            "keyId": key.publisher.key_id,
+            "vendorId": key.publisher.vendor_id,
+            "signatureHex": signature.as_ref().iter().map(|byte| format!("{byte:02x}")).collect::<String>()
+        });
+        fs::write(
+            package.join(SIGNATURE_NAME),
+            serde_json::to_vec_pretty(&envelope).unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn host_identity(version: &str, dashboard_version: &str) -> HostIdentity {
+        HostIdentity {
+            version: version.to_string(),
+            dashboard_version: dashboard_version.to_string(),
+            sdk_protocol: SDK_PROTOCOL.to_string(),
+            sdk_version: SDK_VERSION,
+            manifest_schema: MANIFEST_SCHEMA.to_string(),
+            capabilities: vec!["extensions_api".to_string(), "fabric_log_projection".to_string()],
+        }
+    }
+
+    #[test]
+    fn host_version_not_dashboard_version_controls_compatibility() {
+        let root = tempfile::tempdir().unwrap();
+        let key = test_key();
+        let package = write_package(root.path(), "nai.test.module", "1.0.0", false, Some(&key));
+        rewrite_manifest(&package, &key, |manifest| {
+            manifest["minLatticeVersion"] = json!("0.1.5");
+        });
+        let host = host_identity("0.1.5", "0.1.0");
+        let catalog = catalog_for_root_with_identity(root.path(), &[key.publisher], &host);
+        let module = &catalog["modules"][0];
+        assert_eq!(module["compatibility"]["state"], "compatible");
+        assert_eq!(module["compatibility"]["hostVersion"], "0.1.5");
+        assert_eq!(module["compatibility"]["requiredHostVersion"], "0.1.5");
+        assert_eq!(module["loadable"], true);
+        assert_eq!(catalog["identities"]["nativeHost"], "0.1.5");
+        assert_eq!(catalog["identities"]["dashboardBundle"], "0.1.0");
+    }
+
+    #[test]
+    fn older_host_rejects_newer_minimum_even_when_dashboard_matches() {
+        let root = tempfile::tempdir().unwrap();
+        let key = test_key();
+        let package = write_package(root.path(), "nai.test.module", "1.0.0", false, Some(&key));
+        rewrite_manifest(&package, &key, |manifest| {
+            manifest["minLatticeVersion"] = json!("0.1.5");
+        });
+        let host = host_identity("0.1.4", "0.1.0");
+        let catalog = catalog_for_root_with_identity(root.path(), &[key.publisher], &host);
+        let module = &catalog["modules"][0];
+        assert_eq!(module["compatibility"]["state"], "incompatible");
+        assert_eq!(module["loadable"], false);
+        assert!(module["compatibility"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("older than required"));
+    }
+
+    #[test]
+    fn unsupported_sdk_requirement_is_incompatible() {
+        let root = tempfile::tempdir().unwrap();
+        let key = test_key();
+        let package = write_package(root.path(), "nai.test.module", "1.0.0", false, Some(&key));
+        rewrite_manifest(&package, &key, |manifest| {
+            manifest["sdk"] = json!({"protocol": SDK_PROTOCOL, "minVersion": 2});
+        });
+        let host = host_identity("0.1.5", "0.1.0");
+        let catalog = catalog_for_root_with_identity(root.path(), &[key.publisher], &host);
+        let module = &catalog["modules"][0];
+        assert_eq!(module["compatibility"]["state"], "incompatible");
+        assert_eq!(module["loadable"], false);
+        assert!(module["compatibility"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("SDK version"));
+    }
+
+    #[test]
+    fn unavailable_required_host_capability_is_explicitly_incompatible() {
+        let root = tempfile::tempdir().unwrap();
+        let key = test_key();
+        let package = write_package(root.path(), "nai.test.module", "1.0.0", false, Some(&key));
+        rewrite_manifest(&package, &key, |manifest| {
+            manifest["requiresHostCapabilities"] = json!(["gpu.metrics"]);
+        });
+        let host = host_identity("0.1.5", "0.1.0");
+        let catalog = catalog_for_root_with_identity(root.path(), &[key.publisher], &host);
+        let module = &catalog["modules"][0];
+        assert_eq!(module["compatibility"]["state"], "incompatible");
+        assert_eq!(module["loadable"], false);
+        assert_eq!(module["compatibility"]["missingCapabilities"], json!(["gpu.metrics"]));
+    }
+
+    #[test]
+    fn unavailable_host_identity_is_unresolved_not_compatible() {
+        let root = tempfile::tempdir().unwrap();
+        let key = test_key();
+        let package = write_package(root.path(), "nai.test.module", "1.0.0", false, Some(&key));
+        rewrite_manifest(&package, &key, |manifest| {
+            manifest["minLatticeVersion"] = json!("0.1.5");
+        });
+        let host = host_identity("", "0.1.0");
+        let catalog = catalog_for_root_with_identity(root.path(), &[key.publisher], &host);
+        let module = &catalog["modules"][0];
+        assert_eq!(module["compatibility"]["state"], "unresolved");
+        assert_eq!(module["loadable"], false);
+        assert!(module["compatibility"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("host identity"));
     }
 
     #[test]

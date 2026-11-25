@@ -2808,7 +2808,7 @@ fn parse_version(input: &str) -> Option<VersionKey> {
     Some(VersionKey { core, pre })
 }
 
-fn compare_versions(a: &str, b: &str) -> Option<std::cmp::Ordering> {
+pub(crate) fn compare_versions(a: &str, b: &str) -> Option<std::cmp::Ordering> {
     use std::cmp::Ordering;
     let a = parse_version(a)?;
     let b = parse_version(b)?;

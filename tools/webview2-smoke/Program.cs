@@ -545,11 +545,144 @@ internal sealed class SmokeForm : Form
             failures);
     }
 
+    private async Task<Dictionary<string, object?>> AuditLogTailKeyboardAsync(CoreWebView2 core)
+    {
+        await EvalAsync(core, "document.querySelector('.record-inspector [data-inspector-close]')?.click();");
+        await EvalAsync(core, "document.querySelector('.log-scroller')?.focus(); true");
+        await Task.Delay(200);
+        await PressKeyAsync(core, "ArrowDown", 40);
+        await PressKeyAsync(core, "Enter", 13);
+        await Task.Delay(350);
+        var opened = await EvalAsync(core, "!!document.querySelector('.record-inspector')");
+        var expected = await EvalAsync(
+            core,
+            "document.querySelector('.record-inspector pre.raw--message')?.textContent || ''");
+        await PressKeyAsync(core, "Tab", 9);
+        var focusedKind = await EvalAsync(
+            core,
+            "document.activeElement?.getAttribute('data-copy-kind') || ''");
+        var clipboard = string.Empty;
+        var buttonText = string.Empty;
+        var copyError = string.Empty;
+        try
+        {
+            System.Windows.Forms.Clipboard.Clear();
+            await PressKeyAsync(core, "Enter", 13);
+            await Task.Delay(450);
+            clipboard = System.Windows.Forms.Clipboard.GetText();
+            buttonText = JsonString(await EvalAsync(core, "document.activeElement?.textContent?.trim() || ''"));
+        }
+        catch (Exception ex)
+        {
+            copyError = $"{ex.GetType().Name}: {ex.Message}";
+        }
+        await PressKeyAsync(core, "Escape", 27);
+        var expectedText = JsonString(expected);
+        var ok = JsonTrue(opened)
+            && JsonString(focusedKind) == "message"
+            && expectedText.Length > 0
+            && clipboard == expectedText;
+        return new Dictionary<string, object?>
+        {
+            ["ok"] = ok,
+            ["inspectorOpened"] = JsonTrue(opened),
+            ["copyFocused"] = JsonString(focusedKind),
+            ["expected"] = expectedText,
+            ["clipboard"] = clipboard,
+            ["buttonTextAfter"] = buttonText,
+            ["error"] = copyError,
+        };
+    }
+
+    private async Task<Dictionary<string, object?>> AuditDiscoverKeyboardAsync(CoreWebView2 core)
+    {
+        await EvalAsync(core, "document.querySelector('.record-inspector [data-inspector-close]')?.click();");
+        await EvalAsync(core, "document.querySelector('.result-scroller')?.focus(); true");
+        await Task.Delay(200);
+        await PressKeyAsync(core, "ArrowDown", 40);
+        await PressKeyAsync(core, "Enter", 13);
+        await Task.Delay(350);
+        var opened = await EvalAsync(core, "!!document.querySelector('.record-inspector')");
+        var expected = await EvalAsync(
+            core,
+            "document.querySelector('.record-inspector pre.raw--message')?.textContent || ''");
+        await PressKeyAsync(core, "Tab", 9);
+        var focusedKind = await EvalAsync(
+            core,
+            "document.activeElement?.getAttribute('data-copy-kind') || ''");
+        var clipboard = string.Empty;
+        var buttonText = string.Empty;
+        var copyError = string.Empty;
+        try
+        {
+            System.Windows.Forms.Clipboard.Clear();
+            await PressKeyAsync(core, "Enter", 13);
+            await Task.Delay(450);
+            clipboard = System.Windows.Forms.Clipboard.GetText();
+            buttonText = JsonString(await EvalAsync(core, "document.activeElement?.textContent?.trim() || ''"));
+        }
+        catch (Exception ex)
+        {
+            copyError = $"{ex.GetType().Name}: {ex.Message}";
+        }
+        await PressKeyAsync(core, "Escape", 27);
+        var expectedText = JsonString(expected);
+        var ok = JsonTrue(opened)
+            && JsonString(focusedKind) == "message"
+            && expectedText.Length > 0
+            && clipboard == expectedText;
+        return new Dictionary<string, object?>
+        {
+            ["ok"] = ok,
+            ["inspectorOpened"] = JsonTrue(opened),
+            ["copyFocused"] = JsonString(focusedKind),
+            ["expected"] = expectedText,
+            ["clipboard"] = clipboard,
+            ["buttonTextAfter"] = buttonText,
+            ["error"] = copyError,
+        };
+    }
+
+    private static async Task PressKeyAsync(CoreWebView2 core, string key, int virtualKey)
+    {
+        var down = JsonSerializer.Serialize(new Dictionary<string, object?>
+        {
+            ["type"] = "keyDown",
+            ["key"] = key,
+            ["code"] = key,
+            ["windowsVirtualKeyCode"] = virtualKey,
+            ["nativeVirtualKeyCode"] = virtualKey,
+        });
+        var up = JsonSerializer.Serialize(new Dictionary<string, object?>
+        {
+            ["type"] = "keyUp",
+            ["key"] = key,
+            ["code"] = key,
+            ["windowsVirtualKeyCode"] = virtualKey,
+            ["nativeVirtualKeyCode"] = virtualKey,
+        });
+        await core.CallDevToolsProtocolMethodAsync("Input.dispatchKeyEvent", down);
+        await core.CallDevToolsProtocolMethodAsync("Input.dispatchKeyEvent", up);
+        await Task.Delay(120);
+    }
+
+    private static bool JsonTrue(JsonElement? element)
+    {
+        return element is { ValueKind: JsonValueKind.True };
+    }
+
+    private static string JsonString(JsonElement? element)
+    {
+        return element is { ValueKind: JsonValueKind.String } value
+            ? value.GetString() ?? string.Empty
+            : string.Empty;
+    }
+
     private async Task<Dictionary<string, object?>> AuditLogTailAccessibilityAsync(CoreWebView2 core)
     {
         await ClickTabTrustedAsync(core, "LOG TAIL");
         await Task.Delay(700);
-        await EvalAsync(core, "document.querySelector('.record-inspector .button')?.click();");
+        await EvalAsync(core, "document.querySelector('.record-inspector [data-inspector-close]')?.click();");
         var before = await EvalAsync(core, @"(function(){
   const panel = document.querySelector('.log-tail');
   if (!panel) return { found: false };
@@ -573,13 +706,15 @@ internal sealed class SmokeForm : Form
   const el = document.querySelector('.record-inspector pre.raw--message');
   return { open: !!el, text: el ? el.textContent : '' };
 })()");
-        await EvalAsync(core, "document.querySelector('.record-inspector .button')?.click();");
+        await EvalAsync(core, "document.querySelector('.record-inspector [data-inspector-close]')?.click();");
+        var keyboard = await AuditLogTailKeyboardAsync(core);
         var message = GetString(before, "message");
         var ok = GetBool(before, "found")
             && message.Length > 0
             && GetString(before, "title") == message
             && GetInt(before, "tickerCount") == 0
-            && GetString(after, "text") == message;
+            && GetString(after, "text") == message
+            && DictBool(keyboard, "ok");
         return new Dictionary<string, object?>
         {
             ["ok"] = ok,
@@ -588,6 +723,7 @@ internal sealed class SmokeForm : Form
             ["title"] = GetString(before, "title"),
             ["tickerCount"] = GetInt(before, "tickerCount"),
             ["inspectorText"] = GetString(after, "text"),
+            ["keyboard"] = keyboard,
         };
     }
 
@@ -724,7 +860,7 @@ internal sealed class SmokeForm : Form
     {
         await ClickTabTrustedAsync(core, "DISCOVER");
         await Task.Delay(2_000);
-        await EvalAsync(core, "document.querySelector('.record-inspector .button')?.click();");
+        await EvalAsync(core, "document.querySelector('.record-inspector [data-inspector-close]')?.click();");
         JsonElement? before = null;
         for (var attempt = 0; attempt < 10; attempt += 1)
         {
@@ -757,14 +893,16 @@ internal sealed class SmokeForm : Form
         var png = await CapturePngAsync(
             core,
             Path.Combine(outDir, "discover-accessibility.png"));
-        await EvalAsync(core, "document.querySelector('.record-inspector .button')?.click();");
+        await EvalAsync(core, "document.querySelector('.record-inspector [data-inspector-close]')?.click();");
+        var keyboard = await AuditDiscoverKeyboardAsync(core);
         var message = GetString(before, "message");
         var ok = GetBool(before, "found")
             && GetInt(before, "rows") > 0
             && message.Length > 0
             && GetString(before, "title") == message
             && GetInt(before, "tickerCount") == 0
-            && GetString(after, "text") == message;
+            && GetString(after, "text") == message
+            && DictBool(keyboard, "ok");
         return new Dictionary<string, object?>
         {
             ["ok"] = ok,
@@ -773,6 +911,7 @@ internal sealed class SmokeForm : Form
             ["title"] = GetString(before, "title"),
             ["tickerCount"] = GetInt(before, "tickerCount"),
             ["inspectorText"] = GetString(after, "text"),
+            ["keyboard"] = keyboard,
             ["png"] = png,
         };
     }
@@ -1312,6 +1451,7 @@ internal sealed class SmokeForm : Form
         var title = GetString(target, "title");
         var copyButton = await EvalAsync(core, TickerCopyRectScript(label));
         var clipboard = string.Empty;
+        var buttonText = string.Empty;
         var copyError = string.Empty;
         var copyCapture = new Dictionary<string, object?>();
         var copyOk = false;

@@ -1,0 +1,103 @@
+{
+  "schema": "nai.module.v1",
+  "id": "nai.beehive.runtime",
+  "name": "Beehive Runtime",
+  "description": "Beehive-attributed execution and optimization evidence from LUSI fabric telemetry: native operations, engine evidence, temporal windows and verbatim preprocessing fields.",
+  "version": "1.0.1",
+  "vendor": {
+    "id": "nanotrik",
+    "name": "NANOTRIK.AI"
+  },
+  "publisher": {
+    "vendorId": "nanotrik",
+    "keyId": "nai-lattice-release-2026-11",
+    "algorithm": "ed25519"
+  },
+  "product": "beehive",
+  "minLatticeVersion": "0.1.0",
+  "entry": "index.html",
+  "integrity": {
+    "algorithm": "sha256",
+    "files": {
+      "app.css": "b2d9849f457ad778a09d773704b162712bf076859d0b15a618412812fd34e86c",
+      "app.js": "6638cb7108a81df9b534432d1b085cfa42996e3b833268b3fae107e5efab45d8",
+      "index.html": "c1a882e09a191143d37a6638b94de2b3b79dc0c82a40a97c1aa5a0d64656d97e",
+      "module-ticker.js": "d8b699f9fa1dcbf03b297bd965ac8217bbf834e490b8fb1145fa7477580075a3",
+      "sdk.js": "4441e218523e131afa222d422643e9c450b29a17334879bb3f17d27e17cedbe3"
+    }
+  },
+  "themeContract": "nai.theme.v1",
+  "minSize": {
+    "width": 420,
+    "height": 320
+  },
+  "capabilities": [
+    "telemetry.read",
+    "telemetry.subscribe",
+    "fdc3.broadcast",
+    "fdc3.intent",
+    "investigation.read",
+    "investigation.control",
+    "workspace.config",
+    "ticker.read",
+    "ticker.control"
+  ],
+  "fdc3": {
+    "contexts": {
+      "publishes": [
+        "nai.beehive.execution",
+        "nai.beehive.cache"
+      ],
+      "subscribes": [
+        "nai.lattice.time-range",
+        "nai.lattice.trace",
+        "nai.lusi.model"
+      ]
+    },
+    "intents": {
+      "raises": [
+        "InspectExecutionChain"
+      ],
+      "handles": [
+        "InspectCache"
+      ]
+    }
+  },
+  "dataSources": [
+    {
+      "id": "lattice.telemetry",
+      "required": true,
+      "detail": "LUSI fabric events attributed to the Beehive provider or carrying Beehive engine/preprocessing evidence"
+    }
+  ],
+  "lifecycle": {
+    "activation": "lazy"
+  },
+  "config": {
+    "schema": {
+      "type": "object",
+      "properties": {
+        "defaultWindow": {
+          "type": "enum",
+          "title": "Live lookback",
+          "description": "Lookback used while the shared investigation window is LIVE.",
+          "values": [
+            "5m",
+            "15m",
+            "1h",
+            "4h",
+            "24h"
+          ],
+          "default": "15m"
+        },
+        "showEvents": {
+          "type": "boolean",
+          "title": "Operation table",
+          "description": "Show the Beehive-attributed operation table.",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

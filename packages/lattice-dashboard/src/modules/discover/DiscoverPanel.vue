@@ -56,6 +56,7 @@ const state = shallowRef<DiscoverState>({
   cleared: false,
 });
 const inspected = shallowRef<LogRecord | null>(null);
+const selectedSeq = ref<number | null>(null);
 const fetchedAt = ref<number | null>(null);
 
 const ROW_HEIGHT = 22;
@@ -86,6 +87,7 @@ function runFilters(): void {
     filterTimer = null;
   }
   inspected.value = null;
+  selectedSeq.value = null;
   scrollTop.value = 0;
   if (scroller.value !== null) scroller.value.scrollTop = 0;
   void session.start(currentFilters());
@@ -188,12 +190,72 @@ function clearFacets(): void {
 }
 
 function selectRow(row: LogRecord): void {
+  selectedSeq.value = row.runtime_sequence;
   inspected.value = row;
   void context!.interop.selectLog(row);
 }
 
+function ensureVisible(index: number): void {
+  const element = scroller.value;
+  if (element === null) return;
+  const top = index * ROW_HEIGHT;
+  const bottom = top + ROW_HEIGHT;
+  const viewTop = element.scrollTop;
+  const viewBottom = viewTop + element.clientHeight;
+  if (top < viewTop) element.scrollTop = top;
+  else if (bottom > viewBottom) element.scrollTop = Math.max(0, bottom - element.clientHeight);
+}
+
+function onKeydown(event: KeyboardEvent): void {
+  const list = rows.value;
+  if (list.length === 0) return;
+  let index = list.findIndex((row) => row.runtime_sequence === selectedSeq.value);
+  if (index < 0) index = 0;
+  let next = index;
+  switch (event.key) {
+    case 'ArrowDown':
+      next = Math.min(list.length - 1, index + 1);
+      break;
+    case 'ArrowUp':
+      next = Math.max(0, index - 1);
+      break;
+    case 'Home':
+      next = 0;
+      break;
+    case 'End':
+      next = list.length - 1;
+      break;
+    case 'PageDown':
+      next = Math.min(list.length - 1, index + 10);
+      break;
+    case 'PageUp':
+      next = Math.max(0, index - 10);
+      break;
+    case 'Enter':
+    case ' ':
+      selectRow(list[index]);
+      event.preventDefault();
+      return;
+    case 'Escape':
+      if (inspected.value !== null) {
+        inspected.value = null;
+        void nextTick(() => scroller.value?.focus());
+      } else {
+        selectedSeq.value = null;
+      }
+      event.preventDefault();
+      return;
+    default:
+      return;
+  }
+  event.preventDefault();
+  selectedSeq.value = list[next].runtime_sequence;
+  ensureVisible(next);
+}
+
 function closeInspector(): void {
   inspected.value = null;
+  void nextTick(() => scroller.value?.focus());
 }
 
 function focusTrace(traceId: string): void {
@@ -309,8 +371,10 @@ onBeforeUnmount(() => {
           role="listbox"
           aria-label="Discover records"
           :aria-busy="state.loading"
+          :aria-activedescendant="selectedSeq === null ? undefined : `discover-row-${selectedSeq}`"
           tabindex="0"
           @scroll="onScroll"
+          @keydown="onKeydown"
         >
           <div v-if="total === 0" class="result-empty">
             <template v-if="state.loading">Scanning the host ledger…</template>
@@ -325,9 +389,10 @@ onBeforeUnmount(() => {
             v-for="(row, index) in visibleRows"
             :key="row.runtime_sequence"
             class="result-row"
-            :class="{ 'result-row--selected': inspected?.runtime_sequence === row.runtime_sequence }"
+            :class="{ 'result-row--selected': selectedSeq === row.runtime_sequence }"
             role="option"
-            :aria-selected="inspected?.runtime_sequence === row.runtime_sequence"
+            :id="`discover-row-${row.runtime_sequence}`"
+            :aria-selected="selectedSeq === row.runtime_sequence"
             :aria-posinset="visibleStart + index + 1"
             :aria-setsize="total"
             :style="{ height: `${ROW_HEIGHT}px` }"

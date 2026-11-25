@@ -92,6 +92,53 @@ impl HotStore for FjallHotStore {
         Ok(keys)
     }
 
+    fn scan_range(
+        &self,
+        start: &HotKey,
+        end_exclusive: Option<&HotKey>,
+        limit: usize,
+    ) -> Result<Vec<(HotKey, HotValue)>, HotStoreError> {
+        let limit = limit.max(1);
+        let mut out = Vec::new();
+        let end = end_exclusive
+            .map(|key| key.0.clone())
+            .unwrap_or_else(|| vec![0xFF; start.0.len().max(1) + 1]);
+        for guard in self.defaults.range(start.0.as_slice()..end.as_slice()) {
+            if out.len() >= limit {
+                break;
+            }
+            let key = guard
+                .key()
+                .map_err(|e| HotStoreError::Backend(format!("{e}")))?;
+            let value = self
+                .defaults
+                .get(&key)
+                .map_err(|e| HotStoreError::Backend(format!("{e}")))?;
+            let Some(value) = value else { continue };
+            out.push((HotKey(key.to_vec()), HotValue(value.to_vec())));
+        }
+        Ok(out)
+    }
+
+    fn write_batch(&self, ops: &[(HotKey, Option<HotValue>)]) -> Result<(), HotStoreError> {
+        for (key, value) in ops {
+            match value {
+                Some(value) => self
+                    .defaults
+                    .insert(key.0.clone(), value.0.clone())
+                    .map_err(|e| HotStoreError::Backend(format!("{e}")))?,
+                None => {
+                    self.defaults
+                        .remove(key.0.clone())
+                        .map_err(|e| HotStoreError::Backend(format!("{e}")))?;
+                }
+            }
+        }
+        self.db
+            .persist(PersistMode::SyncAll)
+            .map_err(|e| HotStoreError::Backend(format!("{e}")))
+    }
+
     fn flush(&self) -> Result<(), HotStoreError> {
         self.db
             .persist(PersistMode::SyncAll)

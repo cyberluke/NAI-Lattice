@@ -167,11 +167,30 @@ describe('extension catalog', () => {
     localStorage.clear();
   });
 
-  function response(modules: unknown[], state = 'ready'): Response {
+  function response(modules: unknown[], state = 'ready', host: unknown = defaultHost()): Response {
     return {
       ok: true,
-      json: async () => ({ schema: 'nai.extensions.catalog.v1', state, modules }),
+      json: async () => ({
+        schema: 'nai.extensions.catalog.v1',
+        state,
+        host,
+        identities: {},
+        modules,
+      }),
     } as unknown as Response;
+  }
+
+  function defaultHost(version = '0.1.5'): Record<string, unknown> {
+    return {
+      version,
+      dashboardVersion: '0.1.0',
+      sdk: { protocol: 'nai.module.sdk.v1', version: 1 },
+      manifestSchema: 'nai.module.v1',
+      capabilities: ['extensions_api', 'fabric_log_projection'],
+      protocolMin: 1,
+      protocolMax: 1,
+      storageSchema: 1,
+    };
   }
 
   function hostModule(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -186,6 +205,20 @@ describe('extension catalog', () => {
       installedAtUnixMs: 1_764_000_000_000,
       loadable: true,
       error: null,
+      compatibility: {
+        state: 'compatible',
+        reason: null,
+        source: 'host',
+        hostVersion: '0.1.5',
+        requiredHostVersion: '0.1.0',
+        sdk: {
+          hostProtocol: 'nai.module.sdk.v1',
+          hostVersion: 1,
+          requiredProtocol: 'nai.module.sdk.v1',
+          requiredMinVersion: 1,
+        },
+        missingCapabilities: [],
+      },
       integrity: { algorithm: 'sha256', verified: true, filesChecked: 1, filesDeclared: 1 },
       publisher: {
         verified: true,
@@ -223,7 +256,21 @@ describe('extension catalog', () => {
         }),
         hostModule({
           id: 'nai.future.module',
-          loadable: true,
+          loadable: false,
+          compatibility: {
+            state: 'incompatible',
+            reason: 'requires NAI Lattice 9.0.0 or newer',
+            source: 'host',
+            hostVersion: '0.1.5',
+            requiredHostVersion: '9.0.0',
+            sdk: {
+              hostProtocol: 'nai.module.sdk.v1',
+              hostVersion: 1,
+              requiredProtocol: 'nai.module.sdk.v1',
+              requiredMinVersion: 1,
+            },
+            missingCapabilities: [],
+          },
           manifest: rawManifest({ id: 'nai.future.module', minLatticeVersion: '9.0.0' }),
         }),
       ]),
@@ -252,6 +299,214 @@ describe('extension catalog', () => {
     expect(catalog.setConfig(module, { window: '5m' })).toBeNull();
     expect(catalog.configFor(module)).toEqual({ window: '5m', show: true, provider: '' });
     expect(catalog.setConfig(module, { window: '24h' })).toContain('must be one of');
+  });
+
+  it('uses the host decision for host 0.1.5 with dashboard 0.1.0', async () => {
+    const fetchImpl = vi.fn(async () =>
+      response([
+        hostModule({
+          manifest: rawManifest({ minLatticeVersion: '0.1.5' }),
+        }),
+      ]),
+    );
+    const catalog = new ExtensionCatalog({ fetchImpl: fetchImpl as unknown as typeof fetch });
+    await catalog.refresh();
+    const module = catalog.extensions.value[0];
+    expect(module.compatibility.state).toBe('compatible');
+    expect(module.compatibility.hostVersion).toBe('0.1.5');
+    expect(module.compatibility.frontendSdkCompatible).toBe(true);
+    expect(module.loadable).toBe(true);
+    expect(catalog.host.value?.version).toBe('0.1.5');
+    expect(catalog.host.value?.dashboardVersion).toBe('0.1.0');
+  });
+
+  it('reports host 0.1.4 as incompatible for minimum host 0.1.5', async () => {
+    const fetchImpl = vi.fn(async () =>
+      response(
+        [
+          hostModule({
+            loadable: false,
+            compatibility: {
+              state: 'incompatible',
+              reason: 'native host 0.1.4 is older than required 0.1.5',
+              source: 'host',
+              hostVersion: '0.1.4',
+              requiredHostVersion: '0.1.5',
+              sdk: null,
+              missingCapabilities: [],
+            },
+            manifest: rawManifest({ minLatticeVersion: '0.1.5' }),
+          }),
+        ],
+        'ready',
+        defaultHost('0.1.4'),
+      ),
+    );
+    const catalog = new ExtensionCatalog({ fetchImpl: fetchImpl as unknown as typeof fetch });
+    await catalog.refresh();
+    const module = catalog.extensions.value[0];
+    expect(module.compatibility.state).toBe('incompatible');
+    expect(module.compatible).toBe(false);
+    expect(module.loadable).toBe(false);
+    expect(module.unavailableReason).toContain('older than required');
+  });
+
+  it('reports an unsupported SDK requirement consistently on host and frontend', async () => {
+    const manifest = rawManifest({
+      sdk: { protocol: 'nai.module.sdk.v1', minVersion: 2 },
+    });
+    const fetchImpl = vi.fn(async () =>
+      response([
+        hostModule({
+          loadable: false,
+          manifest,
+          compatibility: {
+            state: 'incompatible',
+            reason: 'extension requires SDK version 2 but host supports 1',
+            source: 'host',
+            hostVersion: '0.1.5',
+            requiredHostVersion: '0.1.0',
+            sdk: {
+              hostProtocol: 'nai.module.sdk.v1',
+              hostVersion: 1,
+              requiredProtocol: 'nai.module.sdk.v1',
+              requiredMinVersion: 2,
+            },
+            missingCapabilities: [],
+          },
+        }),
+      ]),
+    );
+    const catalog = new ExtensionCatalog({ fetchImpl: fetchImpl as unknown as typeof fetch });
+    await catalog.refresh();
+    const module = catalog.extensions.value[0];
+    expect(module.compatibility.state).toBe('incompatible');
+    expect(module.compatibility.frontendSdkCompatible).toBe(false);
+    expect(module.compatible).toBe(false);
+    expect(module.loadable).toBe(false);
+    expect(module.unavailableReason).toContain('SDK');
+  });
+
+  it('keeps a publisher failure unloadable even when host and SDK are compatible', async () => {
+    const fetchImpl = vi.fn(async () =>
+      response([
+        hostModule({
+          loadable: false,
+          error: 'publisher signature does not verify',
+          publisher: {
+            verified: false,
+            keyId: 'test-publisher-2026',
+            vendorId: 'nanotrik',
+            error: 'publisher signature does not verify',
+          },
+        }),
+      ]),
+    );
+    const catalog = new ExtensionCatalog({ fetchImpl: fetchImpl as unknown as typeof fetch });
+    await catalog.refresh();
+    const module = catalog.extensions.value[0];
+    expect(module.compatibility.state).toBe('compatible');
+    expect(module.publisher.verified).toBe(false);
+    expect(module.loadable).toBe(false);
+    expect(module.unavailableReason).toContain('publisher');
+  });
+
+  it('surfaces a missing required host capability as explicit incompatibility', async () => {
+    const fetchImpl = vi.fn(async () =>
+      response([
+        hostModule({
+          loadable: false,
+          compatibility: {
+            state: 'incompatible',
+            reason: 'required host capabilities are unavailable: gpu.metrics',
+            source: 'host',
+            hostVersion: '0.1.5',
+            requiredHostVersion: '0.1.0',
+            sdk: null,
+            missingCapabilities: ['gpu.metrics'],
+          },
+          manifest: rawManifest({ requiresHostCapabilities: ['gpu.metrics'] }),
+        }),
+      ]),
+    );
+    const catalog = new ExtensionCatalog({ fetchImpl: fetchImpl as unknown as typeof fetch });
+    await catalog.refresh();
+    const module = catalog.extensions.value[0];
+    expect(module.compatibility.state).toBe('incompatible');
+    expect(module.compatibility.missingCapabilities).toEqual(['gpu.metrics']);
+    expect(module.loadable).toBe(false);
+  });
+
+  it('does not fabricate compatibility when the host identity is unavailable', async () => {
+    const fetchImpl = vi.fn(async () =>
+      response(
+        [
+          hostModule({
+            compatibility: undefined,
+            manifest: rawManifest({ minLatticeVersion: '0.1.5' }),
+          }),
+        ],
+        'ready',
+        null,
+      ),
+    );
+    const catalog = new ExtensionCatalog({ fetchImpl: fetchImpl as unknown as typeof fetch });
+    await catalog.refresh();
+    expect(catalog.host.value).toBeNull();
+    const module = catalog.extensions.value[0];
+    expect(module.compatibility.state).toBe('unresolved');
+    expect(module.compatible).toBe(false);
+    expect(module.loadable).toBe(false);
+    expect(module.unavailableReason).toContain('compatibility');
+  });
+
+  it('resolves versions semantically and respects an explicit active pin', async () => {
+    const id = 'nai.multi.module';
+    const at = (version: string) =>
+      hostModule({
+        id,
+        version,
+        manifest: rawManifest({ id, version }),
+      });
+    const fetchImpl = vi.fn(async () => response([at('1.9.0'), at('1.10.0')]));
+    const catalog = new ExtensionCatalog({ fetchImpl: fetchImpl as unknown as typeof fetch });
+    await catalog.refresh();
+    expect(catalog.versionsFor(id).map((module) => module.version)).toEqual(['1.10.0', '1.9.0']);
+    expect(catalog.recommendedVersionFor(id)?.version).toBe('1.10.0');
+    expect(catalog.findExtensionById(id)?.version).toBe('1.10.0');
+    expect(catalog.directoryApps().filter((app) => app.appId === id)).toHaveLength(1);
+    expect(catalog.directoryApps().find((app) => app.appId === id)?.moduleVersion).toBe('1.10.0');
+
+    expect(catalog.setActiveVersion(id, '1.9.0')).toBeNull();
+    expect(catalog.findExtensionById(id)?.version).toBe('1.9.0');
+    expect(JSON.parse(localStorage.getItem('nai.lattice.extensions.profile.v1') ?? '{}').active[id]).toBe('1.9.0');
+    expect(catalog.recommendedUpgradeFor(id, '1.9.0')?.version).toBe('1.10.0');
+    expect(catalog.rollbackVersionFor(id, '1.10.0')?.version).toBe('1.9.0');
+  });
+
+  it('migrates instance configuration to a target schema without carrying unknown keys', async () => {
+    const target = hostModule({
+      version: '1.10.0',
+      manifest: rawManifest({ version: '1.10.0' }),
+      compatibility: {
+        state: 'compatible',
+        reason: null,
+        source: 'host',
+        hostVersion: '0.1.5',
+        requiredHostVersion: '0.1.0',
+        sdk: null,
+        missingCapabilities: [],
+      },
+    });
+    const fetchImpl = vi.fn(async () => response([target]));
+    const catalog = new ExtensionCatalog({ fetchImpl: fetchImpl as unknown as typeof fetch });
+    await catalog.refresh();
+    const module = catalog.extensions.value[0];
+    expect(catalog.migrateConfigFor(module, { window: '5m', removed: 'x' })).toEqual({
+      window: '5m',
+      show: true,
+      provider: '',
+    });
   });
 });
 

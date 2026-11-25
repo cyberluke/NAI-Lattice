@@ -271,7 +271,7 @@ impl LatticeRuntime {
             config,
             ledger,
             cas,
-            hot,
+            hot: hot.clone(),
             aaf,
             instance_id,
             vector_store,
@@ -282,8 +282,9 @@ impl LatticeRuntime {
                 crate::READ_MODEL_TAIL_CAPACITY,
             )),
             multi_dim_index: std::sync::Arc::new(
-                nai_lattice_ledger::multi_dim::MultiDimIndex::open_with_checkpoint(
-                    local.join("multi-dim-index.json"),
+                nai_lattice_ledger::multi_dim::MultiDimIndex::open_durable(
+                    hot.clone(),
+                    "projection/observability/v1",
                 ),
             ),
             lifecycle,

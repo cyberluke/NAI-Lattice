@@ -11,6 +11,19 @@ inside a sandboxed iframe.
 | `nai.beehive.runtime` | Beehive reference package | Beehive-attributed native operations, engine evidence and verbatim preprocessing fields |
 | `nai.sample.runtime-pulse` | NAI sample | Third-party-shaped sample using only the public SDK |
 
+## Versions
+
+Current reference packages are **1.0.1** (LUSI, Beehive, Runtime Pulse). The
+**1.0.0** directories are frozen historical packages: they must never be
+rewritten. Any content change requires a new immutable version, a fresh seal and
+a fresh publisher signature. The host discovers every version directory; the
+activation batch decides which version to install.
+
+The ticker integration in 1.0.1 uses only the public `ticker.read` /
+`ticker.control` bridge. Phase/velocity readouts are not shown in the module's
+analytical surfaces; each module renders an overflowing text ticker driven by the
+shared host phase/config.
+
 The LUSI and Beehive implementations live in this directory for the reference
 acceptance batch; their products own the manifests and can publish identical
 packages from their own repositories. They are **not** imported into the
@@ -33,7 +46,7 @@ enrolled in the host trust store.
 Verify a package offline with:
 
 ```powershell
-node scripts/extensions/verify-extension.mjs --package extensions/nai.lusi.engine/1.0.0 --public-key-hex <64 hex>
+node scripts/extensions/verify-extension.mjs --package extensions/nai.lusi.engine/1.0.1 --public-key-hex <64 hex>
 ```
 
 ## Ownership

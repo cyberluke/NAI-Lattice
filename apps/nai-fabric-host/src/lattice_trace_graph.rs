@@ -100,7 +100,70 @@ pub(crate) fn graph(trace_id: &str) -> Value {
 /// Testable core: build the graph from a specific runtime.
 pub(crate) fn graph_on(rt: &LatticeRuntime, trace_id: &str) -> Value {
     let (hits, examined, truncated) = collect_trace_hits(rt, trace_id);
-    build_graph(trace_id, &hits, examined, truncated)
+    let mut graph = build_graph(trace_id, &hits, examined, truncated);
+    graph["relationships"] = relationship_view(trace_id, &hits);
+    graph
+}
+
+/// Canonical causal projection for the trace, built through `lattice-graph`
+/// from the same explicit span/call evidence. This is the consumer path the
+/// Execution Chain and topology surfaces share.
+fn relationship_view(trace_id: &str, hits: &[Value]) -> Value {
+    let mut graph = nai_lattice_graph::Graph::new();
+    for hit in hits {
+        let Some(span) = span_of(hit) else {
+            continue;
+        };
+        let namespace = hit
+            .get("namespace")
+            .and_then(Value::as_str)
+            .unwrap_or(crate::lattice_query::OBS_NAMESPACE)
+            .to_string();
+        let observation = nai_lattice_graph::Observation {
+            evidence: nai_lattice_graph::EvidenceRef {
+                namespace,
+                runtime_sequence: span.seq,
+                source_ts_ms: span.ts as i64,
+                ingest_ts_ms: record_ts(hit) as i64,
+            },
+            component: span.component.clone(),
+            operation: span.operation.clone(),
+            trace_id: Some(trace_id.to_string()),
+            span_id: Some(span.span_id.clone()),
+            parent_span_id: span.parent_span_id.clone(),
+            target_span_id: span.call.as_ref().map(|call| call.target_span_id.clone()),
+            target_component: span
+                .call
+                .as_ref()
+                .and_then(|call| call.target_component.clone()),
+            transport: span.call.as_ref().and_then(|call| call.transport.clone()),
+            relation: span
+                .call
+                .as_ref()
+                .map(|_| nai_lattice_graph::RelationKind::Calls),
+            error: matches!(span.status, Status::Error),
+            latency_ms: span.duration_ms.as_ref().and_then(Value::as_u64),
+            ..Default::default()
+        };
+        graph.ingest(&observation);
+    }
+    let view = graph.trace_view(trace_id);
+    let mut component_edges: Vec<nai_lattice_graph::Edge> = Vec::new();
+    for node in graph.nodes.values() {
+        if node.kind == nai_lattice_graph::NodeKind::Component {
+            component_edges.extend(graph.component_edges(&node.label).into_iter().cloned());
+        }
+    }
+    let mut edges = view.edges;
+    edges.extend(component_edges);
+    edges.sort_by(|a, b| a.id.cmp(&b.id));
+    edges.dedup_by(|a, b| a.id == b.id);
+    serde_json::to_value(nai_lattice_graph::GraphView {
+        nodes: view.nodes,
+        edges,
+        unresolved: view.unresolved,
+    })
+    .unwrap_or_else(|_| json!({"nodes": [], "edges": [], "unresolved": []}))
 }
 
 /// Page the exact server-side trace filter until the ledger is exhausted or a

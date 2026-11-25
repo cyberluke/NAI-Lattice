@@ -13,6 +13,7 @@
 
 export const MODULE_MANIFEST_SCHEMA = 'nai.module.v1' as const;
 export const MODULE_THEME_CONTRACT = 'nai.theme.v1' as const;
+export const MODULE_SDK_PROTOCOL = 'nai.module.sdk.v1' as const;
 export const MODULE_SDK_VERSION = 1 as const;
 
 export const EXTENSION_CAPABILITIES = [
@@ -86,6 +87,10 @@ export interface ExtensionManifest {
   publisher?: { vendorId: string; keyId: string; algorithm: 'ed25519' };
   product: string;
   minLatticeVersion: string;
+  /** Optional SDK contract requirement; defaults to the current SDK protocol. */
+  sdk?: { protocol: string; minVersion: number };
+  /** Native host features the module requires (not shell capabilities). */
+  requiresHostCapabilities: string[];
   entry: string;
   integrity: {
     algorithm: 'sha256';
@@ -171,6 +176,21 @@ export function isCompatibleWith(
   latticeVersion: string,
 ): boolean {
   return compareSemver(manifest.minLatticeVersion, latticeVersion) <= 0;
+}
+
+/**
+ * Frontend half of the SDK contract. The host also evaluates this field and is
+ * authoritative for the package decision; this check keeps the shell from
+ * launching a module whose bridge contract it cannot implement.
+ */
+export function isSdkCompatibleWith(
+  manifest: Pick<ExtensionManifest, 'sdk'>,
+  protocol: string = MODULE_SDK_PROTOCOL,
+  version: number = MODULE_SDK_VERSION,
+): boolean {
+  if (manifest.sdk === undefined) return true;
+  if (manifest.sdk.protocol !== protocol) return false;
+  return manifest.sdk.minVersion <= version;
 }
 
 function validateConfigSchema(raw: unknown, errors: string[]): ModuleConfigSchema | undefined {
@@ -434,6 +454,38 @@ export function validateManifest(input: unknown): ManifestValidation {
   const minLatticeVersion = asString(input['minLatticeVersion']) ?? '';
   if (!isValidSemver(minLatticeVersion)) errors.push('minLatticeVersion must be semver');
 
+  let sdk: { protocol: string; minVersion: number } | undefined;
+  const sdkRaw = input['sdk'];
+  if (sdkRaw !== undefined) {
+    if (!isRecord(sdkRaw)) {
+      errors.push('sdk must be an object');
+    } else {
+      const protocol = asString(sdkRaw['protocol']) ?? MODULE_SDK_PROTOCOL;
+      const minVersion = sdkRaw['minVersion'];
+      if (typeof minVersion !== 'number' || !Number.isInteger(minVersion) || minVersion < 0) {
+        errors.push('sdk.minVersion must be a non-negative integer');
+      } else {
+        sdk = { protocol, minVersion };
+      }
+    }
+  }
+
+  const requiredHostCapabilitiesRaw = input['requiresHostCapabilities'];
+  const requiresHostCapabilities: string[] = [];
+  if (requiredHostCapabilitiesRaw !== undefined) {
+    if (!Array.isArray(requiredHostCapabilitiesRaw)) {
+      errors.push('requiresHostCapabilities must be an array');
+    } else {
+      for (const capability of requiredHostCapabilitiesRaw) {
+        if (typeof capability !== 'string' || capability.trim().length === 0) {
+          errors.push('requiresHostCapabilities entries must be non-empty strings');
+        } else if (!requiresHostCapabilities.includes(capability)) {
+          requiresHostCapabilities.push(capability);
+        }
+      }
+    }
+  }
+
   const entry = asString(input['entry']) ?? '';
   if (!isSafePackagePath(entry) || !entry.endsWith('.html')) {
     errors.push('entry must be a package-relative .html path');
@@ -592,6 +644,8 @@ export function validateManifest(input: unknown): ManifestValidation {
       ...(publisher !== undefined ? { publisher } : {}),
       product,
       minLatticeVersion,
+      ...(sdk !== undefined ? { sdk } : {}),
+      requiresHostCapabilities,
       entry,
       integrity: { algorithm: 'sha256', files },
       themeContract: MODULE_THEME_CONTRACT,

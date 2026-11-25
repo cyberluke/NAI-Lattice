@@ -36,6 +36,27 @@ impl fmt::Debug for SurrealKvHotStore {
     }
 }
 
+impl Drop for SurrealKvHotStore {
+    fn drop(&mut self) {
+        // The backend owns a Tokio runtime. The last reference can be released
+        // from inside another Tokio worker (for example when a cancelled
+        // projection task drops its journal). Dropping a runtime there panics.
+        // Hand the final worker owner to a dedicated OS thread so runtime
+        // destruction is explicit and never happens in an async context.
+        let worker = self.worker.clone();
+        let spawned = std::thread::Builder::new()
+            .name("surrealkv-worker-drop".to_string())
+            .spawn(move || {
+                drop(worker);
+            });
+        if spawned.is_err() {
+            // Last-resort: let the normal field drop run. This can only happen
+            // if the OS refuses a thread; do not hide a second failure.
+            tracing::error!("failed to spawn SurrealKV worker-drop thread");
+        }
+    }
+}
+
 /// Options for opening a SurrealKV hot store.
 #[derive(Debug, Clone)]
 pub struct SurrealKvOptions {
@@ -233,6 +254,66 @@ impl HotStore for SurrealKvHotStore {
             }
             Ok(keys)
         })
+    }
+
+    fn scan_range(
+        &self,
+        start: &HotKey,
+        end_exclusive: Option<&HotKey>,
+        limit: usize,
+    ) -> Result<Vec<(HotKey, HotValue)>, HotStoreError> {
+        let start = start.0.clone();
+        let end = end_exclusive
+            .map(|key| key.0.clone())
+            .unwrap_or_else(|| prefix_end(&start));
+        let limit = limit.max(1);
+        self.on_worker(move |tree| async move {
+            let tx = tree.begin()?;
+            let mut out = Vec::new();
+            let mut iter = tx.range(start, end)?;
+            let mut ok = iter.seek_first()?;
+            while ok && out.len() < limit {
+                let key = iter.key().user_key().to_vec();
+                let value = tx
+                    .get(key.clone())?
+                    .map(|value| value.to_vec())
+                    .unwrap_or_default();
+                out.push((HotKey(key), HotValue(value)));
+                ok = iter.next()?;
+            }
+            Ok(out)
+        })
+    }
+
+    fn write_batch(&self, ops: &[(HotKey, Option<HotValue>)]) -> Result<(), HotStoreError> {
+        let ops: Vec<(Vec<u8>, Option<Vec<u8>>)> = ops
+            .iter()
+            .map(|(key, value)| {
+                (
+                    key.0.clone(),
+                    value.as_ref().map(|value| value.0.clone()),
+                )
+            })
+            .collect();
+        let durable = self.durable;
+        self.on_worker(move |tree| async move {
+            let mut tx = tree.begin()?;
+            if durable {
+                tx.set_durability(Durability::Immediate);
+            }
+            for (key, value) in ops {
+                match value {
+                    Some(value) => tx.set(key, value)?,
+                    None => tx.delete(key)?,
+                }
+            }
+            tx.commit().await?;
+            Ok(())
+        })
+    }
+
+    fn batch_is_atomic(&self) -> bool {
+        true
     }
 
     fn flush(&self) -> Result<(), HotStoreError> {

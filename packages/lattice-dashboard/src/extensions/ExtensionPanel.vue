@@ -13,6 +13,7 @@ import type { IDockviewPanelProps } from 'dockview-vue';
 import { APP_CONTEXT_KEY } from '../app-context';
 import type { ExtensionModuleParams, ModuleParams } from '../workspace/schema';
 import { ExtensionBridge, type ExtensionRuntimeState } from './bridge';
+import type { ExtensionModuleDescriptor } from './catalog';
 import ModuleConfigForm from './ModuleConfigForm.vue';
 import { extensionEntryUrl } from './protocol';
 import { tickerEngine } from '../ticker/engine';
@@ -27,10 +28,14 @@ if (injectedContext === undefined) throw new Error('extension context is missing
 const context: NonNullable<typeof injectedContext> = injectedContext;
 
 const catalog = context.extensions;
-const moduleInfo = computed(
-  () =>
-    catalog.findExtension(props.params.extensionId, props.params.extensionVersion) ??
-    catalog.findExtensionById(props.params.extensionId),
+const moduleInfo = computed(() =>
+  catalog.findExtension(props.params.extensionId, props.params.extensionVersion),
+);
+const upgradeTarget = computed(() =>
+  catalog.recommendedUpgradeFor(props.params.extensionId, props.params.extensionVersion),
+);
+const rollbackTarget = computed(() =>
+  catalog.rollbackVersionFor(props.params.extensionId, props.params.extensionVersion),
 );
 const manifest = computed(() => moduleInfo.value?.manifest ?? null);
 const loadable = computed(() => moduleInfo.value?.loadable === true);
@@ -253,8 +258,35 @@ function saveConfig(config: Record<string, unknown>): void {
   } catch {
     // Dockview may be tearing the panel down; the module still gets the value.
   }
+  context.workspacePersistence?.saveNow();
   bridge?.pushConfig(config);
   configOpen.value = false;
+}
+
+function switchVersion(target: ExtensionModuleDescriptor | undefined): void {
+  if (target === undefined || !target.loadable) return;
+  const config = catalog.migrateConfigFor(target, props.params.config ?? effectiveConfig.value);
+  const next: ExtensionModuleParams = {
+    ...props.params,
+    extensionVersion: target.version,
+    extensionName: target.name,
+    config,
+  };
+  try {
+    props.panel.api.updateParameters(next);
+  } catch {
+    return;
+  }
+  context.workspacePersistence?.saveNow();
+  configOpen.value = false;
+}
+
+function upgrade(): void {
+  switchVersion(upgradeTarget.value);
+}
+
+function rollback(): void {
+  switchVersion(rollbackTarget.value);
 }
 
 function applyConfig(config: Record<string, unknown>): void {
@@ -273,6 +305,13 @@ watch(loadable, (value) => {
   if (value) setup();
   else teardown();
 });
+
+watch(
+  () => moduleInfo.value?.key,
+  (next, previous) => {
+    if (next !== undefined && next !== previous && loadable.value) setup();
+  },
+);
 
 watch(
   () => props.params.config,
@@ -322,6 +361,26 @@ onBeforeUnmount(() => {
         @click="reload"
       >
         RELOAD
+      </button>
+      <button
+        v-if="upgradeTarget"
+        type="button"
+        :disabled="!upgradeTarget.loadable"
+        :aria-label="`Upgrade to ${upgradeTarget.version}`"
+        :title="`Upgrade this panel to ${upgradeTarget.version}; layout and configuration are preserved`"
+        @click="upgrade"
+      >
+        UPGRADE {{ upgradeTarget.version }}
+      </button>
+      <button
+        v-if="rollbackTarget"
+        type="button"
+        :disabled="!rollbackTarget.loadable"
+        :aria-label="`Roll back to ${rollbackTarget.version}`"
+        :title="`Roll back this panel to the retained ${rollbackTarget.version} package`"
+        @click="rollback"
+      >
+        ROLLBACK {{ rollbackTarget.version }}
       </button>
     </div>
 

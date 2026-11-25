@@ -21,9 +21,11 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 
 use nai_lattice_core::CanonicalEvent;
+use nai_lattice_hotstore::HotStore;
+use crate::temporal_journal::{DurableTemporalJournal, JournalCheckpoint};
 use crate::LedgerError;
 
 /// A lightweight, queryable projection of the canonical events we index.
@@ -190,7 +192,67 @@ fn json_str(value: Option<&serde_json::Value>) -> Option<String> {
 /// Source time is the producer `ts_ms` when recorded; the ledger append time is
 /// retained separately as `ingest_ts_ms`. This is what makes late/out-of-order
 /// evidence land in its real historical interval instead of the ingestion time.
-fn extract_meta(ev: &CanonicalEvent) -> EventMeta {
+fn apply_meta(cp: &mut Checkpoint, meta: &EventMeta) {
+    let seq = meta.seq;
+    let ts = meta.ts_ms;
+    cp.events.insert(seq, meta.clone());
+    cp.by_namespace
+        .entry(meta.namespace.clone())
+        .or_default()
+        .entry(ts)
+        .or_insert_with(Vec::new)
+        .push(seq);
+    if let Some(value) = &meta.entity_id {
+        cp.by_entity.entry(value.clone()).or_default().entry(ts).or_insert_with(Vec::new).push(seq);
+    }
+    cp.by_event_type
+        .entry(meta.event_type.clone())
+        .or_default()
+        .entry(ts)
+        .or_insert_with(Vec::new)
+        .push(seq);
+    cp.by_producer
+        .entry(meta.producer_app.clone())
+        .or_default()
+        .entry(ts)
+        .or_insert_with(Vec::new)
+        .push(seq);
+    if let Some(value) = &meta.correlation_id {
+        cp.by_correlation.entry(value.clone()).or_default().entry(ts).or_insert_with(Vec::new).push(seq);
+    }
+    if let Some(value) = &meta.component {
+        cp.by_component.entry(value.clone()).or_default().entry(ts).or_insert_with(Vec::new).push(seq);
+    }
+    if let Some(value) = &meta.level {
+        cp.by_level.entry(value.clone()).or_default().entry(ts).or_insert_with(Vec::new).push(seq);
+    }
+    if let Some(value) = &meta.operation {
+        cp.by_operation.entry(value.clone()).or_default().entry(ts).or_insert_with(Vec::new).push(seq);
+    }
+    if let Some(value) = &meta.trace_id {
+        cp.by_trace.entry(value.clone()).or_default().entry(ts).or_insert_with(Vec::new).push(seq);
+    }
+    if let Some(value) = &meta.span_id {
+        cp.by_span.entry(value.clone()).or_default().entry(ts).or_insert_with(Vec::new).push(seq);
+    }
+    if let Some(value) = &meta.request_id {
+        cp.by_request.entry(value.clone()).or_default().entry(ts).or_insert_with(Vec::new).push(seq);
+    }
+    if let Some(value) = &meta.caller {
+        cp.by_caller.entry(value.clone()).or_default().entry(ts).or_insert_with(Vec::new).push(seq);
+    }
+    if let Some(value) = &meta.callee {
+        cp.by_callee.entry(value.clone()).or_default().entry(ts).or_insert_with(Vec::new).push(seq);
+    }
+    cp.by_time_bucket
+        .entry(time_bucket(ts))
+        .or_default()
+        .entry(ts)
+        .or_insert_with(Vec::new)
+        .push(seq);
+}
+
+pub(crate) fn extract_meta(ev: &CanonicalEvent) -> EventMeta {
     let record = serde_json::from_slice::<serde_json::Value>(&ev.payload_bytes).ok();
     let payload = record.as_ref();
     let extras = payload.and_then(|value| value.get("extras"));
@@ -348,6 +410,7 @@ pub struct MultiDimIndex {
     checkpoint_path: Option<PathBuf>,
     snapshot_every: u64,
     since_snapshot: AtomicU64,
+    journal: Option<Arc<DurableTemporalJournal>>,
 }
 
 impl Default for MultiDimIndex {
@@ -365,7 +428,29 @@ impl MultiDimIndex {
             checkpoint_path: None,
             snapshot_every: 1024,
             since_snapshot: AtomicU64::new(0),
+            journal: None,
         }
+    }
+
+    /// Open a durable projection backed by a `HotStore`. Recovery replays the
+    /// compact keyed journal; no monolithic projection snapshot is loaded.
+    pub fn open_durable(store: Arc<dyn HotStore>, prefix: impl Into<String>) -> Self {
+        let journal = Arc::new(DurableTemporalJournal::new(store, prefix));
+        let mut index = Self::new();
+        if let Ok((metas, checkpoint)) = journal.recover() {
+            index.restore(&metas, &checkpoint);
+        }
+        index.journal = Some(journal);
+        index
+    }
+
+    fn restore(&self, metas: &[EventMeta], checkpoint: &JournalCheckpoint) {
+        let mut cp = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        for meta in metas {
+            apply_meta(&mut cp, meta);
+        }
+        cp.applied_high_water = cp.applied_high_water.max(checkpoint.applied_sequence);
+        cp.schema_version = PROJECTION_SCHEMA_VERSION;
     }
 
     /// Open an index with a DURABLE checkpoint: restore `applied_high_water` +
@@ -394,6 +479,7 @@ impl MultiDimIndex {
             checkpoint_path: Some(path),
             snapshot_every: 1024,
             since_snapshot: AtomicU64::new(0),
+            journal: None,
         };
         m
     }
@@ -446,6 +532,7 @@ impl MultiDimIndex {
         let mut cp = self.inner.write().unwrap_or_else(|e| e.into_inner());
         let mut last_seq = start;
         let mut applied_count = 0u64;
+        let mut metas: Vec<EventMeta> = Vec::with_capacity(events.len());
         for ev in events {
             if ev.runtime_sequence <= last_seq {
                 // Idempotent guard: never re-ingest an already-applied seq.
@@ -455,82 +542,14 @@ impl MultiDimIndex {
                 last_seq = ev.runtime_sequence;
             }
             let meta = extract_meta(&ev);
-            let seq = meta.seq;
-            let ts = meta.ts_ms;
-            // Clone into the index so we can keep a checked-out copy for the
-            // dimension keys below without an extra read lock round-trip.
-            let meta_ref = meta.clone();
-            cp.events.insert(seq, meta);
-            cp.by_namespace
-                .entry(meta_ref.namespace.clone())
-                .or_default()
-                .entry(ts)
-                .or_insert_with(Vec::new)
-                .push(seq);
-            if let Some(e) = &meta_ref.entity_id {
-                cp.by_entity
-                    .entry(e.clone())
-                    .or_default()
-                    .entry(ts)
-                    .or_insert_with(Vec::new)
-                    .push(seq);
-            }
-            cp.by_event_type
-                .entry(meta_ref.event_type.clone())
-                .or_default()
-                .entry(ts)
-                .or_insert_with(Vec::new)
-                .push(seq);
-            cp.by_producer
-                .entry(meta_ref.producer_app.clone())
-                .or_default()
-                .entry(ts)
-                .or_insert_with(Vec::new)
-                .push(seq);
-            if let Some(c) = &meta_ref.correlation_id {
-                cp.by_correlation
-                    .entry(c.clone())
-                    .or_default()
-                    .entry(ts)
-                    .or_insert_with(Vec::new)
-                    .push(seq);
-            }
-            if let Some(v) = &meta_ref.component {
-                cp.by_component.entry(v.clone()).or_default().entry(ts).or_insert_with(Vec::new).push(seq);
-            }
-            if let Some(v) = &meta_ref.level {
-                cp.by_level.entry(v.clone()).or_default().entry(ts).or_insert_with(Vec::new).push(seq);
-            }
-            if let Some(v) = &meta_ref.operation {
-                cp.by_operation.entry(v.clone()).or_default().entry(ts).or_insert_with(Vec::new).push(seq);
-            }
-            if let Some(v) = &meta_ref.trace_id {
-                cp.by_trace.entry(v.clone()).or_default().entry(ts).or_insert_with(Vec::new).push(seq);
-            }
-            if let Some(v) = &meta_ref.span_id {
-                cp.by_span.entry(v.clone()).or_default().entry(ts).or_insert_with(Vec::new).push(seq);
-            }
-            if let Some(v) = &meta_ref.request_id {
-                cp.by_request.entry(v.clone()).or_default().entry(ts).or_insert_with(Vec::new).push(seq);
-            }
-            if let Some(v) = &meta_ref.caller {
-                cp.by_caller.entry(v.clone()).or_default().entry(ts).or_insert_with(Vec::new).push(seq);
-            }
-            if let Some(v) = &meta_ref.callee {
-                cp.by_callee.entry(v.clone()).or_default().entry(ts).or_insert_with(Vec::new).push(seq);
-            }
-            let bucket = time_bucket(meta_ref.ts_ms);
-            cp.by_time_bucket
-                .entry(bucket)
-                .or_default()
-                .entry(ts)
-                .or_insert_with(Vec::new)
-                .push(seq);
+            apply_meta(&mut cp, &meta);
+            metas.push(meta);
             applied_count += 1;
         }
         cp.applied_high_water = last_seq;
         cp.schema_version = PROJECTION_SCHEMA_VERSION;
         let n = self.since_snapshot.fetch_add(applied_count, Ordering::Relaxed) + applied_count;
+        let journal = self.journal.clone();
         if n >= self.snapshot_every {
             self.since_snapshot.store(0, Ordering::Relaxed);
             // Persist under a clone so we never hold the write lock during I/O.
@@ -539,6 +558,14 @@ impl MultiDimIndex {
             if let Some(p) = &self.checkpoint_path {
                 let _ = Self::persist(p, &cp_snapshot);
             }
+        } else {
+            drop(cp);
+        }
+        if let Some(journal) = journal {
+            // Durable keys are published in one batch; the journal checkpoint is
+            // written only after that batch succeeds, so it can never claim
+            // records that were not durably indexed.
+            journal.append(&metas)?;
         }
         Ok(())
     }
@@ -1031,5 +1058,93 @@ fn index_beats_linear_scan() {
             ..Default::default()
         };
         assert!(index.query(&level).is_empty(), "late warn is below error");
+    }
+
+    #[test]
+    #[ignore = "X04 P0.1 benchmark: run explicitly with --ignored --nocapture"]
+    fn x04_temporal_benchmark() {
+        use std::time::Instant;
+        for n in [10_000usize, 100_000usize] {
+            let base = 1_764_000_000_000i64;
+            let step = 10i64;
+            let events: Vec<_> = (0..n)
+                .map(|i| {
+                    let ts = base + i as i64 * step;
+                    let level = if i % 3 == 0 {
+                        "warn"
+                    } else if i % 11 == 0 {
+                        "error"
+                    } else {
+                        "info"
+                    };
+                    let component = if i % 7 == 0 { "comp-hot" } else { "comp-cold" };
+                    log_event(
+                        i as u64 + 1,
+                        ts,
+                        serde_json::json!({
+                            "ts_ms": ts,
+                            "component": component,
+                            "level": level,
+                            "message": format!("event {i}"),
+                        }),
+                    )
+                })
+                .collect();
+            let dir = std::env::temp_dir().join(format!("x04-bench-{n}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let checkpoint_path = dir.join("multi-dim.json");
+            let index = MultiDimIndex::open_with_checkpoint(checkpoint_path.clone());
+            let t = Instant::now();
+            index.sync(|_| Ok(events)).expect("index sync");
+            let index_ms = t.elapsed().as_secs_f64() * 1000.0;
+            let until = base + (n as i64 - 1) * step;
+            let since = until - 900_000;
+            let query = EventQuery {
+                since_ms: Some(since),
+                until_ms: Some(until),
+                component: Some("comp-hot".to_string()),
+                level_min: Some("warn".to_string()),
+                limit: 20,
+                ..Default::default()
+            };
+            let _ = index.query(&query); // warm
+            let mut samples = Vec::with_capacity(200);
+            for _ in 0..200 {
+                let t = Instant::now();
+                let _ = index.query(&query);
+                samples.push(t.elapsed().as_secs_f64() * 1000.0);
+            }
+            samples.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let p50 = samples[samples.len() / 2];
+            let p95 = samples[samples.len() * 95 / 100];
+            let p99 = samples[samples.len() * 99 / 100];
+            let page = index.query(&query);
+            let t = Instant::now();
+            index.checkpoint().expect("checkpoint");
+            let checkpoint_ms = t.elapsed().as_secs_f64() * 1000.0;
+            let checkpoint_bytes = std::fs::metadata(&checkpoint_path).map(|m| m.len()).unwrap_or(0);
+            let t = Instant::now();
+            let reopened = MultiDimIndex::open_with_checkpoint(checkpoint_path.clone());
+            let recovery_ms = t.elapsed().as_secs_f64() * 1000.0;
+            println!(
+                "X04_BENCH {}",
+                serde_json::json!({
+                    "events": n,
+                    "index_ms": index_ms,
+                    "p50_ms": p50,
+                    "p95_ms": p95,
+                    "p99_ms": p99,
+                    "warm_queries": samples.len(),
+                    "returned": page.len(),
+                    "indexed_bytes_checkpoint": checkpoint_bytes,
+                    "checkpoint_ms": checkpoint_ms,
+                    "recovery_ms": recovery_ms,
+                    "reopened_len": reopened.len(),
+                    "candidate_scan_note": "query returns a bounded page; candidate count is diagnostics in the durable design",
+                })
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }

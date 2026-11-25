@@ -119,6 +119,45 @@ pub trait HotStore: Send + Sync + Debug {
     /// List keys with a prefix (used for keyspace iteration, e.g. all entities).
     fn scan_prefix(&self, prefix: &[u8]) -> Result<Vec<HotKey>, HotStoreError>;
 
+    /// Ordered, bounded range scan over byte keys: `[start, end_exclusive)`.
+    ///
+    /// This is the physical primitive required by projections (time/dimension
+    /// indexes) and is implemented by the ordered backends; callers get key and
+    /// value in ascending key order. `limit` is a hard resource bound.
+    fn scan_range(
+        &self,
+        _start: &HotKey,
+        _end_exclusive: Option<&HotKey>,
+        _limit: usize,
+    ) -> Result<Vec<(HotKey, HotValue)>, HotStoreError> {
+        // Simple/test stores are not ordered indexes. Fail explicitly rather
+        // than silently returning an incomplete range.
+        Err(HotStoreError::Range(
+            "backend does not support ordered range scans".to_string(),
+        ))
+    }
+
+    /// Publish a set of puts/deletes as one backend batch where the backend
+    /// supports it. The default is a non-atomic fallback for simple stores;
+    /// projection publication MUST use a backend with `batch_is_atomic() ==
+    /// true` or write the durable checkpoint only after this call returns Ok.
+    fn write_batch(&self, ops: &[(HotKey, Option<HotValue>)]) -> Result<(), HotStoreError> {
+        for (key, value) in ops {
+            match value {
+                Some(value) => self.put(key, value)?,
+                None => {
+                    self.delete(key)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether `write_batch` is a single atomic commit at the backend.
+    fn batch_is_atomic(&self) -> bool {
+        false
+    }
+
     /// Flush durable state to the durability boundary when supported.
     fn flush(&self) -> Result<(), HotStoreError> {
         Ok(())

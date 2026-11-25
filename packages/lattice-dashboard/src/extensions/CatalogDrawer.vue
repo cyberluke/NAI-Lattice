@@ -71,6 +71,9 @@ function statusOf(module: ExtensionModuleDescriptor): {
   label: string;
   tone: 'ok' | 'warn' | 'bad' | 'muted';
 } {
+  if (module.loadable && module.active) return { label: 'ACTIVE', tone: 'ok' };
+  if (module.loadable && module.recommended) return { label: 'RECOMMENDED', tone: 'ok' };
+  if (module.loadable && module.rollbackRetained) return { label: 'ROLLBACK RETAINED', tone: 'muted' };
   if (module.loadable) return { label: 'LOADABLE', tone: 'ok' };
   if (!module.publisher.verified) return { label: 'UNSIGNED', tone: 'bad' };
   if (!module.hostLoadable) return { label: 'INTEGRITY FAILED', tone: 'bad' };
@@ -78,6 +81,10 @@ function statusOf(module: ExtensionModuleDescriptor): {
   if (!module.compatible) return { label: 'INCOMPATIBLE', tone: 'warn' };
   if (!module.enabled) return { label: 'DISABLED', tone: 'muted' };
   return { label: 'UNAVAILABLE', tone: 'warn' };
+}
+
+function setActive(module: ExtensionModuleDescriptor): void {
+  catalog.setActiveVersion(module.id, module.version);
 }
 
 // Do not name this `open`: it would shadow the `open` prop in the template
@@ -257,6 +264,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
             <div class="catalog-row-actions">
               <button type="button" :disabled="!module.loadable" @click="addModule(module)">ADD TO WORKSPACE</button>
               <button type="button" :disabled="!module.loadable" @click="addModule(module)">DUPLICATE</button>
+              <button
+                v-if="module.loadable && !module.active"
+                type="button"
+                :title="`Make ${module.id} ${module.version} the active version for new panels and FDC3 intents`"
+                @click="setActive(module)"
+              >
+                SET ACTIVE
+              </button>
               <button v-if="module.manifest?.config" type="button" @click="toggleConfig(module)">
                 {{ configuring === module.key ? 'HIDE CONFIG' : 'CONFIGURE' }}
               </button>

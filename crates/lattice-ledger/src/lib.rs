@@ -22,6 +22,7 @@ pub mod durability;
 pub mod multi_dim;
 pub mod read_model;
 pub mod segment;
+pub mod temporal_journal;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -49,6 +50,8 @@ pub enum LedgerError {
     DurabilityDowngrade { requested: Durability },
     #[error("recovery: {0}")]
     Recovery(#[from] segment::RecoveryError),
+    #[error("projection: {0}")]
+    Projection(String),
 }
 
 /// Filter + pagination for a canonical event scan (fabric re-read delta).

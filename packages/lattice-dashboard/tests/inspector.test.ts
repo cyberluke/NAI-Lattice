@@ -1,6 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils';
 import { nextTick } from 'vue';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import LogTail from '../src/modules/log-tail/LogTail.vue';
 import { APP_CONTEXT_KEY, type LatticeAppContext } from '../src/app-context';
 import { Fdc3Adapter } from '../src/interop/adapter';
@@ -177,6 +177,39 @@ describe('record inspector', () => {
     expect(context.investigation.trace.value).toBe('trace-abcdef0123456789');
     expect(requestSpy).toContain('traces');
     expect(wrapper.find('.record-inspector').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it('opens from the keyboard and copies the exact full message', async () => {
+    const context = makeContext();
+    contexts.push(context);
+    context.feed.start();
+    const wrapper = mount(LogTail, {
+      global: { provide: { [APP_CONTEXT_KEY]: context } },
+      attachTo: document.body,
+    });
+    await nextTick();
+    FakeEventSource.last!.open();
+    FakeEventSource.last!.emit('search', [record(21)]);
+    await nextTick();
+    await flushPromises();
+
+    const scroller = wrapper.find('.log-scroller');
+    await scroller.trigger('keydown', { key: 'Enter' });
+    await nextTick();
+    expect(wrapper.find('.record-inspector').exists()).toBe(true);
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+    const copy = wrapper.find('[data-copy-kind="message"]');
+    expect(copy.exists()).toBe(true);
+    await copy.trigger('click');
+    await flushPromises();
+    expect(writeText).toHaveBeenCalledWith('request failed with code 500');
+    expect(copy.text()).toBe('COPIED');
     wrapper.unmount();
   });
 

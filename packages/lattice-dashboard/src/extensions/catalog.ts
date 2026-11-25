@@ -13,8 +13,9 @@ import { LATTICE_VERSION } from '../version';
 import type { DirectoryApp } from './contracts';
 import { LATTICE_INTENTS } from './contracts';
 import {
+  compareSemver,
   defaultModuleConfig,
-  isCompatibleWith,
+  isSdkCompatibleWith,
   validateManifest,
   validateModuleConfig,
   type ExtensionManifest,
@@ -51,6 +52,33 @@ export interface ExtensionPublisherState {
   error: string | null;
 }
 
+export interface HostExtensionIdentity {
+  version: string;
+  dashboardVersion: string;
+  sdk: { protocol: string; version: number };
+  manifestSchema: string;
+  capabilities: string[];
+  protocolMin: number;
+  protocolMax: number;
+  storageSchema: number;
+}
+
+export interface ExtensionCompatibilityState {
+  state: 'compatible' | 'incompatible' | 'unresolved';
+  reason: string | null;
+  source: 'host';
+  hostVersion: string | null;
+  requiredHostVersion: string | null;
+  sdk: {
+    hostProtocol: string | null;
+    hostVersion: number | null;
+    requiredProtocol: string | null;
+    requiredMinVersion: number | null;
+  } | null;
+  missingCapabilities: string[];
+  frontendSdkCompatible: boolean;
+}
+
 export interface ExtensionModuleDescriptor {
   kind: 'extension';
   key: string;
@@ -67,9 +95,14 @@ export interface ExtensionModuleDescriptor {
   installedAtUnixMs: number | null;
   integrity: ExtensionIntegrityState;
   publisher: ExtensionPublisherState;
+  compatibility: ExtensionCompatibilityState;
   hostLoadable: boolean;
   compatible: boolean;
   enabled: boolean;
+  installed: boolean;
+  active: boolean;
+  recommended: boolean;
+  rollbackRetained: boolean;
   loadable: boolean;
   unavailableReason: string | null;
   configDefaults: Record<string, unknown>;
@@ -78,6 +111,8 @@ export interface ExtensionModuleDescriptor {
 export type CatalogModule = BuiltinModuleDescriptor | ExtensionModuleDescriptor;
 
 interface ProfileState {
+  /** Explicit module-level active version; absent means "recommended". */
+  active: Record<string, string>;
   disabled: Record<string, boolean>;
   configs: Record<string, Record<string, unknown>>;
 }
@@ -95,6 +130,8 @@ interface HostCatalogModule {
   error?: unknown;
   integrity?: unknown;
   publisher?: unknown;
+  compatibility?: unknown;
+  identity?: unknown;
   manifest?: unknown;
 }
 
@@ -148,8 +185,80 @@ export function moduleKey(id: string, version: string): string {
   return `${id}@${version}`;
 }
 
+function asStringArray(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
+}
+
+function asFiniteNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function parseHostIdentity(raw: unknown): HostExtensionIdentity | null {
+  if (!isRecord(raw)) return null;
+  const version = asString(raw['version']);
+  if (version.length === 0) return null;
+  const sdk = isRecord(raw['sdk']) ? raw['sdk'] : {};
+  return {
+    version,
+    dashboardVersion: asString(raw['dashboardVersion']),
+    sdk: {
+      protocol: asString(sdk['protocol']),
+      version: asFiniteNumber(sdk['version']) ?? 0,
+    },
+    manifestSchema: asString(raw['manifestSchema']),
+    capabilities: asStringArray(raw['capabilities']),
+    protocolMin: asFiniteNumber(raw['protocolMin']) ?? 0,
+    protocolMax: asFiniteNumber(raw['protocolMax']) ?? 0,
+    storageSchema: asFiniteNumber(raw['storageSchema']) ?? 0,
+  };
+}
+
+function parseCompatibility(
+  raw: unknown,
+  manifest: ExtensionManifest | null,
+  host: HostExtensionIdentity | null,
+): ExtensionCompatibilityState {
+  const frontendSdkCompatible = manifest !== null && isSdkCompatibleWith(manifest);
+  if (!isRecord(raw)) {
+    return {
+      state: 'unresolved',
+      reason: 'native host did not publish a compatibility decision',
+      source: 'host',
+      hostVersion: host?.version ?? null,
+      requiredHostVersion: manifest?.minLatticeVersion ?? null,
+      sdk: null,
+      missingCapabilities: [],
+      frontendSdkCompatible,
+    };
+  }
+  const stateRaw = asString(raw['state']);
+  const state: ExtensionCompatibilityState['state'] =
+    stateRaw === 'compatible' || stateRaw === 'incompatible' || stateRaw === 'unresolved'
+      ? stateRaw
+      : 'unresolved';
+  const sdkRaw = isRecord(raw['sdk']) ? raw['sdk'] : null;
+  return {
+    state,
+    reason: asString(raw['reason']) || null,
+    source: 'host',
+    hostVersion: asString(raw['hostVersion']) || null,
+    requiredHostVersion: asString(raw['requiredHostVersion']) || null,
+    sdk:
+      sdkRaw === null
+        ? null
+        : {
+            hostProtocol: asString(sdkRaw['hostProtocol']) || null,
+            hostVersion: asFiniteNumber(sdkRaw['hostVersion']),
+            requiredProtocol: asString(sdkRaw['requiredProtocol']) || null,
+            requiredMinVersion: asFiniteNumber(sdkRaw['requiredMinVersion']),
+          },
+    missingCapabilities: asStringArray(raw['missingCapabilities']),
+    frontendSdkCompatible,
+  };
+}
+
 function emptyProfile(): ProfileState {
-  return { disabled: {}, configs: {} };
+  return { active: {}, disabled: {}, configs: {} };
 }
 
 function loadProfile(): ProfileState {
@@ -159,8 +268,13 @@ function loadProfile(): ProfileState {
     if (raw === null) return emptyProfile();
     const parsed: unknown = JSON.parse(raw);
     if (!isRecord(parsed)) return emptyProfile();
+    const active = isRecord(parsed['active']) ? parsed['active'] : {};
     const disabled = isRecord(parsed['disabled']) ? parsed['disabled'] : {};
     const configs = isRecord(parsed['configs']) ? parsed['configs'] : {};
+    const safeActive: Record<string, string> = {};
+    for (const [id, version] of Object.entries(active)) {
+      if (typeof version === 'string' && version.length > 0) safeActive[id] = version;
+    }
     const safeDisabled: Record<string, boolean> = {};
     for (const [key, value] of Object.entries(disabled)) {
       if (typeof value === 'boolean') safeDisabled[key] = value;
@@ -169,13 +283,17 @@ function loadProfile(): ProfileState {
     for (const [key, value] of Object.entries(configs)) {
       if (isRecord(value)) safeConfigs[key] = value as Record<string, unknown>;
     }
-    return { disabled: safeDisabled, configs: safeConfigs };
+    return { active: safeActive, disabled: safeDisabled, configs: safeConfigs };
   } catch {
     return emptyProfile();
   }
 }
 
-function toDescriptor(raw: HostCatalogModule, profile: ProfileState): ExtensionModuleDescriptor {
+function toDescriptor(
+  raw: HostCatalogModule,
+  profile: ProfileState,
+  host: HostExtensionIdentity | null,
+): ExtensionModuleDescriptor {
   const id = asString(raw.id);
   const version = asString(raw.version);
   const key = moduleKey(id, version);
@@ -196,7 +314,9 @@ function toDescriptor(raw: HostCatalogModule, profile: ProfileState): ExtensionM
     vendorId: asString(publisherRaw['vendorId']),
     error: typeof publisherRaw['error'] === 'string' ? publisherRaw['error'] : null,
   };
-  const compatible = manifest !== null && isCompatibleWith(manifest, LATTICE_VERSION);
+  const compatibility = parseCompatibility(raw.compatibility, manifest, host);
+  const compatible =
+    compatibility.state === 'compatible' && compatibility.frontendSdkCompatible;
   const enabled = profile.disabled[key] !== true;
   const vendorRaw = isRecord(raw.vendor)
     ? raw.vendor
@@ -207,19 +327,20 @@ function toDescriptor(raw: HostCatalogModule, profile: ProfileState): ExtensionM
     id: asString((vendorRaw as Record<string, unknown>)['id']),
     name: asString((vendorRaw as Record<string, unknown>)['name']),
   };
-  const unavailableReason = !hostLoadable
-    ? hostError || 'package failed host validation'
-    : !publisher.verified
-      ? `publisher signature not trusted: ${publisher.error ?? publisher.keyId ?? 'missing'}`
-      : !validation.ok
-        ? `manifest invalid: ${validation.errors[0] ?? 'unknown error'}`
-        : !compatible
-          ? manifest === null
-            ? 'extension manifest is unavailable'
-            : `requires NAI Lattice ${manifest.minLatticeVersion} or newer`
-          : !enabled
-            ? 'disabled in this dashboard profile'
-            : null;
+  const unavailableReason =
+    compatibility.state === 'incompatible'
+      ? compatibility.reason || 'package is incompatible with this host'
+      : compatibility.state === 'unresolved'
+        ? compatibility.reason || 'host compatibility is unresolved'
+        : !compatibility.frontendSdkCompatible
+          ? 'frontend SDK does not support this extension requirement'
+          : !hostLoadable
+            ? hostError || 'package failed host validation'
+            : !validation.ok
+              ? `manifest invalid: ${validation.errors[0] ?? 'unknown error'}`
+              : !enabled
+                ? 'disabled in this dashboard profile'
+                : null;
   return {
     kind: 'extension',
     key,
@@ -237,10 +358,15 @@ function toDescriptor(raw: HostCatalogModule, profile: ProfileState): ExtensionM
       typeof raw.installedAtUnixMs === 'number' ? raw.installedAtUnixMs : null,
     integrity,
     publisher,
+    compatibility,
     hostLoadable,
     compatible,
     enabled,
-    loadable: hostLoadable && publisher.verified && validation.ok && compatible && enabled,
+    installed: true,
+    active: false,
+    recommended: false,
+    rollbackRetained: false,
+    loadable: hostLoadable && compatible && validation.ok && enabled,
     unavailableReason,
     configDefaults: manifest !== null ? defaultModuleConfig(manifest) : {},
   };
@@ -253,6 +379,7 @@ export class ExtensionCatalog {
   readonly fetchedAt = ref<number | null>(null);
   readonly builtins = shallowRef<readonly BuiltinModuleDescriptor[]>(BUILTINS);
   readonly extensions = shallowRef<readonly ExtensionModuleDescriptor[]>([]);
+  readonly host = shallowRef<HostExtensionIdentity | null>(null);
   readonly modules: ComputedRef<readonly CatalogModule[]> = computed(() => [
     ...this.builtins.value,
     ...this.extensions.value,
@@ -311,15 +438,19 @@ export class ExtensionCatalog {
       }
       const rawModules = Array.isArray(payload['modules']) ? payload['modules'] : [];
       const state = asString(payload['state']);
+      const host = parseHostIdentity(payload['host']);
       if (generation !== this.generation) return;
+      this.host.value = host;
       this.rootState.value =
         state === 'ready' || state === 'missing' || state === 'unreadable' || state === 'unavailable'
           ? state
           : 'unknown';
-      this.extensions.value = rawModules
-        .filter(isRecord)
-        .map((entry) => toDescriptor(entry as HostCatalogModule, this.profile))
-        .filter((entry) => entry.id.length > 0 && entry.version.length > 0);
+      this.extensions.value = this.applyLifecycle(
+        rawModules
+          .filter(isRecord)
+          .map((entry) => toDescriptor(entry as HostCatalogModule, this.profile, host))
+          .filter((entry) => entry.id.length > 0 && entry.version.length > 0),
+      );
       this.catalogState.value = 'ready';
       this.error.value = null;
       this.fetchedAt.value = Date.now();
@@ -373,24 +504,89 @@ export class ExtensionCatalog {
       contexts: module.contexts,
       capabilities: [],
       available: true,
-    }));
-    const extensions: DirectoryApp[] = this.extensions.value.map((module) => ({
-      appId: module.id,
-      name: module.name,
-      title: module.name,
-      version: LATTICE_VERSION,
-      vendor: module.vendor,
-      kind: 'extension',
-      moduleVersion: module.version,
-      intents: module.manifest?.fdc3.intents.handles ?? [],
-      contexts: module.manifest?.fdc3.contexts ?? { publishes: [], subscribes: [] },
-      capabilities: module.manifest?.capabilities ?? [],
-      available: module.loadable,
-      ...(module.unavailableReason !== null
-        ? { unavailableReason: module.unavailableReason }
-        : {}),
-    }));
+    })    );
+    const extensions: DirectoryApp[] = [];
+    const seen = new Set<string>();
+    for (const module of this.extensions.value) {
+      if (seen.has(module.id) || !module.active) continue;
+      seen.add(module.id);
+      extensions.push({
+        appId: module.id,
+        name: module.name,
+        title: module.name,
+        version: LATTICE_VERSION,
+        vendor: module.vendor,
+        kind: 'extension',
+        moduleVersion: module.version,
+        intents: module.manifest?.fdc3.intents.handles ?? [],
+        contexts: module.manifest?.fdc3.contexts ?? { publishes: [], subscribes: [] },
+        capabilities: module.manifest?.capabilities ?? [],
+        available: module.loadable,
+        ...(module.unavailableReason !== null
+          ? { unavailableReason: module.unavailableReason }
+          : {}),
+      });
+    }
     return [...builtins, ...extensions];
+  }
+
+  versionsFor(id: string): ExtensionModuleDescriptor[] {
+    return this.extensions.value
+      .filter((module) => module.id === id)
+      .sort((left, right) => compareSemver(right.version, left.version));
+  }
+
+  recommendedVersionFor(id: string): ExtensionModuleDescriptor | undefined {
+    return this.versionsFor(id).find((module) => module.loadable);
+  }
+
+  activeVersionFor(id: string): ExtensionModuleDescriptor | undefined {
+    const pinned = this.profile.active[id];
+    if (pinned !== undefined) {
+      const exact = this.findExtension(id, pinned);
+      if (exact?.loadable === true) return exact;
+    }
+    return this.recommendedVersionFor(id);
+  }
+
+  setActiveVersion(id: string, version: string): string | null {
+    const target = this.findExtension(id, version);
+    if (target === undefined) return 'version is not installed';
+    if (!target.loadable) return target.unavailableReason ?? 'version is not loadable';
+    this.profile.active[id] = version;
+    this.persist();
+    this.remap();
+    return null;
+  }
+
+  /** Newer loadable version that should be offered for an explicitly pinned panel. */
+  recommendedUpgradeFor(id: string, pinnedVersion: string): ExtensionModuleDescriptor | undefined {
+    const target = this.recommendedVersionFor(id);
+    if (target === undefined || target.version === pinnedVersion) return undefined;
+    return compareSemver(target.version, pinnedVersion) > 0 ? target : undefined;
+  }
+
+  rollbackVersionFor(id: string, currentVersion: string): ExtensionModuleDescriptor | undefined {
+    return this.versionsFor(id).find(
+      (module) => module.loadable && compareSemver(module.version, currentVersion) < 0,
+    );
+  }
+
+  migrateConfigFor(
+    target: ExtensionModuleDescriptor,
+    config: Record<string, unknown>,
+  ): Record<string, unknown> {
+    if (target.manifest === null) return { ...config };
+    const manifest = target.manifest;
+    const defaults = defaultModuleConfig(manifest);
+    const properties = manifest.config?.schema.properties ?? {};
+    const next: Record<string, unknown> = { ...defaults };
+    for (const [key, value] of Object.entries(config)) {
+      if (!(key in properties)) continue;
+      const validated = validateModuleConfig(manifest, { ...defaults, [key]: value });
+      if (validated.ok) next[key] = validated.config[key];
+    }
+    return next;
   }
 
   findExtension(id: string, version: string): ExtensionModuleDescriptor | undefined {
@@ -400,12 +596,45 @@ export class ExtensionCatalog {
   }
 
   findExtensionById(id: string): ExtensionModuleDescriptor | undefined {
-    const matches = this.extensions.value.filter((module) => module.id === id);
-    return matches.find((module) => module.loadable) ?? matches[0];
+    return this.activeVersionFor(id);
   }
 
   findBuiltin(moduleType: ModuleType): BuiltinModuleDescriptor | undefined {
     return this.builtins.value.find((module) => module.moduleType === moduleType);
+  }
+
+  private applyLifecycle(
+    list: readonly ExtensionModuleDescriptor[],
+  ): readonly ExtensionModuleDescriptor[] {
+    const groups = new Map<string, ExtensionModuleDescriptor[]>();
+    for (const module of list) {
+      const group = groups.get(module.id) ?? [];
+      group.push(module);
+      groups.set(module.id, group);
+    }
+    const result: ExtensionModuleDescriptor[] = [];
+    for (const [id, group] of groups) {
+      const sorted = [...group].sort((left, right) =>
+        compareSemver(right.version, left.version),
+      );
+      const explicit = this.profile.active[id];
+      const active =
+        sorted.find((module) => module.version === explicit && module.loadable) ??
+        sorted.find((module) => module.loadable);
+      const recommended = sorted.find((module) => module.loadable);
+      for (const module of group) {
+        result.push({
+          ...module,
+          active: active?.key === module.key,
+          recommended: recommended?.key === module.key,
+          rollbackRetained:
+            active !== undefined &&
+            module.key !== active.key &&
+            compareSemver(module.version, active.version) < 0,
+        });
+      }
+    }
+    return result;
   }
 
   private remap(): void {
@@ -425,11 +654,12 @@ export class ExtensionCatalog {
         error: module.validation.ok ? module.unavailableReason : null,
         integrity: module.integrity,
         publisher: module.publisher,
+        compatibility: module.compatibility,
         manifest: module.manifest,
       };
-      return toDescriptor(raw, this.profile);
+      return toDescriptor(raw, this.profile, this.host.value);
     });
-    this.extensions.value = current;
+    this.extensions.value = this.applyLifecycle(current);
   }
 
   private persist(): void {

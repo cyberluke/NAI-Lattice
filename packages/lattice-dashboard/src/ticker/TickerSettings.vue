@@ -99,7 +99,6 @@ function resetDefaults(): void {
       <span class="ticker-settings__status" :class="`ticker-settings__status--${status.toLowerCase()}`">
         {{ status }}
       </span>
-      <span class="ticker-settings__count">{{ runtime.entries }} fields</span>
       <span class="ticker-settings__spacer" />
       <button type="button" class="ticker-settings__close" aria-label="Close ticker settings" @click="emit('close')">
         CLOSE
@@ -275,11 +274,6 @@ function resetDefaults(): void {
 
 .ticker-settings__status--off {
   color: var(--nai-dim);
-}
-
-.ticker-settings__count {
-  color: var(--nai-dim);
-  font-size: 9px;
 }
 
 .ticker-settings__spacer {

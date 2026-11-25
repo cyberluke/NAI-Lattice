@@ -633,7 +633,7 @@ fn query_indexed(rt: &LatticeRuntime, opts: &QueryOpts, limit: usize) -> Value {
         ..Default::default()
     };
     let metas = rt.multi_dim_index.query(&indexed_query);
-    let hits: Vec<Value> = metas.iter().map(meta_to_record).collect();
+    let hits: Vec<Value> = metas.iter().map(|meta| meta_to_record(rt, meta)).collect();
     let count = hits.len();
     let next_after = metas.last().map(|meta| meta.seq);
     let has_more = count >= limit;
@@ -662,9 +662,20 @@ fn query_indexed(rt: &LatticeRuntime, opts: &QueryOpts, limit: usize) -> Value {
     })
 }
 
-fn meta_to_record(meta: &EventMeta) -> Value {
+fn meta_to_record(rt: &LatticeRuntime, meta: &EventMeta) -> Value {
+    // Durable projection recovery keeps only compact index metadata. The
+    // canonical payload is fetched from the ledger by the frozen evidence
+    // identity; a live in-memory meta already carries its payload.
+    let canonical = meta.record.clone().or_else(|| {
+        let page = read_raw_page(rt, &meta.namespace, meta.seq.saturating_sub(1), 1).ok()?;
+        let event = page
+            .events
+            .into_iter()
+            .find(|event| event.get("runtime_sequence").and_then(Value::as_u64) == Some(meta.seq))?;
+        event.get("payload").cloned()
+    });
     if meta.namespace == FABRIC_NAMESPACE {
-        if let Some(payload) = meta.record.as_ref() {
+        if let Some(payload) = canonical.as_ref() {
             if let Some(mut record) = fabric_payload_to_record(
                 payload,
                 meta.seq,
@@ -679,9 +690,7 @@ fn meta_to_record(meta: &EventMeta) -> Value {
             }
         }
     }
-    let mut record = meta
-        .record
-        .clone()
+    let mut record = canonical
         .filter(Value::is_object)
         .unwrap_or_else(|| json!({}));
     record["runtime_sequence"] = json!(meta.seq);
@@ -2292,5 +2301,72 @@ mod tests {
         assert_eq!(page["hits"][0]["component"], "comp-a");
         assert_eq!(page["hits"][0]["message"], "selected warning");
         assert_eq!(page["hits"][0]["timestamp_utc_ms"], 1_700_000_100_000u64);
+    }
+
+    #[test]
+    fn projection_lifecycle_repeats_without_background_panics() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        type Hook = Box<dyn Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync + 'static>;
+        let panics = Arc::new(AtomicUsize::new(0));
+        let observed = panics.clone();
+        let previous: Arc<std::sync::Mutex<Option<Hook>>> =
+            Arc::new(std::sync::Mutex::new(Some(std::panic::take_hook())));
+        let previous_for_hook = previous.clone();
+        std::panic::set_hook(Box::new(move |info| {
+            observed.fetch_add(1, Ordering::SeqCst);
+            if let Ok(guard) = previous_for_hook.lock() {
+                if let Some(hook) = guard.as_ref() {
+                    hook(info);
+                }
+            }
+        }));
+
+        let outcome = std::panic::catch_unwind(|| {
+            for iteration in 0..100u64 {
+                let (dir, rt) = open_runtime();
+                append_log(
+                    &rt,
+                    OBS_NAMESPACE,
+                    "warn",
+                    "lifecycle",
+                    None,
+                    "lifecycle probe",
+                    1_700_000_000_000 + iteration,
+                    json!({}),
+                );
+                let page = query_on(
+                    &rt,
+                    &QueryOpts {
+                        since_ms: Some(1_700_000_000_000),
+                        until_ms: Some(1_700_000_100_000),
+                        limit: 20,
+                        ..Default::default()
+                    },
+                );
+                assert!(page["count"].as_u64().unwrap_or(0) <= 20);
+                // Destroy the runtime, its projection worker and the SurrealKV
+                // backend in the same order as process teardown.
+                drop(rt);
+                drop(dir);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        });
+
+        // Give any cancelled worker one last schedule before restoring the hook.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let _ = std::panic::take_hook();
+        if let Ok(mut guard) = previous.lock() {
+            if let Some(hook) = guard.take() {
+                std::panic::set_hook(hook);
+            }
+        }
+        assert!(outcome.is_ok(), "a lifecycle iteration panicked");
+        assert_eq!(
+            panics.load(Ordering::SeqCst),
+            0,
+            "background panic during repeated lifecycle"
+        );
     }
 }

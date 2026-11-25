@@ -21,6 +21,8 @@ export interface LatticeAppContext {
   investigation: InvestigationStore;
   extensions: ExtensionCatalog;
   extensionTelemetry: ExtensionTelemetryBus;
+  /** Provided by the workspace dock so a panel mutation persists immediately. */
+  workspacePersistence?: { saveNow(): void };
 }
 
 export const APP_CONTEXT_KEY: InjectionKey<LatticeAppContext> = Symbol('lattice.app.context');

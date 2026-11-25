@@ -1,0 +1,67 @@
+{
+  "schema": "nai.module.v1",
+  "id": "nai.sample.runtime-pulse",
+  "name": "Runtime Pulse (sample)",
+  "description": "Independent sample extension proving the public nai.module.v1 contract: sandboxed frame, capability-scoped telemetry, theme tokens, app directory and InspectExecutionChain intent.",
+  "version": "1.0.1",
+  "vendor": {
+    "id": "nanotrik",
+    "name": "NANOTRIK.AI"
+  },
+  "publisher": {
+    "vendorId": "nanotrik",
+    "keyId": "nai-lattice-release-2026-11",
+    "algorithm": "ed25519"
+  },
+  "product": "sample",
+  "minLatticeVersion": "0.1.0",
+  "entry": "index.html",
+  "integrity": {
+    "algorithm": "sha256",
+    "files": {
+      "app.js": "ccfc2a730d6d19982777dc716307b5f0a881f045da50e1c07103b98463dfdec6",
+      "index.html": "a27bf4aab19a2ee10c38938e3b1481a813a81c5b8475a531f903b4af739d5ea1",
+      "sdk.js": "4441e218523e131afa222d422643e9c450b29a17334879bb3f17d27e17cedbe3"
+    }
+  },
+  "themeContract": "nai.theme.v1",
+  "minSize": {
+    "width": 320,
+    "height": 240
+  },
+  "capabilities": [
+    "telemetry.read",
+    "telemetry.subscribe",
+    "fdc3.broadcast",
+    "fdc3.intent",
+    "investigation.read",
+    "ticker.read"
+  ],
+  "fdc3": {
+    "contexts": {
+      "publishes": [
+        "nai.sample.pulse"
+      ],
+      "subscribes": [
+        "nai.lattice.time-range",
+        "nai.lattice.trace"
+      ]
+    },
+    "intents": {
+      "raises": [
+        "InspectExecutionChain"
+      ],
+      "handles": []
+    }
+  },
+  "dataSources": [
+    {
+      "id": "lattice.telemetry",
+      "required": true,
+      "detail": "observability.log.v1 records in the shared investigation window"
+    }
+  ],
+  "lifecycle": {
+    "activation": "lazy"
+  }
+}

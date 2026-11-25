@@ -21,6 +21,7 @@ nai-lattice-protocol = { path = "../../crates/lattice-protocol" }
 nai-lattice-runtime = { path = "../../crates/lattice-runtime" }
 nai-lattice-gastown = { path = "../../crates/lattice-gastown" }
 nai-lattice-ledger = { path = "../../crates/lattice-ledger" }
+nai-lattice-graph = { path = "../../crates/lattice-graph" }
 nai-lattice-supervisor = { path = "../../crates/lattice-supervisor" }
 nai-lattice-client = { path = "../../crates/lattice-client" }
 rusqlite = { version = "0.31", features = ["bundled"] }

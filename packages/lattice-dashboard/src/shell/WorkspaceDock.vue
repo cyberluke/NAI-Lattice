@@ -91,6 +91,12 @@ function onReady(event: DockviewReadyEvent): void {
   }
 
   hydrating = false;
+  appContext.workspacePersistence = {
+    saveNow: () => {
+      const layout = instance.toJSON();
+      store.scheduleSave(layout, 0);
+    },
+  };
   disposables.push(
     instance.onDidLayoutChange(() => {
       if (hydrating) return;
@@ -442,6 +448,7 @@ const maximizedLabel = computed(() => (maximized.value ? 'RESTORE' : 'MAX'));
 onBeforeUnmount(() => {
   stopRequestWatch();
   stopSearchWatch();
+  appContext.workspacePersistence = undefined;
   store.flush();
   for (const disposable of disposables.splice(0)) disposable.dispose();
   if (noticeTimer !== null) {

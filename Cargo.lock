@@ -2008,6 +2008,7 @@ dependencies = [
  "nai-lattice-client",
  "nai-lattice-core",
  "nai-lattice-gastown",
+ "nai-lattice-graph",
  "nai-lattice-hotstore",
  "nai-lattice-ledger",
  "nai-lattice-protocol",
@@ -2197,6 +2198,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -2222,6 +2224,7 @@ dependencies = [
  "bytes",
  "crc32c",
  "nai-lattice-core",
+ "nai-lattice-hotstore",
  "nai-lattice-protocol",
  "prost",
  "serde",

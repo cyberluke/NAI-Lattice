@@ -31,6 +31,7 @@ const frameUrl = arg('frame-url');
 const requestedFrameContext = Number(arg('frame-context', '0'));
 const dragTab = arg('drag-tab');
 const dropTab = arg('drop-tab');
+const clickText = arg('click-text');
 const dragFrom = arg('drag-from');
 const dragTo = arg('drag-to');
 const dropGroup = args.includes('--drop-group');
@@ -158,6 +159,30 @@ try {
     await new Promise((resolve) => setTimeout(resolve, 1500));
   }
   if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
+
+  if (clickText) {
+    try { await cdp.send('Page.bringToFront'); } catch {}
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const quoted = JSON.stringify(clickText);
+    const rect = await cdp.send('Runtime.evaluate', {
+      expression: `(function(){
+        const el = Array.from(document.querySelectorAll('.dv-tab')).find((node) =>
+          (node.textContent || '').includes(${quoted}));
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      })()`,
+      returnByValue: true,
+      userGesture: true,
+    });
+    const point = rect.result?.value;
+    if (point) {
+      const base = { x: point.x, y: point.y, button: 'left', clickCount: 1 };
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...base });
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...base });
+      await new Promise((resolve) => setTimeout(resolve, 700));
+    }
+  }
 
   if (!expression && expressionFile) {
     expression = await readFile(expressionFile, 'utf8');

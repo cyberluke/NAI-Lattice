@@ -410,6 +410,7 @@ function selectRow(row: LogRecord, raise: boolean): void {
 
 function closeInspector(): void {
   inspectedSeq.value = null;
+  void nextTick(() => scroller.value?.focus());
 }
 
 function focusTraceFromInspector(traceId: string): void {
@@ -475,6 +476,7 @@ function onKeydown(event: KeyboardEvent): void {
     case 'Escape':
       if (inspectedSeq.value !== null) {
         inspectedSeq.value = null;
+        void nextTick(() => scroller.value?.focus());
       } else {
         selectedSeq.value = null;
       }
