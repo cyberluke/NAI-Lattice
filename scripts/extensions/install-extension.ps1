@@ -68,6 +68,28 @@ function Resolve-PackageDirectories {
     return @((Resolve-Path -LiteralPath $Package).Path)
 }
 
+function Test-InstalledMatches {
+    param(
+        [Parameter(Mandatory)][string]$Target,
+        [Parameter(Mandatory)][string]$ManifestPath,
+        [Parameter(Mandatory)][string]$SignaturePath,
+        [Parameter(Mandatory)][hashtable]$Declared
+    )
+    $targetManifest = Join-Path $Target 'module.json'
+    $targetSignature = Join-Path $Target 'module.sig'
+    if (-not (Test-Path -LiteralPath $targetManifest) -or -not (Test-Path -LiteralPath $targetSignature)) {
+        return $false
+    }
+    if ((Get-Sha256Hex $targetManifest) -ne (Get-Sha256Hex $ManifestPath)) { return $false }
+    if ((Get-Sha256Hex $targetSignature) -ne (Get-Sha256Hex $SignaturePath)) { return $false }
+    foreach ($relative in $Declared.Keys) {
+        $installed = Join-Path $Target ($relative.Replace('/', [IO.Path]::DirectorySeparatorChar))
+        if (-not (Test-Path -LiteralPath $installed)) { return $false }
+        if ((Get-Sha256Hex $installed) -ne $Declared[$relative]) { return $false }
+    }
+    return $true
+}
+
 function Install-One {
     param([Parameter(Mandatory)][string]$PackageDirectory)
 
@@ -123,10 +145,18 @@ function Install-One {
     }
 
     $target = Join-Path (Join-Path $Root ([string]$manifest.id)) ([string]$manifest.version)
-    if (Test-Path -LiteralPath $target) {
-        if (-not $Force) {
-            throw "already installed: $target (use -Force to replace it)"
+    if ((Test-Path -LiteralPath $target) -and (Test-InstalledMatches -Target $target -ManifestPath $manifestPath -SignaturePath $signaturePath -Declared $declared)) {
+        return [pscustomobject]@{
+            id      = [string]$manifest.id
+            version = [string]$manifest.version
+            root    = $Root
+            target  = $target
+            files   = $declared.Count
+            status  = 'already-installed'
         }
+    }
+    if ((Test-Path -LiteralPath $target) -and -not $Force) {
+        throw "already installed with different bytes: $target (use -Force to replace it)"
     }
 
     New-Item -ItemType Directory -Path $Root -Force | Out-Null
@@ -156,10 +186,23 @@ function Install-One {
         if (-not (Test-Path -LiteralPath $targetParent)) {
             New-Item -ItemType Directory -Path $targetParent -Force | Out-Null
         }
+        $backup = $null
         if (Test-Path -LiteralPath $target) {
-            Remove-Item -LiteralPath $target -Recurse -Force
+            $backup = Join-Path $Root ('.backup-' + [string]$manifest.id + '-' + [string]$manifest.version + '-' + [guid]::NewGuid().ToString('N'))
+            Move-Item -LiteralPath $target -Destination $backup
         }
-        Move-Item -LiteralPath $staging -Destination $target
+        try {
+            Move-Item -LiteralPath $staging -Destination $target
+            if ($null -ne $backup -and (Test-Path -LiteralPath $backup)) {
+                Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+        catch {
+            if ((Test-Path -LiteralPath $backup) -and -not (Test-Path -LiteralPath $target)) {
+                Move-Item -LiteralPath $backup -Destination $target
+            }
+            throw
+        }
     }
     catch {
         if (Test-Path -LiteralPath $staging) {
