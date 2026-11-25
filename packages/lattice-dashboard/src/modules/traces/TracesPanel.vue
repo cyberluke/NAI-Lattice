@@ -7,9 +7,9 @@ import {
   formatCount,
   formatDuration,
   formatTimestamp,
-  shortId,
 } from '../../ui/format';
 import { useNow } from '../../shell/useNow';
+import NaiTickerText from '../../ticker/NaiTickerText.vue';
 import TraceDetail from './TraceDetail.vue';
 
 defineProps<{ instanceId?: string }>();
@@ -316,7 +316,7 @@ onBeforeUnmount(() => {
             <tr class="trace-row" :class="{ 'trace-row--open': isExpanded(trace.traceId) }">
               <td>
                 <button type="button" class="trace-id" :title="trace.traceId" @click="focusTrace(trace.traceId)">
-                  {{ shortId(trace.traceId, 12) }}
+                  <NaiTickerText class="trace-id-ticker" :value="trace.traceId" kind="trace" />
                 </button>
               </td>
               <td>
@@ -403,7 +403,7 @@ onBeforeUnmount(() => {
 button {
   height: 20px;
   padding: 0 var(--nai-space-4);
-  border: var(--nai-hairline) solid var(--nai-line);
+  border: var(--nai-hairline) solid var(--nai-line-strong);
   background: transparent;
   color: var(--nai-muted);
   font-size: 9px;
@@ -542,6 +542,8 @@ button:disabled {
 }
 
 .trace-id {
+  display: block;
+  width: 100%;
   height: 18px;
   padding: 0;
   border: none;
@@ -549,6 +551,13 @@ button:disabled {
   letter-spacing: normal;
   text-transform: none;
   font-size: var(--nai-font-size-sm);
+  text-align: left;
+  overflow: hidden;
+}
+
+.trace-id-ticker {
+  display: block;
+  width: 100%;
 }
 
 .trace-id:hover {

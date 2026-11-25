@@ -2,7 +2,20 @@
 import { computed, inject, markRaw, onBeforeUnmount, shallowRef, watch } from 'vue';
 import { DockviewVue, type DockviewApi, type DockviewReadyEvent, type VueComponent } from 'dockview-vue';
 import { APP_CONTEXT_KEY } from '../app-context';
-import { nextInstanceId, seedInstanceId, isModuleParams, MODULE_TITLES, type ModuleParams, type ModuleType } from '../workspace/schema';
+import type { ExtensionModuleDescriptor } from '../extensions/catalog';
+import {
+  nextExtensionInstanceId,
+  nextInstanceId,
+  seedInstanceId,
+  EXTENSION_MODULE_TYPE,
+  isBuiltinModuleParams,
+  isExtensionModuleParams,
+  isModuleParams,
+  MODULE_TITLES,
+  type BuiltinModuleParams,
+  type ExtensionModuleParams,
+  type ModuleType,
+} from '../workspace/schema';
 import { WorkspaceStore } from '../workspace/store';
 import type { WorkspaceAction } from './workspace-actions';
 import { popoutActivePanel, type PopoutCapableApi, type PopoutOutcome } from './popout';
@@ -28,6 +41,13 @@ let noticeTimer: ReturnType<typeof setTimeout> | null = null;
 const components = markRaw({
   module: PanelHost,
 }) as unknown as Record<string, VueComponent>;
+
+/**
+ * Dockview's default theme is abyss (Nord-like surfaces and translucent tab
+ * text). Pass the NAI theme as the dockview theme object so its class lands on
+ * the internal dock root, not only on the outer Vue wrapper.
+ */
+const dockviewTheme = { name: 'nai', className: 'dockview-theme-nai' };
 
 function showNotice(message: string, tone: 'warn' | 'info' = 'warn', durationMs = 12_000): void {
   notice.value = message;
@@ -185,7 +205,7 @@ function addModule(
     position?: { referencePanel: string; direction: 'left' | 'right' | 'above' | 'below' | 'within' };
   },
 ): void {
-  const params: ModuleParams = { moduleType: type, instanceId: placement.id };
+  const params: BuiltinModuleParams = { moduleType: type, instanceId: placement.id };
   instance.addPanel({
     id: placement.id,
     component: 'module',
@@ -203,9 +223,71 @@ function findPanel(type: ModuleType) {
   return instance.panels.find(
     (panel) =>
       panel.view.contentComponent === 'module' &&
-      isModuleParams(panel.params) &&
+      isBuiltinModuleParams(panel.params) &&
       panel.params.moduleType === type,
   );
+}
+
+/**
+ * Adds an independently installed extension as a first-class Dockview panel.
+ * The panel persists its module id/version/config; no Lattice source import is
+ * involved, so the same operation works for a vendor module after installation.
+ */
+function addExtension(
+  module: ExtensionModuleDescriptor,
+  config?: Record<string, unknown>,
+): string | null {
+  const instance = api.value;
+  if (instance === null) return null;
+  try {
+    if (!module.loadable) {
+      showNotice(
+        `${module.name} is not loadable: ${module.unavailableReason ?? 'unknown reason'}`,
+        'warn',
+        10_000,
+      );
+      return null;
+    }
+    const ids = instance.panels.map((panel) => panel.id);
+    const instanceId = nextExtensionInstanceId(module.id, ids);
+    const suffix = instanceId.slice(instanceId.lastIndexOf('@') + 1);
+    const params: ExtensionModuleParams = {
+      moduleType: EXTENSION_MODULE_TYPE,
+      instanceId,
+      extensionId: module.id,
+      extensionName: module.name,
+      extensionVersion: module.version,
+      ...(config !== undefined ? { config } : {}),
+    };
+    // Open as a tab in the largest stable analytical group (the log-tail
+    // group, or the first panel) rather than repeatedly splitting the active
+    // panel. Splitting the active extension produced a 100 px sliver after a
+    // few adds in real WebView2. Users can then drag the tab anywhere.
+    const reference =
+      instance.getPanel(seedInstanceId('log-tail')) ?? instance.panels[0] ?? instance.activePanel;
+    instance.addPanel({
+      id: instanceId,
+      component: 'module',
+      title: `${module.name} · ${suffix}`,
+      params,
+      renderer: 'always',
+      minimumWidth: module.manifest?.minSize.width ?? 320,
+      minimumHeight: module.manifest?.minSize.height ?? 220,
+      ...(reference !== undefined
+        ? { position: { referencePanel: reference.id, direction: 'within' as const } }
+        : {}),
+    });
+    const panel = instance.getPanel(instanceId);
+    panel?.api.setActive();
+    return instanceId;
+  } catch (error) {
+    showNotice(
+      `Could not open extension: ${error instanceof Error ? error.message : 'unknown error'}`,
+      'warn',
+      9000,
+    );
+    return null;
+  }
 }
 
 function activateModule(type: ModuleType): void {
@@ -305,6 +387,18 @@ function perform(action: WorkspaceAction): void {
       const active = instance.activePanel;
       if (active === undefined || !isModuleParams(active.params)) return;
       const ids = instance.panels.map((panel) => panel.id);
+      if (isExtensionModuleParams(active.params)) {
+        const instanceId = nextExtensionInstanceId(active.params.extensionId, ids);
+        const suffix = instanceId.slice(instanceId.lastIndexOf('@') + 1);
+        instance.addPanel({
+          id: instanceId,
+          component: 'module',
+          title: `${active.params.extensionName} · ${suffix}`,
+          params: { ...active.params, instanceId },
+          position: { referencePanel: active.id, direction: 'within' },
+        });
+        return;
+      }
       const instanceId = nextInstanceId(active.params.moduleType, ids);
       const suffix = instanceId.slice(instanceId.indexOf('@') + 1);
       instance.addPanel({
@@ -336,10 +430,18 @@ const stopRequestWatch = watch(
   },
 );
 
+const stopSearchWatch = watch(
+  () => appContext.investigation.searchRequest.value,
+  (request) => {
+    if (request !== null) activateModule('log-tail');
+  },
+);
+
 const maximizedLabel = computed(() => (maximized.value ? 'RESTORE' : 'MAX'));
 
 onBeforeUnmount(() => {
   stopRequestWatch();
+  stopSearchWatch();
   store.flush();
   for (const disposable of disposables.splice(0)) disposable.dispose();
   if (noticeTimer !== null) {
@@ -348,7 +450,7 @@ onBeforeUnmount(() => {
   }
 });
 
-defineExpose({ perform, activateModule, maximizedLabel });
+defineExpose({ perform, activateModule, addExtension, maximizedLabel });
 </script>
 
 <template>
@@ -361,8 +463,9 @@ defineExpose({ perform, activateModule, maximizedLabel });
       host sized regardless of scoping.
     -->
     <DockviewVue
-      class="dockview-host dockview-theme-nai dockview-theme-dark"
+      class="dockview-host"
       style="width: 100%; height: 100%; min-height: 0"
+      :theme="dockviewTheme"
       :components="components"
       :floating-group-bounds="'boundedWithinViewport'"
       :floating-group-drag-handle="'titlebar'"

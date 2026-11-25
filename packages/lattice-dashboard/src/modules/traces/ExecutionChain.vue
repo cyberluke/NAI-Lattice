@@ -3,6 +3,7 @@ import { computed, inject, onBeforeUnmount, shallowRef, watch } from 'vue';
 import { APP_CONTEXT_KEY } from '../../app-context';
 import { isAbortError } from '../../query/client';
 import type { TraceSummary } from '../../query/traces';
+import NaiTickerText from '../../ticker/NaiTickerText.vue';
 import { formatCount } from '../../ui/format';
 import { legacyEventCount, traceGraphCounts } from './chain';
 import TraceChainGraph from './TraceChainGraph.vue';
@@ -99,8 +100,9 @@ onBeforeUnmount(() => {
   <section class="execution-chain" aria-label="Execution chain for the selected trace">
     <div class="panel-toolbar">
       <span class="panel-title">execution chain</span>
-      <span v-if="traceId.length > 0" class="panel-meta" :title="traceId">
-        trace <strong class="trace-id">{{ traceId }}</strong>
+      <span v-if="traceId.length > 0" class="trace-focus">
+        <span class="trace-focus__label">trace</span>
+        <NaiTickerText class="trace-id" :value="traceId" kind="trace" />
       </span>
       <span v-if="trace?.state" class="panel-meta"
         >{{ trace.state }}<template v-if="trace.ok === false"> · failed</template></span
@@ -186,8 +188,25 @@ onBeforeUnmount(() => {
 }
 
 .trace-id {
+  flex: 1 1 auto;
+  width: 100%;
   color: var(--nai-fg-soft);
   font-weight: 400;
+}
+
+.trace-focus {
+  display: flex;
+  align-items: baseline;
+  gap: var(--nai-space-3);
+  flex: 0 1 260px;
+  min-width: 120px;
+  max-width: 100%;
+}
+
+.trace-focus__label {
+  flex: 0 0 auto;
+  color: var(--nai-dim);
+  font-size: 9px;
 }
 
 .trace-counts {
@@ -201,7 +220,7 @@ onBeforeUnmount(() => {
 button {
   height: 20px;
   padding: 0 var(--nai-space-4);
-  border: var(--nai-hairline) solid var(--nai-line);
+  border: var(--nai-hairline) solid var(--nai-line-strong);
   border-radius: 0;
   background: transparent;
   color: var(--nai-muted);

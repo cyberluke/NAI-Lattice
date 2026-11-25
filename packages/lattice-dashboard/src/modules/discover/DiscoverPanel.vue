@@ -335,14 +335,14 @@ onBeforeUnmount(() => {
           >
             <span class="cell nai-numbers">{{ formatTimestamp(row.timestamp_utc_ms) }}</span>
             <span class="cell level" :class="levelCssClass(row.level)">{{ displayLevel(row.level) }}</span>
-            <span class="cell">{{ row.component }}</span>
+            <span class="cell" :title="row.component">{{ row.component }}</span>
             <span class="cell">
               <span v-if="row.trace_id !== null && row.trace_id.length > 0" :title="row.trace_id">
                 {{ shortId(row.trace_id) }}
               </span>
               <span v-else class="muted">—</span>
             </span>
-            <span class="cell message">{{ row.message }}</span>
+            <span class="cell message" :title="row.message">{{ row.message }}</span>
             <span class="cell nai-numbers seq">{{ row.runtime_sequence }}</span>
           </div>
           <div class="result-spacer" :style="{ height: `${bottomPad}px` }" />
@@ -412,7 +412,7 @@ onBeforeUnmount(() => {
 button {
   height: 20px;
   padding: 0 var(--nai-space-4);
-  border: var(--nai-hairline) solid var(--nai-line);
+  border: var(--nai-hairline) solid var(--nai-line-strong);
   border-radius: 0;
   background: transparent;
   color: var(--nai-muted);

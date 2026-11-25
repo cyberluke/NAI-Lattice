@@ -175,6 +175,98 @@ try {
       seeded += 1;
     }
   }
+  // Ticker acceptance fixtures: deliberately long but real canonical values so
+  // the synchronized ticker can be demonstrated against actual ledger records
+  // (long component names, trace ids, span ids, operations and error text).
+  // New idempotency keys keep reseeding idempotent and leave the fixtures above
+  // untouched.
+  const tickerA = 'nai-os.observability.pipeline.reconciliation.worker';
+  const tickerB = 'nai-os.fabric.transport.named-pipe.dispatcher';
+  const tickerTrace = 'trace.execution-intelligence.reconciliation.cycle.0001';
+  const tickerBase = Date.now() - 1_200;
+  const tickerRecords = [
+    {
+      offset: 0,
+      component: tickerA,
+      level: 'info',
+      message: 'turn.execute.reconciliation.with-a-long-operation-name',
+      extras: {
+        event_type: 'span.observed',
+        span_id: 'span.reconciliation.root.with.a.long.identifier.0001',
+        parent_span_id: null,
+        operation: 'turn.execute.reconciliation.with-a-long-operation-name',
+        duration_ms: 1_180,
+        span_kind: 'server',
+        scenario: 'dashboard-demo',
+      },
+      key: 'qa-ticker-span-root',
+    },
+    {
+      offset: 40,
+      component: tickerB,
+      level: 'info',
+      message: 'transport.named-pipe.dispatch.with-a-long-operation-name',
+      extras: {
+        event_type: 'span.observed',
+        span_id: 'span.transport.named-pipe.dispatch.with.a.long.identifier.0002',
+        parent_span_id: 'span.reconciliation.root.with.a.long.identifier.0001',
+        operation: 'transport.named-pipe.dispatch.with-a-long-operation-name',
+        duration_ms: 640,
+        span_kind: 'client',
+        scenario: 'dashboard-demo',
+        call: {
+          invocation_id: 'call.reconciliation.transport.with.a.long.identifier.0001',
+          source_span_id: 'span.reconciliation.root.with.a.long.identifier.0001',
+          target_span_id: 'span.transport.named-pipe.dispatch.with.a.long.identifier.0002',
+          source_component: tickerA,
+          target_component: tickerB,
+          operation: 'transport.named-pipe.dispatch.with-a-long-operation-name',
+          transport: 'naf/rpc.named-pipe.canonical',
+          observation_kind: 'client',
+        },
+      },
+      key: 'qa-ticker-span-child',
+    },
+    {
+      offset: 120,
+      component: tickerA,
+      level: 'info',
+      message: 'queue.reconciliation.sample point event',
+      extras: { event_type: 'queue.sample', point: true, scenario: 'dashboard-demo' },
+      key: 'qa-ticker-point',
+    },
+    {
+      offset: 720,
+      component: tickerB,
+      level: 'warn',
+      message:
+        'reconciliation paused: retry budget exhausted while draining the named-pipe dispatcher queue',
+      extras: { event_type: 'log', scenario: 'dashboard-demo' },
+      key: 'qa-ticker-warn',
+    },
+    {
+      offset: 1_000,
+      component: tickerA,
+      level: 'info',
+      message: 'turn.terminal completed',
+      extras: { event_type: 'turn.terminal', duration_ms: 1_000, outcome: 'completed', scenario: 'dashboard-demo' },
+      key: 'qa-ticker-terminal',
+    },
+  ];
+  for (const [index, entry] of tickerRecords.entries()) {
+    await append(
+      {
+        ts: tickerBase + entry.offset + index,
+        level: entry.level,
+        component: entry.component,
+        traceId: tickerTrace,
+        message: entry.message,
+        extras: entry.extras,
+      },
+      entry.key,
+    );
+    seeded += 1;
+  }
 } finally {
   await client.close();
 }

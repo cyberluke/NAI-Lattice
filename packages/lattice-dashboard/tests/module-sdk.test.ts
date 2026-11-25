@@ -7,8 +7,11 @@ import {
   installModuleSdk,
   uninstallModuleSdk,
   type NaiLatticeSdkV1,
+  type ModuleTickerHost,
 } from '../src/sdk/module-sdk';
 import { InvestigationStore } from '../src/state/investigation';
+import { normalizeTickerConfig } from '../src/ticker/config';
+import { toPublicConfig, type TickerPublicState } from '../src/ticker/public';
 
 function listener(): Listener {
   return { unsubscribe: () => {} } as unknown as Listener;
@@ -104,6 +107,52 @@ describe('module SDK v1', () => {
     sdk.focusTrace('trace-offline');
     expect(investigation.trace.value).toBe('trace-offline');
     await expect(sdk.raiseSelection(validSelection())).resolves.toBe(false);
+    interop.dispose();
+  });
+
+  it('exposes ticker state, pause and a shared phase reference to same-origin modules', async () => {
+    const interop = new Fdc3Adapter({ agent: null });
+    await interop.connect();
+    const state: TickerPublicState = {
+      schema: 1,
+      config: toPublicConfig(normalizeTickerConfig(null)),
+      paused: false,
+      reducedMotion: false,
+      phase: {
+        schema: 1,
+        epochWallMs: 1_000,
+        sharedNowMs: 250,
+        quantumMs: 250,
+        velocityPxPerSecond: 24,
+      },
+    };
+    const listeners = new Set<(next: TickerPublicState) => void>();
+    const paused = { value: false };
+    const ticker: ModuleTickerHost = {
+      getPublicState: () => ({ ...state, paused: paused.value }),
+      subscribeState: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      isGlobalPaused: () => paused.value,
+      setGlobalPaused: (next) => {
+        paused.value = next;
+        for (const listener of listeners) listener({ ...state, paused: next });
+      },
+    };
+    const sdk = installModuleSdk({ investigation: new InvestigationStore(), interop, ticker });
+    expect(sdk.ticker.getState().config.velocityPxPerSecond).toBe(24);
+    expect(sdk.ticker.getState().phase.epochWallMs).toBe(1_000);
+    expect(sdk.ticker.phaseAgeMs(1_500)).toBe(500);
+
+    const seen: boolean[] = [];
+    const unsubscribe = sdk.ticker.subscribe((next) => seen.push(next.paused));
+    sdk.ticker.setPaused(true);
+    expect(sdk.ticker.isPaused()).toBe(true);
+    expect(seen).toEqual([true]);
+    unsubscribe();
+    sdk.ticker.setPaused(false);
+    expect(seen).toEqual([true]);
     interop.dispose();
   });
 

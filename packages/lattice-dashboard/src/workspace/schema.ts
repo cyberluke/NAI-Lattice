@@ -1,4 +1,5 @@
 import type { SerializedDockview } from 'dockview-core';
+import { isValidModuleId, isValidSemver } from '../extensions/manifest';
 
 export const WORKSPACE_STORAGE_KEY = 'nai.lattice.workspace.v1';
 export const WORKSPACE_CORRUPT_KEY = `${WORKSPACE_STORAGE_KEY}.corrupt`;
@@ -42,15 +43,65 @@ export const MODULE_TITLES: Record<ModuleType, string> = {
   'execution-chain': 'Execution Chain',
 };
 
-export interface ModuleParams {
+export const EXTENSION_MODULE_TYPE = 'extension' as const;
+
+export interface BuiltinModuleParams {
   /** Stable module type; survives persistence and versioning. */
   moduleType: ModuleType;
   /** Unique panel instance; the Dockview panel id. */
   instanceId: string;
 }
 
+/**
+ * A panel backed by an independently installed `nai.module.v1` package. The
+ * identity and config are persisted with the workspace; the implementation is
+ * never imported into the Lattice bundle.
+ */
+export interface ExtensionModuleParams {
+  moduleType: typeof EXTENSION_MODULE_TYPE;
+  instanceId: string;
+  extensionId: string;
+  extensionName: string;
+  extensionVersion: string;
+  config?: Record<string, unknown>;
+}
+
+export type ModuleParams = BuiltinModuleParams | ExtensionModuleParams;
+
 export function isModuleType(value: unknown): value is ModuleType {
   return typeof value === 'string' && (MODULE_TYPES as readonly string[]).includes(value);
+}
+
+export function isBuiltinModuleParams(value: unknown): value is BuiltinModuleParams {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const raw = value as Record<string, unknown>;
+  return (
+    isModuleType(raw['moduleType']) &&
+    typeof raw['instanceId'] === 'string' &&
+    raw['instanceId'].length > 0
+  );
+}
+
+export function isExtensionModuleParams(value: unknown): value is ExtensionModuleParams {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const raw = value as Record<string, unknown>;
+  return (
+    raw['moduleType'] === EXTENSION_MODULE_TYPE &&
+    typeof raw['instanceId'] === 'string' &&
+    raw['instanceId'].length > 0 &&
+    typeof raw['extensionId'] === 'string' &&
+    isValidModuleId(raw['extensionId']) &&
+    typeof raw['extensionName'] === 'string' &&
+    raw['extensionName'].length > 0 &&
+    typeof raw['extensionVersion'] === 'string' &&
+    isValidSemver(raw['extensionVersion']) &&
+    (raw['config'] === undefined ||
+      (raw['config'] !== null && typeof raw['config'] === 'object' && !Array.isArray(raw['config'])))
+  );
+}
+
+export function isModuleParams(value: unknown): value is ModuleParams {
+  return isBuiltinModuleParams(value) || isExtensionModuleParams(value);
 }
 
 export function seedInstanceId(type: ModuleType): string {
@@ -64,10 +115,11 @@ export function nextInstanceId(type: ModuleType, existing: Iterable<string>): st
   return `${type}@${index}`;
 }
 
-export function isModuleParams(value: unknown): value is ModuleParams {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
-  const raw = value as Record<string, unknown>;
-  return isModuleType(raw['moduleType']) && typeof raw['instanceId'] === 'string' && raw['instanceId'].length > 0;
+export function nextExtensionInstanceId(extensionId: string, existing: Iterable<string>): string {
+  const known = new Set(existing);
+  let index = 1;
+  while (known.has(`${extensionId}@${index}`)) index += 1;
+  return `${extensionId}@${index}`;
 }
 
 export interface PersistedWorkspace {

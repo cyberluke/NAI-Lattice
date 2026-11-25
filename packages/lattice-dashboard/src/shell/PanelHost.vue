@@ -1,7 +1,13 @@
 <script setup lang="ts">
 import { computed, onErrorCaptured, ref } from 'vue';
 import type { IDockviewPanelProps } from 'dockview-vue';
-import { isModuleParams, type ModuleParams } from '../workspace/schema';
+import ExtensionPanel from '../extensions/ExtensionPanel.vue';
+import {
+  isBuiltinModuleParams,
+  isExtensionModuleParams,
+  isModuleParams,
+  type ModuleParams,
+} from '../workspace/schema';
 import { MODULE_COMPONENTS } from './registry';
 
 /**
@@ -14,8 +20,19 @@ const props = defineProps<{ params?: IDockviewPanelProps<ModuleParams> }>();
 const moduleParams = computed(() =>
   props.params !== undefined && isModuleParams(props.params.params) ? props.params.params : null,
 );
+const panelProps = computed(() => props.params ?? null);
+const extensionParams = computed(() =>
+  moduleParams.value !== null && isExtensionModuleParams(moduleParams.value)
+    ? moduleParams.value
+    : null,
+);
+const builtinParams = computed(() =>
+  moduleParams.value !== null && isBuiltinModuleParams(moduleParams.value)
+    ? moduleParams.value
+    : null,
+);
 const moduleComponent = computed(() =>
-  moduleParams.value === null ? null : MODULE_COMPONENTS[moduleParams.value.moduleType],
+  builtinParams.value === null ? null : MODULE_COMPONENTS[builtinParams.value.moduleType],
 );
 
 const failure = ref<string | null>(null);
@@ -38,11 +55,17 @@ function retry(): void {
     <span>{{ failure }}</span>
     <button type="button" @click="retry">RETRY MODULE</button>
   </div>
+  <ExtensionPanel
+    v-else-if="extensionParams !== null && panelProps !== null"
+    :panel="panelProps"
+    :params="extensionParams"
+    class="module-root"
+  />
   <component
     :is="moduleComponent"
     v-else-if="moduleComponent !== null"
     :key="generation"
-    :instance-id="moduleParams?.instanceId"
+    :instance-id="builtinParams?.instanceId"
     class="module-root"
   />
   <div v-else class="module-unavailable" role="alert">
@@ -52,10 +75,14 @@ function retry(): void {
 </template>
 
 <style scoped>
+/* The module owns its layout. In particular, the right-hand panels are
+   flex columns whose designated scroller must shrink inside the Dockview
+   content box. A display override here makes those scrollers grow outside the
+   group and is the recurring clipping regression. */
 .module-root {
-  display: block;
   width: 100%;
   height: 100%;
+  min-width: 0;
   min-height: 0;
 }
 

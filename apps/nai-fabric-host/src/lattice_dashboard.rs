@@ -363,6 +363,10 @@ pub(crate) const HOST_FEATURES: &[&str] = &[
     "traces_api",
     // Gap audit §2.4: truthful v2 execution-chain graph (explicit spans only).
     "execution_chain_api",
+    // Installed analytical extensions (`nai.module.v1`) and the bounded
+    // `nai.lattice.fabric` projection into the log plane.
+    "extensions_api",
+    "fabric_log_projection",
 ];
 
 fn health_summary(health: &Value) -> Value {

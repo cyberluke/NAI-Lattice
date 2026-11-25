@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import type { TraceGraph } from '../../query/traces';
+import NaiTickerText from '../../ticker/NaiTickerText.vue';
 import { formatDuration } from '../../ui/format';
 import {
   buildCallTreeRows,
@@ -62,12 +63,16 @@ const noParentEdges = computed(
               row.depth === 0 ? '●' : '└'
             }}</span>
             <span class="call-tree-kind">{{ nodeKindLabel(row.node) }}</span>
-            <span class="call-tree-component" :title="row.node.component ?? 'component not recorded'">{{
-              row.node.component ?? '—'
-            }}</span>
-            <span class="call-tree-operation" :title="row.node.operation">{{
-              row.node.operation || '(operation not recorded)'
-            }}</span>
+            <span class="call-tree-component">
+              <NaiTickerText class="call-tree-ticker" :value="row.node.component ?? '—'" kind="component" />
+            </span>
+            <span class="call-tree-operation">
+              <NaiTickerText
+                class="call-tree-ticker"
+                :value="row.node.operation || '(operation not recorded)'"
+                kind="operation"
+              />
+            </span>
             <span class="call-tree-status" :class="`tone--${nodeTone(row.node)}`">{{
               nodeStatusLabel(row.node)
             }}</span>
@@ -154,9 +159,12 @@ const noParentEdges = computed(
 
 .call-tree-component,
 .call-tree-operation {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: 0;
+}
+
+.call-tree-ticker {
+  display: block;
+  width: 100%;
 }
 
 .call-tree-component {

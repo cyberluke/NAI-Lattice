@@ -75,10 +75,11 @@ afterEach(() => {
 });
 
 describe('ShellChrome workspace controls', () => {
-  it('keeps all six KPI cards and the five header actions', () => {
+  it('keeps all six KPI cards and the six header actions', () => {
     const wrapper = mountShell();
     expect(wrapper.findAll('.kpi')).toHaveLength(6);
-    expect(wrapper.findAll('.workspace-actions button')).toHaveLength(5);
+    expect(wrapper.findAll('.workspace-actions button')).toHaveLength(6);
+    expect(buttonByText(wrapper, 'MODULES')).toBeDefined();
     expect(buttonByText(wrapper, 'RESET')).toBeDefined();
     expect(buttonByText(wrapper, 'FLOAT')).toBeDefined();
     expect(buttonByText(wrapper, 'POP')).toBeDefined();

@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en" data-nai-module="nai.sample.runtime-pulse">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>Runtime Pulse (third-party sample)</title>
+    <style>
+      :root {
+        --bg: var(--nai-bg, #0a0d12);
+        --panel: var(--nai-panel, #11151c);
+        --panel-2: var(--nai-panel-2, #0d1117);
+        --line: var(--nai-line, #1f2630);
+        --fg: var(--nai-fg, #e6edf3);
+        --muted: var(--nai-muted, #8b98a5);
+        --dim: var(--nai-dim, #5c6875);
+        --accent: var(--nai-accent, #19c2d8);
+        --ok: var(--nai-ok, #26de81);
+        --warn: var(--nai-warn, #ffce54);
+        --mono: var(--nai-font-mono, 'Cascadia Mono', Consolas, monospace);
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        height: 100vh;
+        overflow: auto;
+        background: var(--bg);
+        color: var(--fg);
+        font-family: var(--nai-font-ui, 'Segoe UI', system-ui, sans-serif);
+        font-size: 11px;
+      }
+      .pulse { display: flex; flex-direction: column; gap: 8px; min-height: 100%; padding: 8px; }
+      header { display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 0 8px; border: 1px solid var(--line); background: var(--panel-2); }
+      header strong { font-size: 10px; letter-spacing: 1px; }
+      header span { color: var(--dim); font-size: 9px; }
+      header button { margin-left: auto; height: 20px; padding: 0 8px; border: 1px solid var(--line); background: transparent; color: var(--muted); font: inherit; font-size: 9px; cursor: pointer; }
+      header button:hover { border-color: var(--accent); color: var(--accent); }
+      .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+      .card { padding: 8px; border: 1px solid var(--line); background: var(--panel); }
+      .card span { display: block; color: var(--dim); font-size: 8px; letter-spacing: .5px; }
+      .card strong { display: block; margin-top: 2px; color: var(--fg); font-family: var(--mono); font-size: 17px; font-weight: 500; }
+      .facts { display: grid; gap: 3px; padding: 8px; border: 1px solid var(--line); background: var(--panel); }
+      .facts div { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 8px; min-height: 16px; font-size: 9px; }
+      .facts dt { color: var(--dim); }
+      .facts dd { margin: 0; overflow: hidden; color: var(--fg); text-overflow: ellipsis; white-space: nowrap; }
+      .actions { display: flex; gap: 6px; }
+      .actions button { height: 22px; padding: 0 8px; border: 1px solid var(--line); background: transparent; color: var(--muted); font: inherit; font-size: 9px; cursor: pointer; }
+      .actions button:hover { border-color: var(--accent); color: var(--accent); }
+      .status { padding: 6px 8px; border-left: 2px solid var(--accent); background: var(--panel-2); color: var(--muted); font-size: 9px; line-height: 1.45; }
+      .status.warn { border-left-color: var(--warn); color: var(--warn); }
+      .status.bad { border-left-color: var(--warn); color: var(--warn); }
+    </style>
+  </head>
+  <body>
+    <div class="pulse">
+      <header>
+        <strong>RUNTIME PULSE</strong>
+        <span>independent sample · public SDK v1</span>
+        <button type="button" id="refresh">REFRESH</button>
+      </header>
+      <div class="status" id="status">Connecting to the Lattice module host…</div>
+      <section class="grid" aria-label="Window counters">
+        <article class="card"><span>RECORDS</span><strong id="records">—</strong></article>
+        <article class="card"><span>WARN + ERROR</span><strong id="errors">—</strong></article>
+        <article class="card"><span>TRACE-ADDRESSED</span><strong id="traces">—</strong></article>
+      </section>
+      <dl class="facts">
+        <div><dt>Investigation window</dt><dd id="window">—</dd></div>
+        <div><dt>Feed connection</dt><dd id="connection">—</dd></div>
+        <div><dt>Theme tokens</dt><dd id="theme">—</dd></div>
+        <div><dt>FDC3 directory</dt><dd id="directory">—</dd></div>
+        <div><dt>Last context</dt><dd id="context">—</dd></div>
+        <div><dt>Host tickers</dt><dd id="ticker">—</dd></div>
+      </dl>
+      <div class="actions">
+        <button type="button" id="focus-trace">FOCUS LATEST TRACE</button>
+        <button type="button" id="broadcast">BROADCAST SAMPLE</button>
+        <button type="button" id="directory-refresh">RESOLVE DIRECTORY</button>
+      </div>
+    </div>
+    <script src="./sdk.js"></script>
+    <script src="./app.js"></script>
+  </body>
+</html>

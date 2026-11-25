@@ -112,7 +112,7 @@ regenerated manifest. Every release stages the versioned path
 contain a stale package host.
 
 ```powershell
-$version = '0.1.4'
+$version = '0.1.5'
 $hostExe = 'target\x86_64-pc-windows-msvc\release\nai-fabric-host.exe'
 $cliExe  = 'target\release\nai-lattice-cli.exe'
 
@@ -162,7 +162,7 @@ verify SHA-256 **and** the signer thumbprint before executing.
 ```powershell
 . ./scripts/release/load-env.ps1   # R2_* keys and endpoint from .env.local
 
-$version = '0.1.4'
+$version = '0.1.5'
 pwsh ./scripts/release/r2-release.ps1 `
   -Version $version `
   -Artifacts "dist\$version\host\nai-fabric-host.exe",
@@ -292,3 +292,26 @@ rotation live in the NAI OS repository and the private CA authority.
 - [ ] `cargo search nai-lattice-core` shows the new version.
 - [ ] NAI OS starts against the published host and reports the expected version.
 - [ ] Working tree is clean; the release commit is tagged (optional).
+
+## Analytical extension packages
+
+The 0.1.5 batch also ships independently versioned `nai.module.v1` packages.
+They are **not** compiled into the dashboard; sign and include them in the
+delivery layout:
+
+```powershell
+node scripts/extensions/seal-extension.mjs --all
+node scripts/extensions/sign-extension.mjs --all `
+  --key .cert/extensions/nai-lattice-release-2026-11.pem `
+  --key-id nai-lattice-release-2026-11
+pwsh scripts/extensions/install-extension.ps1 -All
+```
+
+The host verifies the detached Ed25519 `module.sig` over the exact
+`module.json` bytes plus the per-file SHA-256 map. The public key is pinned in
+the host trust store; the private key stays in gitignored `.cert/extensions/`.
+A new key id is required for rotation. See `docs/MODULE-EXTENSION-CONTRACT.md`
+and `docs/INTEROP-FDC3.md`.
+
+`dist/<version>/extensions/<id>/<version>/` is the offline package source for
+the NAI OS installer. Do not copy module source into the dashboard bundle.

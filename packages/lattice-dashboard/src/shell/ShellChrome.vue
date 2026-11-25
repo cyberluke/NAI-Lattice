@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import { APP_CONTEXT_KEY } from '../app-context';
+import TickerSettings from '../ticker/TickerSettings.vue';
+import { useTickerConfig, useTickerRuntime } from '../ticker/useTickerConfig';
 import { formatAge, formatClock, formatCount, formatUptime } from '../ui/format';
 import { parseDeepLinks } from './deeplinks';
 import { useNow } from './useNow';
 import type { WorkspaceAction } from './workspace-actions';
 
-const emit = defineEmits<{ action: [action: WorkspaceAction] }>();
+const emit = defineEmits<{ action: [action: WorkspaceAction]; catalog: [] }>();
 
 const context = inject(APP_CONTEXT_KEY);
 if (context === undefined) throw new Error('shell context is missing');
@@ -24,6 +26,35 @@ const resetArmed = ref(false);
 const resetButton = ref<HTMLButtonElement | null>(null);
 const confirmButton = ref<HTMLButtonElement | null>(null);
 let resetTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** Ticker settings popover + global pause control. */
+const tickerOpen = ref(false);
+const tickerControl = ref<HTMLElement | null>(null);
+const tickerConfig = useTickerConfig();
+const tickerRuntime = useTickerRuntime();
+const tickerStatus = computed(() => {
+  if (!tickerConfig.value.enabled) return 'OFF';
+  return tickerRuntime.value.paused ? 'PAUSED' : 'ON';
+});
+const tickerTone = computed(() => {
+  if (!tickerConfig.value.enabled) return 'muted';
+  return tickerRuntime.value.paused ? 'warn' : 'ok';
+});
+
+function toggleTickerSettings(): void {
+  tickerOpen.value = !tickerOpen.value;
+}
+
+function closeTickerSettings(): void {
+  tickerOpen.value = false;
+}
+
+function onDocumentPointerDown(event: PointerEvent): void {
+  if (!tickerOpen.value) return;
+  const target = event.target;
+  if (target instanceof Node && tickerControl.value?.contains(target) === true) return;
+  closeTickerSettings();
+}
 
 function clearResetTimer(): void {
   if (resetTimer !== null) {
@@ -63,15 +94,22 @@ function requestAction(action: WorkspaceAction): void {
 
 function onKeydown(event: KeyboardEvent): void {
   if (event.key === 'Escape' && resetArmed.value) cancelReset();
+  if (event.key === 'Escape' && tickerOpen.value) closeTickerSettings();
 }
 
 onMounted(() => {
-  if (typeof window !== 'undefined') window.addEventListener('keydown', onKeydown);
+  if (typeof window !== 'undefined') {
+    window.addEventListener('keydown', onKeydown);
+    window.addEventListener('pointerdown', onDocumentPointerDown, true);
+  }
 });
 
 onBeforeUnmount(() => {
   clearResetTimer();
-  if (typeof window !== 'undefined') window.removeEventListener('keydown', onKeydown);
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('keydown', onKeydown);
+    window.removeEventListener('pointerdown', onDocumentPointerDown, true);
+  }
 });
 
 const now = useNow();
@@ -153,6 +191,21 @@ const fdc3Tone = computed(() => {
 });
 
 const fdc3Title = computed(() => fdc3Detail.value ?? 'FDC3 status');
+
+// The local hub is the supported FDC3-shaped app directory/context/intent bus
+// for Lattice modules. It is intentionally distinct from an optional external
+// OpenFin/desktop agent, so both states are reported honestly.
+const localHubApps = computed(() => {
+  const catalog = context.extensions;
+  if (catalog === undefined) return 0;
+  // Explicit dependencies: built-ins are static, extensions arrive async.
+  return catalog.builtins.value.length + catalog.extensions.value.length;
+});
+const localHubLabel = computed(() => `FDC3 LOCAL: ${localHubApps.value} apps`);
+const localHubTitle = computed(
+  () =>
+    `Local desktop-agent hub: ${localHubApps.value} apps · typed contexts, intents and the shared investigation window. External FDC3 remains optional.`,
+);
 
 interface Kpi {
   id: string;
@@ -240,7 +293,15 @@ const summaryAge = computed(() => formatAge(lastFetchedAt.value, now.value));
 <template>
   <header class="shell-header" role="banner">
     <div class="brand">
-      <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+      <img
+        class="brand-mark"
+        src="/lattice/icon"
+        width="26"
+        height="26"
+        alt=""
+        aria-hidden="true"
+        draggable="false"
+      />
       <div class="brand-text">
         <h1>NAI LATTICE</h1>
         <span class="brand-sub">OBSERVABILITY TERMINAL</span>
@@ -268,6 +329,7 @@ const summaryAge = computed(() => formatAge(lastFetchedAt.value, now.value));
     <div class="header-spacer" />
 
     <span class="status-chip" :class="`tone--${fdc3Tone}`" :title="fdc3Title">{{ fdc3Label }}</span>
+    <span v-if="localHubApps > 0" class="status-chip tone--ok" :title="localHubTitle">{{ localHubLabel }}</span>
 
     <span class="status-chip connection" :class="`tone--${connectionTone}`">
       <span class="dot" aria-hidden="true"></span>
@@ -275,12 +337,36 @@ const summaryAge = computed(() => formatAge(lastFetchedAt.value, now.value));
       <span class="muted" aria-hidden="true">· {{ connectionAge }}</span>
     </span>
 
+    <div ref="tickerControl" class="ticker-control">
+      <button
+        type="button"
+        class="status-chip ticker-chip"
+        :class="`tone--${tickerTone}`"
+        :aria-expanded="tickerOpen"
+        aria-haspopup="dialog"
+        title="Ticker presentation engine: open settings. Alt+Shift+P pauses or resumes all fields."
+        @click="toggleTickerSettings"
+      >
+        TICKERS <strong>{{ tickerStatus }}</strong>
+      </button>
+      <TickerSettings v-if="tickerOpen" @close="closeTickerSettings" />
+    </div>
+
     <span class="header-field cursor-field">
       <span class="header-label">cursor</span>
       <span class="header-value nai-numbers">{{ cursorLabel }}</span>
     </span>
 
     <nav class="workspace-actions" aria-label="Workspace layout actions">
+      <button
+        type="button"
+        class="modules-action"
+        title="Open the installed analytical module catalog"
+        aria-label="Open the module catalog"
+        @click="emit('catalog')"
+      >
+        MODULES
+      </button>
       <template v-if="!resetArmed">
         <button
           ref="resetButton"
@@ -382,32 +468,12 @@ const summaryAge = computed(() => formatAge(lastFetchedAt.value, now.value));
 }
 
 .brand-mark {
-  display: grid;
-  grid-template-columns: repeat(3, 3px);
-  gap: 2px;
-  width: 13px;
-  height: 16px;
-  align-items: end;
-}
-
-.brand-mark i {
   display: block;
-  background: var(--nai-accent);
-  box-shadow: var(--nai-accent-glow);
-}
-
-.brand-mark i:nth-child(1) {
-  height: 9px;
-  opacity: 0.55;
-}
-
-.brand-mark i:nth-child(2) {
-  height: 16px;
-}
-
-.brand-mark i:nth-child(3) {
-  height: 12px;
-  opacity: 0.8;
+  width: 26px;
+  height: 26px;
+  flex: 0 0 auto;
+  object-fit: contain;
+  image-rendering: auto;
 }
 
 .brand-text {
@@ -477,6 +543,40 @@ const summaryAge = computed(() => formatAge(lastFetchedAt.value, now.value));
   box-shadow: 0 0 8px currentColor;
 }
 
+.ticker-control {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 auto;
+}
+
+.ticker-chip {
+  cursor: pointer;
+  color: var(--nai-muted);
+  border-color: var(--nai-line-strong);
+}
+
+.ticker-chip strong {
+  font-weight: 400;
+  letter-spacing: 0.5px;
+}
+
+.ticker-chip.tone--ok strong {
+  color: var(--nai-ok);
+}
+
+.ticker-chip.tone--warn strong {
+  color: var(--nai-warn);
+}
+
+.ticker-chip.tone--muted strong {
+  color: var(--nai-dim);
+}
+
+.ticker-chip:hover {
+  border-color: var(--nai-accent);
+  background: var(--nai-hover);
+}
+
 .cursor-field {
   flex: 0 0 auto;
 }
@@ -491,7 +591,7 @@ const summaryAge = computed(() => formatAge(lastFetchedAt.value, now.value));
   height: 20px;
   padding: 0 var(--nai-space-4);
   background: transparent;
-  border: var(--nai-hairline) solid var(--nai-line);
+  border: var(--nai-hairline) solid var(--nai-line-strong);
   color: var(--nai-muted);
   font-size: 9px;
   letter-spacing: 0.7px;

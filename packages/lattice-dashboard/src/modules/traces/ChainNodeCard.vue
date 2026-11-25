@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
+import NaiTickerText from '../../ticker/NaiTickerText.vue';
 import { formatDuration } from '../../ui/format';
 import {
   nodeKindLabel,
@@ -47,17 +48,23 @@ const title = computed(() => {
     @click="emit('select')"
   >
     <span class="chain-node__kind">{{ nodeKindLabel(view.node) }}</span>
-    <strong class="chain-node__component">{{ view.node.component ?? '—' }}</strong>
-    <span class="chain-node__operation">{{
-      view.node.operation || '(operation not recorded)'
-    }}</span>
+    <strong class="chain-node__component">
+      <NaiTickerText class="chain-node__ticker" :value="view.node.component ?? '—'" kind="component" />
+    </strong>
+    <span class="chain-node__operation">
+      <NaiTickerText
+        class="chain-node__ticker"
+        :value="view.node.operation || '(operation not recorded)'"
+        kind="operation"
+      />
+    </span>
     <span class="chain-node__facts">
       <span class="chain-node__status">{{ nodeStatusLabel(view.node) }}</span>
       <span class="chain-node__duration nai-numbers">{{ duration }}</span>
     </span>
-    <span v-if="view.node.instanceId !== null" class="chain-node__instance">{{
-      view.node.instanceId
-    }}</span>
+    <span v-if="view.node.instanceId !== null" class="chain-node__instance">
+      <NaiTickerText class="chain-node__ticker" :value="view.node.instanceId" kind="span" />
+    </span>
     <span v-if="view.node.kind === 'unresolved'" class="chain-node__reason">{{
       view.node.reason ?? 'endpoint was not observed in the ledger'
     }}</span>
@@ -105,17 +112,18 @@ const title = computed(() => {
   color: var(--nai-fg);
   font-weight: 400;
   font-size: var(--nai-font-size-sm);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: 0;
 }
 
 .chain-node__operation {
   color: var(--nai-muted);
   font-size: 10px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: 0;
+}
+
+.chain-node__ticker {
+  display: block;
+  width: 100%;
 }
 
 .chain-node__facts {
@@ -140,7 +148,6 @@ const title = computed(() => {
   color: var(--nai-dim);
   font-size: 8px;
   overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 

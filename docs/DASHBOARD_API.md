@@ -55,7 +55,7 @@ Cheap: bounded recent window only.
     "protocolMax": 1,
     "storageSchema": 1
   },
-  "features": ["activation", "execution_chain_api", "gpu_metrics", "host_metrics", "shutdown_if_idle", "maintenance_api", "search_api", "sse_resume", "storage_api", "topology_api"]
+  "features": ["activation", "execution_chain_api", "extensions_api", "fabric_log_projection", "gpu_metrics", "host_metrics", "shutdown_if_idle", "maintenance_api", "search_api", "sse_resume", "storage_api", "topology_api"]
 }
 ```
 
@@ -357,3 +357,81 @@ component co-occurrence, sequence or timestamps.
   the UI must show `CAUSAL CHAIN UNAVAILABLE — legacy correlation only`.
 - Bounds: 500 nodes, 1 000 edges, 2 000 events, ≤50 000 examined / 2 000 hits;
   `truncated` reports any cap.
+
+## 12. `GET /lattice/api/extensions`
+
+Read-only catalog of installed `nai.module.v1` packages. Additive in v1; the
+host scans `<extensions-root>/<id>/<version>/module.json` and verifies every
+declared SHA-256 before returning `loadable: true`.
+
+```json
+{
+  "schema": "nai.extensions.catalog.v1",
+  "state": "ready|missing|unreadable|unavailable",
+  "generatedAtUnixMs": 0,
+  "modules": [{
+    "id": "nai.lusi.engine",
+    "version": "1.0.0",
+    "name": "LUSI Engine",
+    "vendor": "NANOTRIK.AI",
+    "product": "lusi-engine",
+    "entryUrl": "/lattice/extensions/nai.lusi.engine/1.0.0/index.html",
+    "manifestSha256": "<64 hex>",
+    "installedAtUnixMs": 0,
+    "loadable": true,
+    "error": null,
+    "integrity": { "algorithm": "sha256", "verified": true, "filesChecked": 4, "filesDeclared": 4 },
+    "publisher": { "verified": true, "keyId": "nai-lattice-release-2026-11", "vendorId": "nanotrik", "error": null },
+    "manifest": { "schema": "nai.module.v1", "...": "…" }
+  }]
+}
+```
+
+- The last known good catalog is cached for 3 s per host process; a package
+  modified between polls is re-verified before serving.
+- The dashboard merges built-ins itself; this endpoint lists only installed
+  extensions.
+- The response never contains an absolute path.
+
+## 13. `GET /lattice/extensions/<id>/<version>/<file>`
+
+Serves an extension asset only if the path is declared in
+`module.json.integrity.files`. It re-hashes the file per request and returns
+`409` on mismatch, `404` for undeclared/traversal paths, and
+`415/413` for disallowed types/sizes. The response sets
+`Content-Security-Policy: default-src 'none'; script-src <host>; style-src <host> 'unsafe-inline'; connect-src 'none'; …`,
+`X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`.
+
+The extension iframe uses `sandbox="allow-scripts"` (opaque origin). Query
+parameters (`naiModule`, `naiInstance`, `naiModuleVersion`, `naiSdkVersion`) are
+ignored by the static route and consumed by the module SDK.
+
+## 14. `nai.lattice.fabric` projection
+
+The bounded log plane reads three namespaces:
+
+- `observability.log.v1` (canonical),
+- `default` (legacy),
+- `nai.lattice.fabric` (product fabric events).
+
+A fabric event is projected into the dashboard record shape:
+
+```json
+{
+  "runtime_sequence": 42,
+  "timestamp_utc_ms": 0,
+  "level": "info|debug|error",
+  "component": "lusi",
+  "trace_id": null,
+  "message": "inference.completed",
+  "caller": "lusi.fabric",
+  "extras": { "…": "…" },
+  "payload": { "source": "lusi", "event": { "…": "…" } }
+}
+```
+
+`failed` events (or a non-empty `errorCode`) project to `error`; `*.started`
+projects to `debug`; everything else to `info`. The original fabric payload is
+preserved, so domain extensions read the producer contract rather than a
+lossy copy. The same projection feeds `/lattice/api/query`, `/lattice/events`
+and the compact summary.

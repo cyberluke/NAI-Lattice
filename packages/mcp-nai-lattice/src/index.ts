@@ -505,12 +505,44 @@ server.registerTool(
         }),
       ),
       unregistered: z.array(z.string()).describe("Indexed collections with no registry entry (hash unknown — add a projects.json entry to name them)."),
+      indexOnline: z.boolean().describe("Whether live Qdrant discovery succeeded. False means the registry-only fallback is returned."),
+      indexError: z.string().optional().describe("Actionable Qdrant discovery failure when indexOnline is false."),
     },
     annotations: READ_ONLY,
   },
   async () => {
     const registry = loadRegistry()
-    const online = await listIndexedCollections()
+    let online: Awaited<ReturnType<typeof listIndexedCollections>> = []
+    let indexError: string | null = null
+    try {
+      online = await listIndexedCollections()
+    } catch (error) {
+      indexError = `Qdrant discovery at ${QDRANT_URL} failed: ${error instanceof Error ? error.message : String(error)}. Is the qdrant container running and reachable?`
+    }
+    const registryProject = (reg: RegisteredProject) => ({
+      project: reg.name,
+      description: reg.description,
+      techStack: reg.techStack ?? [],
+      workspacePath: reg.workspacePath,
+      collection: workspaceCollection(reg.workspacePath),
+      points: 0,
+      dimension: 0,
+      registered: true,
+      buildCommand: reg.buildCommand ?? undefined,
+      runCommand: reg.runCommand ?? undefined,
+      deployTarget: reg.deployTarget ?? undefined,
+      dependsOn: reg.dependsOn ?? [],
+    })
+    if (indexError !== null) {
+      const projects = registry.map(registryProject).sort((a, b) => a.project.localeCompare(b.project))
+      const contract = contractText(TEAM_CONTRACT)
+      const unregistered: string[] = []
+      const text = JSON.stringify({ contract, projects, unregistered, indexOnline: false, indexError })
+      return {
+        content: [{ type: "text" as const, text }],
+        structuredContent: { contract, projects, unregistered, indexOnline: false, indexError },
+      }
+    }
     const byHash = new Map<string, RegisteredProject>()
     for (const p of registry) byHash.set(workspaceCollection(p.workspacePath), p)
     const indexed = new Set(online.map((c) => c.collection))
@@ -542,28 +574,15 @@ server.registerTool(
     // source/local exploration for unindexed roots).
     for (const reg of registry) {
       if (indexed.has(workspaceCollection(reg.workspacePath))) continue
-      projects.push({
-        project: reg.name,
-        description: reg.description,
-        techStack: reg.techStack ?? [],
-        workspacePath: reg.workspacePath,
-        collection: workspaceCollection(reg.workspacePath),
-        points: 0,
-        dimension: 0,
-        registered: true,
-        buildCommand: reg.buildCommand ?? undefined,
-        runCommand: reg.runCommand ?? undefined,
-        deployTarget: reg.deployTarget ?? undefined,
-        dependsOn: reg.dependsOn ?? [],
-      })
+      projects.push(registryProject(reg))
     }
     projects.sort((a, b) => b.points - a.points)
     const unregistered = projects.filter((p) => !p.registered).map((p) => p.collection)
     const contract = contractText(TEAM_CONTRACT)
-    const text = JSON.stringify({ contract, projects, unregistered })
+    const text = JSON.stringify({ contract, projects, unregistered, indexOnline: true })
     return {
       content: [{ type: "text" as const, text }],
-      structuredContent: { contract, projects, unregistered },
+      structuredContent: { contract, projects, unregistered, indexOnline: true },
     }
   },
 )

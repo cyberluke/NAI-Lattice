@@ -10,8 +10,8 @@ description = "Durable, replayable canonical event ledger: segments, BLAKE3 chai
 readme = "README.md"
 
 [dependencies]
-nai-lattice-core = { path = "../lattice-core", version = "0.1.4" }
-nai-lattice-protocol = { path = "../lattice-protocol", version = "0.1.4" }
+nai-lattice-core = { path = "../lattice-core", version = "0.1.5" }
+nai-lattice-protocol = { path = "../lattice-protocol", version = "0.1.5" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

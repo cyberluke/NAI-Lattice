@@ -31,15 +31,42 @@ use crate::LedgerError;
 /// We deliberately store only the fields needed for cross-dimension lookups and
 /// cursor recovery (the full payload stays authoritative in the ledger). This
 /// keeps the snapshot delta tiny and the replay cheap.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct EventMeta {
     pub seq: u64,
+    /// Source event timestamp (payload `ts_ms` when present, else the ledger
+    /// append timestamp). This is the analytical ordering key.
     pub ts_ms: i64,
+    /// Ledger ingestion timestamp; never invents producer time.
+    #[serde(default)]
+    pub ingest_ts_ms: i64,
     pub namespace: String,
     pub entity_id: Option<String>,
     pub event_type: String,
     pub producer_app: String,
     pub correlation_id: Option<String>,
+    #[serde(default)]
+    pub component: Option<String>,
+    #[serde(default)]
+    pub level: Option<String>,
+    #[serde(default)]
+    pub operation: Option<String>,
+    #[serde(default)]
+    pub trace_id: Option<String>,
+    #[serde(default)]
+    pub span_id: Option<String>,
+    #[serde(default)]
+    pub request_id: Option<String>,
+    #[serde(default)]
+    pub caller: Option<String>,
+    #[serde(default)]
+    pub callee: Option<String>,
+    #[serde(default)]
+    pub message: Option<String>,
+    /// Canonical payload bytes decoded as JSON. The ledger remains
+    /// authoritative; this is the indexed read copy returned to the dashboard.
+    #[serde(default)]
+    pub record: Option<serde_json::Value>,
 }
 
 /// A per-dimension key row: ts_ms -> append-ordered seqs of events that fall on
@@ -51,8 +78,12 @@ type DimRow = BTreeMap<i64, Vec<u64>>;
 
 /// Serialized checkpoint: the durable cursor + the key sets. Written atomically
 /// (tmp + rename) so a crash never leaves a torn index.
+const PROJECTION_SCHEMA_VERSION: u32 = 2;
+
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 struct Checkpoint {
+    #[serde(default)]
+    schema_version: u32,
     applied_high_water: u64,
     // dimension -> (key -> ts-ordered seq rows)
     by_namespace: BTreeMap<String, DimRow>,
@@ -60,10 +91,80 @@ struct Checkpoint {
     by_event_type: BTreeMap<String, DimRow>,
     by_producer: BTreeMap<String, DimRow>,
     by_correlation: BTreeMap<String, DimRow>,
+    #[serde(default)]
+    by_component: BTreeMap<String, DimRow>,
+    #[serde(default)]
+    by_level: BTreeMap<String, DimRow>,
+    #[serde(default)]
+    by_operation: BTreeMap<String, DimRow>,
+    #[serde(default)]
+    by_trace: BTreeMap<String, DimRow>,
+    #[serde(default)]
+    by_span: BTreeMap<String, DimRow>,
+    #[serde(default)]
+    by_request: BTreeMap<String, DimRow>,
+    #[serde(default)]
+    by_caller: BTreeMap<String, DimRow>,
+    #[serde(default)]
+    by_callee: BTreeMap<String, DimRow>,
     // time bucket (5-min) -> ts-ordered seq rows; enables pure time-range scans
     by_time_bucket: BTreeMap<u64, DimRow>,
     // seq -> metadata (shared across all dimensions)
     events: BTreeMap<u64, EventMeta>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dimension {
+    Namespace,
+    Entity,
+    EventType,
+    Producer,
+    Correlation,
+    Component,
+    Level,
+    Operation,
+    Trace,
+    Span,
+    Request,
+    Caller,
+    Callee,
+}
+
+/// Compound indexed query. Empty string filters are treated as absent.
+#[derive(Debug, Clone, Default)]
+pub struct EventQuery {
+    pub since_ms: Option<i64>,
+    pub until_ms: Option<i64>,
+    pub after_seq: Option<u64>,
+    pub limit: usize,
+    pub namespace: Option<String>,
+    /// Namespace allow-list for merged dashboard reads.
+    pub namespaces: Option<Vec<String>>,
+    pub entity_id: Option<String>,
+    pub producer: Option<String>,
+    pub correlation_id: Option<String>,
+    pub component: Option<String>,
+    /// Minimum severity (trace..error), matching the dashboard contract.
+    pub level_min: Option<String>,
+    pub event_type: Option<String>,
+    pub operation: Option<String>,
+    pub trace_id: Option<String>,
+    pub span_id: Option<String>,
+    pub request_id: Option<String>,
+    pub caller: Option<String>,
+    pub callee: Option<String>,
+    pub q: Option<String>,
+}
+
+fn level_rank(level: &str) -> i32 {
+    match level {
+        "trace" => 0,
+        "debug" => 1,
+        "info" => 2,
+        "warn" => 3,
+        "error" => 4,
+        _ => -1,
+    }
 }
 
 /// A 5-minute quantum for the time dimension.
@@ -71,6 +172,170 @@ const TIME_BUCKET_MS: i64 = 300_000;
 
 fn time_bucket(ts_ms: i64) -> u64 {
     (ts_ms.div_euclid(TIME_BUCKET_MS).max(0)) as u64
+}
+
+fn non_empty_str(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+fn json_str(value: Option<&serde_json::Value>) -> Option<String> {
+    non_empty_str(value.and_then(serde_json::Value::as_str))
+}
+
+/// Build the indexed read copy from one canonical event.
+///
+/// Source time is the producer `ts_ms` when recorded; the ledger append time is
+/// retained separately as `ingest_ts_ms`. This is what makes late/out-of-order
+/// evidence land in its real historical interval instead of the ingestion time.
+fn extract_meta(ev: &CanonicalEvent) -> EventMeta {
+    let record = serde_json::from_slice::<serde_json::Value>(&ev.payload_bytes).ok();
+    let payload = record.as_ref();
+    let extras = payload.and_then(|value| value.get("extras"));
+    let source_ts = payload
+        .and_then(|value| value.get("ts_ms"))
+        .and_then(serde_json::Value::as_i64)
+        .unwrap_or(ev.timestamp_utc_ms);
+    let trace_id = json_str(payload.and_then(|value| value.get("trace_id")))
+        .or_else(|| non_empty_str(ev.correlation_id.as_deref()));
+    let caller = json_str(payload.and_then(|value| value.get("caller")))
+        .or_else(|| json_str(extras.and_then(|value| value.get("caller"))))
+        .or_else(|| non_empty_str(Some(ev.producer_app.as_str())));
+    EventMeta {
+        seq: ev.runtime_sequence,
+        ts_ms: source_ts,
+        ingest_ts_ms: ev.timestamp_utc_ms,
+        namespace: ev.namespace.clone(),
+        entity_id: ev.entity_id.clone().map(|g| g.to_string()),
+        event_type: ev.event_type.clone(),
+        producer_app: ev.producer_app.clone(),
+        correlation_id: ev.correlation_id.clone(),
+        component: json_str(payload.and_then(|value| value.get("component")))
+            .or_else(|| non_empty_str(Some(ev.producer_app.as_str()))),
+        level: json_str(payload.and_then(|value| value.get("level"))),
+        operation: json_str(payload.and_then(|value| value.get("operation")))
+            .or_else(|| json_str(extras.and_then(|value| value.get("operation")))),
+        trace_id,
+        span_id: json_str(payload.and_then(|value| value.get("span_id")))
+            .or_else(|| json_str(extras.and_then(|value| value.get("span_id")))),
+        request_id: json_str(payload.and_then(|value| value.get("request_id")))
+            .or_else(|| json_str(extras.and_then(|value| value.get("request_id")))),
+        caller,
+        callee: json_str(payload.and_then(|value| value.get("callee")))
+            .or_else(|| json_str(extras.and_then(|value| value.get("callee")))),
+        message: json_str(payload.and_then(|value| value.get("message"))),
+        record,
+    }
+}
+
+fn first_dimension(query: &EventQuery) -> Option<(Dimension, &str)> {
+    let candidates: [(Dimension, Option<&str>); 12] = [
+        (Dimension::Trace, query.trace_id.as_deref()),
+        (Dimension::Span, query.span_id.as_deref()),
+        (Dimension::Request, query.request_id.as_deref()),
+        (Dimension::Operation, query.operation.as_deref()),
+        (Dimension::Component, query.component.as_deref()),
+        (Dimension::Caller, query.caller.as_deref()),
+        (Dimension::Callee, query.callee.as_deref()),
+        (Dimension::EventType, query.event_type.as_deref()),
+        (Dimension::Namespace, query.namespace.as_deref()),
+        (Dimension::Entity, query.entity_id.as_deref()),
+        (Dimension::Producer, query.producer.as_deref()),
+        (Dimension::Correlation, query.correlation_id.as_deref()),
+    ];
+    candidates.into_iter().find_map(|(dimension, value)| {
+        value
+            .filter(|value| !value.trim().is_empty())
+            .map(|value| (dimension, value))
+    })
+}
+
+fn dimension_row<'a>(cp: &'a Checkpoint, dimension: Dimension, value: &str) -> Option<&'a DimRow> {
+    match dimension {
+        Dimension::Namespace => cp.by_namespace.get(value),
+        Dimension::Entity => cp.by_entity.get(value),
+        Dimension::EventType => cp.by_event_type.get(value),
+        Dimension::Producer => cp.by_producer.get(value),
+        Dimension::Correlation => cp.by_correlation.get(value),
+        Dimension::Component => cp.by_component.get(value),
+        Dimension::Level => cp.by_level.get(value),
+        Dimension::Operation => cp.by_operation.get(value),
+        Dimension::Trace => cp.by_trace.get(value),
+        Dimension::Span => cp.by_span.get(value),
+        Dimension::Request => cp.by_request.get(value),
+        Dimension::Caller => cp.by_caller.get(value),
+        Dimension::Callee => cp.by_callee.get(value),
+    }
+}
+
+fn collect_row(row: &DimRow, from: i64, to: i64, out: &mut Vec<u64>) {
+    for (ts, seqs) in row.range(from..=to) {
+        let _ = ts;
+        out.extend(seqs.iter().copied());
+    }
+}
+
+fn exact(actual: Option<&str>, expected: Option<&str>) -> bool {
+    match expected {
+        None => true,
+        Some(expected) => actual == Some(expected),
+    }
+}
+
+fn meta_matches(meta: &EventMeta, query: &EventQuery) -> bool {
+    if let Some(since) = query.since_ms {
+        if meta.ts_ms < since {
+            return false;
+        }
+    }
+    if let Some(until) = query.until_ms {
+        if meta.ts_ms > until {
+            return false;
+        }
+    }
+    if let Some(after) = query.after_seq {
+        if meta.seq <= after {
+            return false;
+        }
+    }
+    if let Some(namespaces) = query.namespaces.as_ref() {
+        if !namespaces.iter().any(|namespace| namespace == &meta.namespace) {
+            return false;
+        }
+    }
+    if !exact(Some(meta.namespace.as_str()), query.namespace.as_deref())
+        || !exact(meta.entity_id.as_deref(), query.entity_id.as_deref())
+        || !exact(Some(meta.producer_app.as_str()), query.producer.as_deref())
+        || !exact(meta.correlation_id.as_deref(), query.correlation_id.as_deref())
+        || !exact(meta.component.as_deref(), query.component.as_deref())
+        || !exact(Some(meta.event_type.as_str()), query.event_type.as_deref())
+        || !exact(meta.operation.as_deref(), query.operation.as_deref())
+        || !exact(meta.trace_id.as_deref(), query.trace_id.as_deref())
+        || !exact(meta.span_id.as_deref(), query.span_id.as_deref())
+        || !exact(meta.request_id.as_deref(), query.request_id.as_deref())
+        || !exact(meta.caller.as_deref(), query.caller.as_deref())
+        || !exact(meta.callee.as_deref(), query.callee.as_deref())
+    {
+        return false;
+    }
+    if let Some(minimum) = query.level_min.as_deref() {
+        let actual = meta.level.as_deref().unwrap_or("");
+        if level_rank(actual) < level_rank(minimum) {
+            return false;
+        }
+    }
+    if let Some(needle) = query.q.as_deref() {
+        let needle = needle.trim().to_ascii_lowercase();
+        if !needle.is_empty() {
+            let message = meta.message.as_deref().unwrap_or("").to_ascii_lowercase();
+            if !message.contains(&needle) {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// Multi-dimensional index over the canonical ledger (CQRS read projection).
@@ -181,9 +446,6 @@ impl MultiDimIndex {
         let mut cp = self.inner.write().unwrap_or_else(|e| e.into_inner());
         let mut last_seq = start;
         let mut applied_count = 0u64;
-        // Trace ids are NOT a supported dimension yet (cross-runtime correlation
-        // does not exist on the wire); we deliberately index only the dimensions
-        // the CTO named so we do not invent a phantom key.
         for ev in events {
             if ev.runtime_sequence <= last_seq {
                 // Idempotent guard: never re-ingest an already-applied seq.
@@ -192,15 +454,7 @@ impl MultiDimIndex {
             if ev.runtime_sequence > last_seq {
                 last_seq = ev.runtime_sequence;
             }
-            let meta = EventMeta {
-                seq: ev.runtime_sequence,
-                ts_ms: ev.timestamp_utc_ms,
-                namespace: ev.namespace.clone(),
-                entity_id: ev.entity_id.map(|g| g.to_string()),
-                event_type: ev.event_type.clone(),
-                producer_app: ev.producer_app.clone(),
-                correlation_id: ev.correlation_id.clone(),
-            };
+            let meta = extract_meta(&ev);
             let seq = meta.seq;
             let ts = meta.ts_ms;
             // Clone into the index so we can keep a checked-out copy for the
@@ -241,6 +495,30 @@ impl MultiDimIndex {
                     .or_insert_with(Vec::new)
                     .push(seq);
             }
+            if let Some(v) = &meta_ref.component {
+                cp.by_component.entry(v.clone()).or_default().entry(ts).or_insert_with(Vec::new).push(seq);
+            }
+            if let Some(v) = &meta_ref.level {
+                cp.by_level.entry(v.clone()).or_default().entry(ts).or_insert_with(Vec::new).push(seq);
+            }
+            if let Some(v) = &meta_ref.operation {
+                cp.by_operation.entry(v.clone()).or_default().entry(ts).or_insert_with(Vec::new).push(seq);
+            }
+            if let Some(v) = &meta_ref.trace_id {
+                cp.by_trace.entry(v.clone()).or_default().entry(ts).or_insert_with(Vec::new).push(seq);
+            }
+            if let Some(v) = &meta_ref.span_id {
+                cp.by_span.entry(v.clone()).or_default().entry(ts).or_insert_with(Vec::new).push(seq);
+            }
+            if let Some(v) = &meta_ref.request_id {
+                cp.by_request.entry(v.clone()).or_default().entry(ts).or_insert_with(Vec::new).push(seq);
+            }
+            if let Some(v) = &meta_ref.caller {
+                cp.by_caller.entry(v.clone()).or_default().entry(ts).or_insert_with(Vec::new).push(seq);
+            }
+            if let Some(v) = &meta_ref.callee {
+                cp.by_callee.entry(v.clone()).or_default().entry(ts).or_insert_with(Vec::new).push(seq);
+            }
             let bucket = time_bucket(meta_ref.ts_ms);
             cp.by_time_bucket
                 .entry(bucket)
@@ -251,6 +529,7 @@ impl MultiDimIndex {
             applied_count += 1;
         }
         cp.applied_high_water = last_seq;
+        cp.schema_version = PROJECTION_SCHEMA_VERSION;
         let n = self.since_snapshot.fetch_add(applied_count, Ordering::Relaxed) + applied_count;
         if n >= self.snapshot_every {
             self.since_snapshot.store(0, Ordering::Relaxed);
@@ -413,6 +692,59 @@ impl MultiDimIndex {
         out.into_iter().filter_map(|s| self.meta(s)).collect()
     }
 
+    /// Compound indexed query over the projection.
+    ///
+    /// Candidate selection is driven by the most specific dimension row and its
+    /// source-time interval; the remaining predicates are evaluated against the
+    /// indexed metadata. Results are ordered by runtime sequence (the stable
+    /// append identity) and bounded by the frozen applied high-water, so a
+    /// concurrent append can never duplicate or move a page.
+    pub fn query(&self, query: &EventQuery) -> Vec<EventMeta> {
+        let cp = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        let snapshot = cp.applied_high_water;
+        let from = query.since_ms.unwrap_or(i64::MIN);
+        let to = query.until_ms.unwrap_or(i64::MAX);
+        let after = query.after_seq.unwrap_or(0);
+        let limit = query.limit.clamp(1, 1000);
+        let mut candidates: Vec<u64> = Vec::new();
+        if let Some((dim, value)) = first_dimension(query) {
+            if let Some(row) = dimension_row(&cp, dim, value) {
+                collect_row(row, from, to, &mut candidates);
+            }
+        } else {
+            let (first_bucket, last_bucket) = (time_bucket(from), time_bucket(to));
+            for (_, row) in cp.by_time_bucket.range(first_bucket..=last_bucket) {
+                collect_row(row, from, to, &mut candidates);
+            }
+        }
+        candidates.sort_unstable();
+        let mut out = Vec::with_capacity(limit.min(64));
+        for seq in candidates {
+            if seq <= after || seq > snapshot {
+                continue;
+            }
+            let Some(meta) = cp.events.get(&seq) else {
+                continue;
+            };
+            if meta_matches(meta, query) {
+                out.push(meta.clone());
+                if out.len() >= limit {
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    /// Coverage snapshot for a query result: the frozen high-water plus the
+    /// oldest/newest indexed source timestamps.
+    pub fn coverage(&self) -> (u64, Option<(i64, i64)>, usize) {
+        let cp = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        let first = cp.events.values().map(|meta| meta.ts_ms).min();
+        let last = cp.events.values().map(|meta| meta.ts_ms).max();
+        (cp.applied_high_water, first.zip(last), cp.events.len())
+    }
+
     fn meta(&self, seq: u64) -> Option<EventMeta> {
         self.inner
             .read()
@@ -458,6 +790,7 @@ fn meta_for(seq: u64, ts: i64, namespace: &str, ev_type: &str) -> EventMeta {
         event_type: ev_type.to_string(),
         producer_app: "test".to_string(),
         correlation_id: None,
+        ..Default::default()
     }
 }
 
@@ -621,4 +954,82 @@ fn index_beats_linear_scan() {
         scan_dt.as_nanos()
     );
 }
+
+    fn log_event(seq: u64, append_ts: i64, payload: serde_json::Value) -> CanonicalEvent {
+        let mut event = sample_event(seq, append_ts, "observability.log.v1", "log.record");
+        event.payload_bytes = serde_json::to_vec(&payload).expect("payload");
+        event
+    }
+
+    #[test]
+    fn compound_interval_query_and_late_arrival() {
+        let index = MultiDimIndex::new();
+        index
+            .sync(|_| {
+                Ok(vec![
+                    log_event(
+                        1,
+                        10_000,
+                        serde_json::json!({"ts_ms": 9_000, "component": "A", "level": "info", "message": "old"}),
+                    ),
+                    log_event(
+                        2,
+                        11_000,
+                        serde_json::json!({"ts_ms": 10_500, "component": "A", "level": "warn", "message": "target"}),
+                    ),
+                    log_event(
+                        3,
+                        12_000,
+                        serde_json::json!({"ts_ms": 10_700, "component": "B", "level": "error", "message": "target"}),
+                    ),
+                ])
+            })
+            .expect("sync");
+
+        let query = EventQuery {
+            since_ms: Some(10_400),
+            until_ms: Some(10_600),
+            component: Some("A".to_string()),
+            limit: 20,
+            ..Default::default()
+        };
+        let hits = index.query(&query);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].seq, 2);
+        assert_eq!(hits[0].component.as_deref(), Some("A"));
+        assert_eq!(hits[0].ingest_ts_ms, 11_000, "ingestion time preserved separately");
+
+        // Late-arriving evidence: appended later but its source timestamp belongs
+        // to the earlier interval. It must appear in that historical interval.
+        index
+            .sync(|_| {
+                Ok(vec![log_event(
+                    4,
+                    12_500,
+                    serde_json::json!({"ts_ms": 10_450, "component": "A", "level": "warn", "message": "late"}),
+                )])
+            })
+            .expect("late sync");
+        let hits = index.query(&query);
+        assert_eq!(hits.len(), 2);
+        assert!(hits.iter().any(|hit| hit.seq == 4));
+
+        // Cursor pagination is stable on runtime sequence and excludes the late
+        // record already delivered in a prior page.
+        let page = EventQuery {
+            after_seq: Some(2),
+            ..query.clone()
+        };
+        let hits = index.query(&page);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].seq, 4);
+
+        let level = EventQuery {
+            level_min: Some("error".to_string()),
+            component: Some("A".to_string()),
+            limit: 20,
+            ..Default::default()
+        };
+        assert!(index.query(&level).is_empty(), "late warn is below error");
+    }
 }

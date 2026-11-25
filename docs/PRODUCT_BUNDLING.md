@@ -520,3 +520,36 @@ implement the contract in §2–§7 and add a conformance test for §10.
 - Don't hold the manager mutex for the process lifetime.
 - Don't delete `active.json`/`runtime` on uninstall.
 - Don't reuse a version number for different bytes.
+
+## 13. Analytical extensions (`nai.module.v1`)
+
+Analytical modules are **not** part of the fabric-host bundle and must not be
+copied into the dashboard frontend. They are independently versioned packages
+installed per user:
+
+```text
+%LOCALAPPDATA%\NAI\Lattice\extensions\<module-id>\<version>\
+  module.json
+  index.html
+  ...
+```
+
+A product one-click installer that ships LUSI Engine, Beehive Runtime or a
+vendor module must:
+
+1. stage the product's normal artifacts and the shared host as before;
+2. seal each package (`node scripts/extensions/seal-extension.mjs --all`) in
+   the product build;
+3. install it with `scripts/extensions/install-extension.ps1` (staging +
+   SHA-256 verification + atomic directory move);
+4. leave `active.json`, `runtime\<version>\` and the host manager mutex to the
+   shared runtime manager;
+5. start the host normally.
+
+The dashboard discovers the installed package through
+`GET /lattice/api/extensions`; no frontend rebuild or source edit is required.
+Installation and analytical enable/disable are separate states. Removing a
+product must not remove the shared host runtime.
+
+See `docs/MODULE-EXTENSION-CONTRACT.md` for the manifest, sandbox, SDK and FDC3
+subset.

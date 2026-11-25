@@ -40,6 +40,7 @@ mod gastown_orto;
 mod dashboard_ui;
 mod lattice_dashboard;
 mod lattice_assets;
+mod lattice_extensions;
 mod lattice_broker;
 mod lattice_query;
 mod host_metrics;

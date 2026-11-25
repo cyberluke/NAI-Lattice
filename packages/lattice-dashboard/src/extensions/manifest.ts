@@ -1,0 +1,606 @@
+/**
+ * `nai.module.v1` — the public analytical-extension manifest.
+ *
+ * This is the contract a vendor package ships inside its own directory. It is
+ * deliberately independent of Vue, Dockview and the Lattice source tree: the
+ * shell validates the manifest, serves the package from the host and executes
+ * its entry point inside a capability-scoped sandbox.
+ *
+ * The validator is strict on purpose. An extension that requests an unknown
+ * capability, points outside its own package or declares an entry it does not
+ * hash must be visible as incompatible instead of silently trusted.
+ */
+
+export const MODULE_MANIFEST_SCHEMA = 'nai.module.v1' as const;
+export const MODULE_THEME_CONTRACT = 'nai.theme.v1' as const;
+export const MODULE_SDK_VERSION = 1 as const;
+
+export const EXTENSION_CAPABILITIES = [
+  'telemetry.read',
+  'telemetry.subscribe',
+  'fdc3.broadcast',
+  'fdc3.intent',
+  'investigation.read',
+  'investigation.control',
+  'workspace.config',
+  'catalog.open',
+  'ticker.read',
+  'ticker.control',
+] as const;
+
+export type ExtensionCapability = (typeof EXTENSION_CAPABILITIES)[number];
+
+export type ConfigField =
+  | {
+      type: 'string';
+      title: string;
+      description?: string;
+      default?: string;
+      maxLength?: number;
+      pattern?: string;
+    }
+  | {
+      type: 'number';
+      title: string;
+      description?: string;
+      default?: number;
+      min?: number;
+      max?: number;
+    }
+  | {
+      type: 'boolean';
+      title: string;
+      description?: string;
+      default?: boolean;
+    }
+  | {
+      type: 'enum';
+      title: string;
+      description?: string;
+      default?: string;
+      values: string[];
+    };
+
+export interface ModuleConfigSchema {
+  type: 'object';
+  properties: Record<string, ConfigField>;
+  additionalProperties?: false;
+}
+
+export interface ExtensionDataSource {
+  /** Stable data-plane identifier, for example `lattice.telemetry`. */
+  id: string;
+  /** Required sources make the module report `degraded` when absent. */
+  required: boolean;
+  detail?: string;
+}
+
+export interface ExtensionManifest {
+  schema: typeof MODULE_MANIFEST_SCHEMA;
+  id: string;
+  name: string;
+  description: string;
+  version: string;
+  vendor: { id: string; name: string };
+  /** Publisher identity asserted by `module.sig` (Ed25519 over module.json). */
+  publisher?: { vendorId: string; keyId: string; algorithm: 'ed25519' };
+  product: string;
+  minLatticeVersion: string;
+  entry: string;
+  integrity: {
+    algorithm: 'sha256';
+    files: Record<string, string>;
+  };
+  themeContract: typeof MODULE_THEME_CONTRACT;
+  minSize: { width: number; height: number };
+  capabilities: ExtensionCapability[];
+  fdc3: {
+    contexts: { publishes: string[]; subscribes: string[] };
+    intents: { raises: string[]; handles: string[] };
+  };
+  dataSources: ExtensionDataSource[];
+  lifecycle: { activation: 'lazy' | 'eager' };
+  config?: { schema: ModuleConfigSchema };
+}
+
+export type ManifestValidation =
+  | { ok: true; manifest: ExtensionManifest; warnings: string[] }
+  | { ok: false; errors: string[]; warnings: string[] };
+
+const ID_RE = /^[a-z][a-z0-9]*(\.[a-z0-9][a-z0-9-]*)+$/;
+const VENDOR_RE = /^[a-z][a-z0-9-]*$/;
+const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+const CONTEXT_RE = /^[A-Za-z][A-Za-z0-9.-]*$/;
+const INTENT_RE = /^[A-Z][A-Za-z0-9]*$/;
+const SHA256_RE = /^[a-f0-9]{64}$/;
+const MAX_FILES = 256;
+const MAX_ENTRY_LENGTH = 260;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function asString(value: unknown): string | null {
+  return typeof value === 'string' ? value : null;
+}
+
+function asStringArray(value: unknown): string[] | null {
+  if (!Array.isArray(value) || value.some((item) => typeof item !== 'string')) return null;
+  return value as string[];
+}
+
+/** Package-relative paths only: no drive, UNC, absolute segment or traversal. */
+export function isSafePackagePath(value: string): boolean {
+  if (value.length === 0 || value.length > MAX_ENTRY_LENGTH) return false;
+  if (value.startsWith('/') || value.startsWith('\\')) return false;
+  if (value.includes('\\') || value.includes(':') || value.includes('%')) return false;
+  const segments = value.split('/');
+  return segments.every((segment) => segment.length > 0 && segment !== '.' && segment !== '..');
+}
+
+export function isValidModuleId(value: string): boolean {
+  return ID_RE.test(value);
+}
+
+export function isValidSemver(value: string): boolean {
+  return SEMVER_RE.test(value);
+}
+
+function parseSemverCore(value: string): number[] | null {
+  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(value);
+  if (match === null) return null;
+  return [Number(match[1]), Number(match[2]), Number(match[3])];
+}
+
+/** Numeric semver comparison. Build metadata is ignored; prerelease sorts before release. */
+export function compareSemver(a: string, b: string): number {
+  const ac = parseSemverCore(a);
+  const bc = parseSemverCore(b);
+  if (ac === null || bc === null) return 0;
+  for (let i = 0; i < 3; i += 1) {
+    if (ac[i] !== bc[i]) return ac[i] < bc[i] ? -1 : 1;
+  }
+  const aPre = a.includes('-');
+  const bPre = b.includes('-');
+  if (aPre !== bPre) return aPre ? -1 : 1;
+  return 0;
+}
+
+export function isCompatibleWith(
+  manifest: Pick<ExtensionManifest, 'minLatticeVersion'>,
+  latticeVersion: string,
+): boolean {
+  return compareSemver(manifest.minLatticeVersion, latticeVersion) <= 0;
+}
+
+function validateConfigSchema(raw: unknown, errors: string[]): ModuleConfigSchema | undefined {
+  if (raw === undefined) return undefined;
+  if (!isRecord(raw)) {
+    errors.push('config must be an object');
+    return undefined;
+  }
+  if (raw['type'] !== 'object') {
+    errors.push('config.type must be "object"');
+    return undefined;
+  }
+  if (raw['additionalProperties'] !== undefined && raw['additionalProperties'] !== false) {
+    errors.push('config.additionalProperties may only be false');
+  }
+  if (!isRecord(raw['properties'])) {
+    errors.push('config.properties must be an object');
+    return undefined;
+  }
+  const properties: Record<string, ConfigField> = {};
+  for (const [key, fieldRaw] of Object.entries(raw['properties'])) {
+    if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(key)) {
+      errors.push(`config property "${key}" has an invalid name`);
+      continue;
+    }
+    if (!isRecord(fieldRaw)) {
+      errors.push(`config property "${key}" must be an object`);
+      continue;
+    }
+    const type = fieldRaw['type'];
+    const title = asString(fieldRaw['title']);
+    if (title === null || title.trim().length === 0) {
+      errors.push(`config property "${key}" requires a title`);
+      continue;
+    }
+    const description = asString(fieldRaw['description']) ?? undefined;
+    switch (type) {
+      case 'string': {
+        const def = fieldRaw['default'];
+        if (def !== undefined && typeof def !== 'string') {
+          errors.push(`config property "${key}".default must be a string`);
+        }
+        const maxLength = fieldRaw['maxLength'];
+        if (maxLength !== undefined && (typeof maxLength !== 'number' || maxLength <= 0)) {
+          errors.push(`config property "${key}".maxLength must be a positive number`);
+        }
+        const pattern = fieldRaw['pattern'];
+        if (pattern !== undefined && typeof pattern !== 'string') {
+          errors.push(`config property "${key}".pattern must be a string`);
+        }
+        properties[key] = {
+          type: 'string',
+          title,
+          ...(description !== undefined ? { description } : {}),
+          ...(typeof def === 'string' ? { default: def } : {}),
+          ...(typeof maxLength === 'number' ? { maxLength } : {}),
+          ...(typeof pattern === 'string' ? { pattern } : {}),
+        };
+        break;
+      }
+      case 'number': {
+        const def = fieldRaw['default'];
+        if (def !== undefined && (typeof def !== 'number' || !Number.isFinite(def))) {
+          errors.push(`config property "${key}".default must be a finite number`);
+        }
+        for (const bound of ['min', 'max'] as const) {
+          const value = fieldRaw[bound];
+          if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value))) {
+            errors.push(`config property "${key}".${bound} must be a finite number`);
+          }
+        }
+        properties[key] = {
+          type: 'number',
+          title,
+          ...(description !== undefined ? { description } : {}),
+          ...(typeof def === 'number' ? { default: def } : {}),
+          ...(typeof fieldRaw['min'] === 'number' ? { min: fieldRaw['min'] } : {}),
+          ...(typeof fieldRaw['max'] === 'number' ? { max: fieldRaw['max'] } : {}),
+        };
+        break;
+      }
+      case 'boolean': {
+        const def = fieldRaw['default'];
+        if (def !== undefined && typeof def !== 'boolean') {
+          errors.push(`config property "${key}".default must be a boolean`);
+        }
+        properties[key] = {
+          type: 'boolean',
+          title,
+          ...(description !== undefined ? { description } : {}),
+          ...(typeof def === 'boolean' ? { default: def } : {}),
+        };
+        break;
+      }
+      case 'enum': {
+        const values = asStringArray(fieldRaw['values']);
+        if (values === null || values.length === 0) {
+          errors.push(`config property "${key}".values must be a non-empty string array`);
+          continue;
+        }
+        const def = fieldRaw['default'];
+        if (def !== undefined && (typeof def !== 'string' || !values.includes(def))) {
+          errors.push(`config property "${key}".default must be one of its values`);
+        }
+        properties[key] = {
+          type: 'enum',
+          title,
+          values,
+          ...(description !== undefined ? { description } : {}),
+          ...(typeof def === 'string' ? { default: def } : {}),
+        };
+        break;
+      }
+      default:
+        errors.push(`config property "${key}" has unsupported type ${String(type)}`);
+    }
+  }
+  return { type: 'object', properties, ...(raw['additionalProperties'] === false ? { additionalProperties: false } : {}) };
+}
+
+export function defaultsFromSchema(schema: ModuleConfigSchema): Record<string, unknown> {
+  const config: Record<string, unknown> = {};
+  for (const [key, field] of Object.entries(schema.properties)) {
+    if (field.default !== undefined) config[key] = field.default;
+  }
+  return config;
+}
+
+/** Returns the default config declared by the schema (no invented values). */
+export function defaultModuleConfig(manifest: ExtensionManifest): Record<string, unknown> {
+  if (manifest.config === undefined) return {};
+  return defaultsFromSchema(manifest.config.schema);
+}
+
+/**
+ * Validates saved or incoming config against a schema. Unknown keys are dropped
+ * (never sent to the module), invalid values are reported.
+ */
+export function validateConfigValues(
+  schema: ModuleConfigSchema,
+  raw: unknown,
+): { ok: true; config: Record<string, unknown> } | { ok: false; errors: string[] } {
+  if (raw === undefined || raw === null) return { ok: true, config: defaultsFromSchema(schema) };
+  if (!isRecord(raw)) return { ok: false, errors: ['config must be an object'] };
+  const errors: string[] = [];
+  const config: Record<string, unknown> = {};
+  for (const [key, field] of Object.entries(schema.properties)) {
+    const value = raw[key];
+    if (value === undefined) {
+      if (field.default !== undefined) config[key] = field.default;
+      continue;
+    }
+    switch (field.type) {
+      case 'string':
+        if (typeof value !== 'string') errors.push(`${key} must be a string`);
+        else if (field.maxLength !== undefined && value.length > field.maxLength) {
+          errors.push(`${key} exceeds ${field.maxLength} characters`);
+        } else config[key] = value;
+        // `pattern` is descriptive metadata only. The host never executes a
+        // vendor-supplied regular expression in the trusted shell realm.
+        break;
+      case 'number':
+        if (typeof value !== 'number' || !Number.isFinite(value)) errors.push(`${key} must be a number`);
+        else if (field.min !== undefined && value < field.min) errors.push(`${key} is below its minimum`);
+        else if (field.max !== undefined && value > field.max) errors.push(`${key} is above its maximum`);
+        else config[key] = value;
+        break;
+      case 'boolean':
+        if (typeof value !== 'boolean') errors.push(`${key} must be a boolean`);
+        else config[key] = value;
+        break;
+      case 'enum':
+        if (typeof value !== 'string' || !field.values.includes(value)) {
+          errors.push(`${key} must be one of ${field.values.join(', ')}`);
+        } else config[key] = value;
+        break;
+    }
+  }
+  if (errors.length > 0) return { ok: false, errors };
+  return { ok: true, config };
+}
+
+export function validateModuleConfig(
+  manifest: ExtensionManifest,
+  raw: unknown,
+): { ok: true; config: Record<string, unknown> } | { ok: false; errors: string[] } {
+  const schema = manifest.config?.schema;
+  if (schema === undefined) return { ok: true, config: {} };
+  return validateConfigValues(schema, raw);
+}
+
+/**
+ * Validates an untrusted manifest. Unknown top-level keys are ignored (forward
+ * compatible); unknown capabilities are not.
+ */
+export function validateManifest(input: unknown): ManifestValidation {
+  const errors: string[] = [];
+  const warnings: string[] = [];
+  if (!isRecord(input)) return { ok: false, errors: ['manifest must be an object'], warnings };
+
+  const schema = asString(input['schema']);
+  if (schema !== MODULE_MANIFEST_SCHEMA) {
+    return {
+      ok: false,
+      errors: [`schema must be ${MODULE_MANIFEST_SCHEMA}, got ${String(schema)}`],
+      warnings,
+    };
+  }
+
+  const id = asString(input['id']) ?? '';
+  if (!isValidModuleId(id)) {
+    errors.push('id must be a dotted lowercase module id such as nai.lusi.engine');
+  }
+  const name = (asString(input['name']) ?? '').trim();
+  if (name.length < 2 || name.length > 80) errors.push('name must be 2–80 characters');
+  const description = (asString(input['description']) ?? '').trim();
+  if (description.length > 600) errors.push('description must be at most 600 characters');
+  const version = asString(input['version']) ?? '';
+  if (!isValidSemver(version)) errors.push('version must be semver (for example 1.2.0)');
+
+  const vendor = input['vendor'];
+  if (!isRecord(vendor)) errors.push('vendor must be an object');
+  else {
+    const vendorId = asString(vendor['id']) ?? '';
+    const vendorName = (asString(vendor['name']) ?? '').trim();
+    if (!VENDOR_RE.test(vendorId)) errors.push('vendor.id must be a lowercase slug');
+    if (vendorName.length < 2) errors.push('vendor.name is required');
+  }
+  let publisher:
+    | { vendorId: string; keyId: string; algorithm: 'ed25519' }
+    | undefined;
+  const publisherRaw = input['publisher'];
+  if (publisherRaw !== undefined) {
+    if (!isRecord(publisherRaw)) {
+      errors.push('publisher must be an object');
+    } else {
+      const publisherVendor = asString(publisherRaw['vendorId']) ?? '';
+      const publisherKey = asString(publisherRaw['keyId']) ?? '';
+      const publisherAlgorithm = asString(publisherRaw['algorithm']) ?? '';
+      if (!isRecord(vendor) || publisherVendor !== asString(vendor['id'])) {
+        errors.push('publisher.vendorId must match vendor.id');
+      }
+      if (!/^[a-z0-9][a-z0-9.-]{2,80}$/.test(publisherKey)) {
+        errors.push('publisher.keyId is invalid');
+      }
+      if (publisherAlgorithm !== 'ed25519') {
+        errors.push('publisher.algorithm must be ed25519');
+      }
+      if (errors.length === 0) {
+        publisher = {
+          vendorId: publisherVendor,
+          keyId: publisherKey,
+          algorithm: 'ed25519',
+        };
+      }
+    }
+  }
+  const product = (asString(input['product']) ?? '').trim();
+  if (product.length < 2) errors.push('product is required');
+
+  const minLatticeVersion = asString(input['minLatticeVersion']) ?? '';
+  if (!isValidSemver(minLatticeVersion)) errors.push('minLatticeVersion must be semver');
+
+  const entry = asString(input['entry']) ?? '';
+  if (!isSafePackagePath(entry) || !entry.endsWith('.html')) {
+    errors.push('entry must be a package-relative .html path');
+  }
+
+  const integrity = input['integrity'];
+  const files: Record<string, string> = {};
+  if (!isRecord(integrity)) errors.push('integrity must be an object');
+  else {
+    if (integrity['algorithm'] !== 'sha256') errors.push('integrity.algorithm must be "sha256"');
+    const filesRaw = integrity['files'];
+    if (!isRecord(filesRaw)) errors.push('integrity.files must be an object');
+    else {
+      const entries = Object.entries(filesRaw);
+      if (entries.length === 0) errors.push('integrity.files must not be empty');
+      if (entries.length > MAX_FILES) errors.push(`integrity.files exceeds ${MAX_FILES} files`);
+      for (const [path, digestRaw] of entries) {
+        if (!isSafePackagePath(path)) {
+          errors.push(`integrity path is not package-relative: ${path}`);
+          continue;
+        }
+        const digest = asString(digestRaw) ?? '';
+        if (!SHA256_RE.test(digest)) {
+          errors.push(`integrity digest for ${path} must be 64 lowercase hex characters`);
+          continue;
+        }
+        files[path] = digest;
+      }
+    }
+  }
+  if (entry.length > 0 && !(entry in files)) {
+    errors.push('entry must be listed in integrity.files');
+  }
+
+  const themeContract = asString(input['themeContract']);
+  if (themeContract !== MODULE_THEME_CONTRACT) {
+    errors.push(`themeContract must be ${MODULE_THEME_CONTRACT}`);
+  }
+
+  const minSize = input['minSize'];
+  let width = 320;
+  let height = 220;
+  if (!isRecord(minSize)) warnings.push('minSize is missing; 320×220 is assumed');
+  else {
+    const w = minSize['width'];
+    const h = minSize['height'];
+    if (typeof w !== 'number' || !Number.isInteger(w) || w < 160 || w > 4000) {
+      errors.push('minSize.width must be an integer between 160 and 4000');
+    } else width = w;
+    if (typeof h !== 'number' || !Number.isInteger(h) || h < 120 || h > 4000) {
+      errors.push('minSize.height must be an integer between 120 and 4000');
+    } else height = h;
+  }
+
+  const capabilitiesRaw = asStringArray(input['capabilities']);
+  const capabilities: ExtensionCapability[] = [];
+  if (capabilitiesRaw === null) errors.push('capabilities must be a string array');
+  else {
+    for (const capability of capabilitiesRaw) {
+      if (!(EXTENSION_CAPABILITIES as readonly string[]).includes(capability)) {
+        errors.push(`unknown capability: ${capability}`);
+      } else if (!capabilities.includes(capability as ExtensionCapability)) {
+        capabilities.push(capability as ExtensionCapability);
+      }
+    }
+  }
+
+  const fdc3Raw = input['fdc3'];
+  const contexts = { publishes: [] as string[], subscribes: [] as string[] };
+  const intents = { raises: [] as string[], handles: [] as string[] };
+  if (!isRecord(fdc3Raw)) {
+    warnings.push('fdc3 declaration is missing; no contexts or intents are available');
+  } else {
+    const contextRaw = isRecord(fdc3Raw['contexts']) ? fdc3Raw['contexts'] : {};
+    const intentRaw = isRecord(fdc3Raw['intents']) ? fdc3Raw['intents'] : {};
+    for (const key of ['publishes', 'subscribes'] as const) {
+      const values = asStringArray(contextRaw[key]) ?? [];
+      for (const value of values) {
+        if (!CONTEXT_RE.test(value)) errors.push(`fdc3 context name is invalid: ${value}`);
+        else if (!contexts[key].includes(value)) contexts[key].push(value);
+      }
+    }
+    for (const key of ['raises', 'handles'] as const) {
+      const values = asStringArray(intentRaw[key]) ?? [];
+      for (const value of values) {
+        if (!INTENT_RE.test(value)) errors.push(`fdc3 intent name is invalid: ${value}`);
+        else if (!intents[key].includes(value)) intents[key].push(value);
+      }
+    }
+    if ((contexts.publishes.length > 0 || contexts.subscribes.length > 0) && !capabilities.includes('fdc3.broadcast')) {
+      warnings.push('fdc3 contexts declared without the fdc3.broadcast capability');
+    }
+    if ((intents.raises.length > 0 || intents.handles.length > 0) && !capabilities.includes('fdc3.intent')) {
+      warnings.push('fdc3 intents declared without the fdc3.intent capability');
+    }
+  }
+
+  const dataSourcesRaw = input['dataSources'];
+  const dataSources: ExtensionDataSource[] = [];
+  if (dataSourcesRaw !== undefined) {
+    if (!Array.isArray(dataSourcesRaw)) errors.push('dataSources must be an array');
+    else {
+      for (const source of dataSourcesRaw) {
+        if (!isRecord(source)) {
+          errors.push('each dataSource must be an object');
+          continue;
+        }
+        const sourceId = asString(source['id']) ?? '';
+        if (!CONTEXT_RE.test(sourceId)) errors.push(`dataSource id is invalid: ${sourceId}`);
+        else {
+          dataSources.push({
+            id: sourceId,
+            required: source['required'] === true,
+            ...(asString(source['detail']) !== null ? { detail: asString(source['detail']) as string } : {}),
+          });
+        }
+      }
+    }
+  }
+
+  const lifecycleRaw = input['lifecycle'];
+  const activation = isRecord(lifecycleRaw) ? asString(lifecycleRaw['activation']) : null;
+  if (activation !== 'lazy' && activation !== 'eager') {
+    errors.push('lifecycle.activation must be "lazy" or "eager"');
+  }
+
+  // `config` is `{ schema: <object schema> }`; the schema itself carries
+  // `type: "object"`, not the wrapper.
+  let configSchema: ModuleConfigSchema | undefined;
+  const configRaw = input['config'];
+  if (configRaw !== undefined) {
+    if (!isRecord(configRaw)) {
+      errors.push('config must be an object');
+    } else if (!isRecord(configRaw['schema'])) {
+      errors.push('config.schema must be an object');
+    } else {
+      configSchema = validateConfigSchema(configRaw['schema'], errors);
+    }
+  }
+
+  if (errors.length > 0) return { ok: false, errors, warnings };
+
+  return {
+    ok: true,
+    warnings,
+    manifest: {
+      schema: MODULE_MANIFEST_SCHEMA,
+      id,
+      name,
+      description,
+      version,
+      vendor: {
+        id: (vendor as Record<string, unknown>)['id'] as string,
+        name: ((vendor as Record<string, unknown>)['name'] as string).trim(),
+      },
+      ...(publisher !== undefined ? { publisher } : {}),
+      product,
+      minLatticeVersion,
+      entry,
+      integrity: { algorithm: 'sha256', files },
+      themeContract: MODULE_THEME_CONTRACT,
+      minSize: { width, height },
+      capabilities,
+      fdc3: { contexts, intents },
+      dataSources,
+      lifecycle: { activation: activation as 'lazy' | 'eager' },
+      ...(configSchema !== undefined ? { config: { schema: configSchema } } : {}),
+    },
+  };
+}

@@ -5,8 +5,9 @@
 //!
 //! Design constraints (from the contract):
 //!  - the ledger is read through the SAME bounded `event.read_range` path the
-//!    dashboard/SSE already use, over BOTH namespaces
-//!    (`observability.log.v1` and the legacy `default` bucket), merged by
+//!    dashboard/SSE already use, over the log, legacy and fabric namespaces
+//!    (`observability.log.v1`, the legacy `default` bucket and
+//!    `nai.lattice.fabric`), merged by
 //!    `runtime_sequence`;
 //!  - the ledger high-water mark is frozen at request start so a page can never
 //!    silently pull records that belong to the next page;
@@ -24,10 +25,15 @@ use std::collections::{BTreeMap, VecDeque};
 
 use serde_json::{json, Value};
 
+use nai_lattice_ledger::multi_dim::{EventMeta, EventQuery};
 use nai_lattice_runtime::LatticeRuntime;
 
 /// Canonical observability namespace (matches `lattice_dashboard`/CLI).
 pub(crate) const OBS_NAMESPACE: &str = "observability.log.v1";
+/// Product-neutral fabric event namespace. LUSI (and other fabric producers)
+/// emit here; the dashboard projects these into bounded log records so the
+/// shared analytical plane can read them without a second consumer stack.
+pub(crate) const FABRIC_NAMESPACE: &str = "nai.lattice.fabric";
 /// Legacy namespace the pre-fix observer emitted into. Still merged so no
 /// record is lost from a historical window.
 pub(crate) const FALLBACK_NAMESPACE: &str = "default";
@@ -266,6 +272,9 @@ pub(crate) fn seq_of(rec: &Value) -> u64 {
 /// `log.record` payload plus the authoritative ledger cursor/timestamp.
 fn event_to_record(ev: &Value) -> Option<Value> {
     let seq = ev.get("runtime_sequence").and_then(Value::as_u64)?;
+    if ev.get("namespace").and_then(Value::as_str) == Some(FABRIC_NAMESPACE) {
+        return fabric_event_to_record(ev, seq);
+    }
     let mut rec = match ev.get("payload") {
         Some(Value::Object(m)) => Value::Object(m.clone()),
         _ => json!({}),
@@ -276,6 +285,78 @@ fn event_to_record(ev: &Value) -> Option<Value> {
         .cloned()
         .unwrap_or_else(|| json!(0));
     Some(rec)
+}
+
+/// Project a fabric payload into the bounded dashboard record shape. The
+/// original payload is preserved verbatim (`payload`) so domain extensions
+/// read the producer contract, while common fields make the event visible to
+/// the log tail, search, summary, SSE feed and the historical projection.
+fn fabric_payload_to_record(
+    payload: &Value,
+    seq: u64,
+    ts_ms: u64,
+    event_type: &str,
+    producer: &str,
+    correlation_id: Option<&str>,
+) -> Option<Value> {
+    let payload = payload.as_object()?;
+    let event = payload.get("event").and_then(Value::as_object);
+    let event_type = if !event_type.is_empty() {
+        event_type
+    } else {
+        payload.get("message").and_then(Value::as_str).unwrap_or("fabric.event")
+    };
+    let error_code = event
+        .and_then(|e| e.get("errorCode"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    let level = if error_code.is_some() || event_type.ends_with(".failed") {
+        "error"
+    } else if event_type.ends_with(".started") {
+        "debug"
+    } else {
+        "info"
+    };
+    let component = payload
+        .get("source")
+        .and_then(Value::as_str)
+        .or_else(|| (!producer.is_empty()).then_some(producer))
+        .unwrap_or("fabric");
+    let trace_id = correlation_id
+        .filter(|value| !value.is_empty())
+        .map(|value| json!(value))
+        .unwrap_or(Value::Null);
+    let extras = event
+        .and_then(|e| e.get("extras"))
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    Some(json!({
+        "runtime_sequence": seq,
+        "timestamp_utc_ms": ts_ms,
+        "level": level,
+        "component": component,
+        "trace_id": trace_id,
+        "message": event_type,
+        "caller": if producer.is_empty() { Value::Null } else { json!(producer) },
+        "extras": extras,
+        // Domain payload is preserved for extension consumers.
+        "payload": payload,
+    }))
+}
+
+fn fabric_event_to_record(ev: &Value, seq: u64) -> Option<Value> {
+    let payload = ev.get("payload")?;
+    let event_type = ev.get("event_type").and_then(Value::as_str).unwrap_or("");
+    let producer = ev.get("producer_app").and_then(Value::as_str).unwrap_or("");
+    let correlation_id = ev.get("correlation_id").and_then(Value::as_str);
+    fabric_payload_to_record(
+        payload,
+        seq,
+        ev.get("timestamp_utc_ms").and_then(Value::as_u64).unwrap_or(0),
+        event_type,
+        producer,
+        correlation_id,
+    )
 }
 
 /// One namespace's cursor-ordered read stream, buffered for a k-way merge.
@@ -368,12 +449,13 @@ fn refill_all(
 }
 
 /// Fast path used by the SSE broker: up to `limit` records after `after`,
-/// merged across both namespaces in globally ascending `runtime_sequence` order.
+/// merged across all three namespaces in globally ascending `runtime_sequence` order.
 pub(crate) fn logs_after_on(rt: &LatticeRuntime, after: u64, limit: usize) -> Vec<Value> {
     let limit = limit.clamp(1, 4096);
     let mut streams = [
         Stream::new(OBS_NAMESPACE, after),
         Stream::new(FALLBACK_NAMESPACE, after),
+        Stream::new(FABRIC_NAMESPACE, after),
     ];
     let mut out = Vec::with_capacity(limit.min(512));
     loop {
@@ -392,13 +474,13 @@ pub(crate) fn logs_after_on(rt: &LatticeRuntime, after: u64, limit: usize) -> Ve
     out
 }
 
-/// Bounded newest window (ascending), merged across both namespaces.
+/// Bounded newest window (ascending), merged across all three namespaces.
 /// Used by the compact summary; the legacy `/lattice/api` path keeps its own
 /// byte-compatible reader in `lattice_dashboard`.
 pub(crate) fn latest_logs_on(rt: &LatticeRuntime, limit: usize) -> Vec<Value> {
     let limit = limit.clamp(1, 4096);
     let mut out: Vec<Value> = Vec::new();
-    for ns in [OBS_NAMESPACE, FALLBACK_NAMESPACE] {
+    for ns in [OBS_NAMESPACE, FALLBACK_NAMESPACE, FABRIC_NAMESPACE] {
         if let Ok(p) = read_raw_tail(rt, ns, limit) {
             out.extend(p.events.iter().filter_map(event_to_record));
         }
@@ -449,6 +531,13 @@ fn empty_page() -> Value {
 pub(crate) fn query_on(rt: &LatticeRuntime, opts: &QueryOpts) -> Value {
     let limit = opts.limit.clamp(1, MAX_QUERY_LIMIT);
     let budget = opts.scan_budget.clamp(1, MAX_SCAN_BUDGET);
+    // Historical time windows are served by the durable multi-dimensional
+    // projection: bounds are indexes, not a reason to scan from the ledger
+    // origin. The unchanged scan path remains only for unbounded live/search
+    // reads and explicit diagnostics.
+    if opts.since_ms.is_some() || opts.until_ms.is_some() {
+        return query_indexed(rt, opts, limit);
+    }
     // Frozen at request start: a record appended mid-request belongs to the
     // next page, never to this one.
     let hwm = runtime_high_water(rt).unwrap_or(u64::MAX);
@@ -456,6 +545,7 @@ pub(crate) fn query_on(rt: &LatticeRuntime, opts: &QueryOpts) -> Value {
     let mut streams = [
         Stream::new(OBS_NAMESPACE, opts.after),
         Stream::new(FALLBACK_NAMESPACE, opts.after),
+        Stream::new(FABRIC_NAMESPACE, opts.after),
     ];
     let mut hits: Vec<Value> = Vec::new();
     let mut examined: u64 = 0;
@@ -520,6 +610,85 @@ pub(crate) fn query_on(rt: &LatticeRuntime, opts: &QueryOpts) -> Value {
         "order": "asc",
         "generatedAt": crate::now_unix_ms(),
     })
+}
+
+/// Serve a time-bounded query from the materialized projection. The projection
+/// freezes its own applied high-water at read time; its `after_seq` cursor is
+/// therefore a stable page boundary even while the ledger keeps ingesting.
+fn query_indexed(rt: &LatticeRuntime, opts: &QueryOpts, limit: usize) -> Value {
+    let indexed_query = EventQuery {
+        since_ms: opts.since_ms.map(|value| value.min(i64::MAX as u64) as i64),
+        until_ms: opts.until_ms.map(|value| value.min(i64::MAX as u64) as i64),
+        after_seq: (opts.after > 0).then_some(opts.after),
+        limit,
+        component: opts.component.clone(),
+        level_min: opts.level_min.clone(),
+        trace_id: opts.trace.clone(),
+        q: opts.q.clone(),
+        namespaces: Some(vec![
+            OBS_NAMESPACE.to_string(),
+            FALLBACK_NAMESPACE.to_string(),
+            FABRIC_NAMESPACE.to_string(),
+        ]),
+        ..Default::default()
+    };
+    let metas = rt.multi_dim_index.query(&indexed_query);
+    let hits: Vec<Value> = metas.iter().map(meta_to_record).collect();
+    let count = hits.len();
+    let next_after = metas.last().map(|meta| meta.seq);
+    let has_more = count >= limit;
+    let (applied, coverage, indexed_events) = rt.multi_dim_index.coverage();
+    json!({
+        "schema": 1,
+        "hits": hits,
+        "count": count,
+        "nextAfter": next_after,
+        "hasMore": has_more,
+        "exhausted": !has_more,
+        "scanned": count,
+        "budgetHit": false,
+        "order": "asc",
+        "generatedAt": crate::now_unix_ms(),
+        "projection": {
+            "name": "observability-multi-dim",
+            "schemaVersion": 2,
+            "state": if applied > 0 { "READY" } else { "BUILDING" },
+            "appliedSequence": applied,
+            "indexedEvents": indexed_events,
+            "coverage": coverage
+                .map(|(first, last)| json!({"firstTsMs": first, "lastTsMs": last}))
+                .unwrap_or(Value::Null),
+        },
+    })
+}
+
+fn meta_to_record(meta: &EventMeta) -> Value {
+    if meta.namespace == FABRIC_NAMESPACE {
+        if let Some(payload) = meta.record.as_ref() {
+            if let Some(mut record) = fabric_payload_to_record(
+                payload,
+                meta.seq,
+                u64::try_from(meta.ts_ms).unwrap_or(0),
+                &meta.event_type,
+                &meta.producer_app,
+                meta.correlation_id.as_deref(),
+            ) {
+                record["ingest_ts_ms"] = json!(meta.ingest_ts_ms);
+                record["namespace"] = json!(meta.namespace);
+                return record;
+            }
+        }
+    }
+    let mut record = meta
+        .record
+        .clone()
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    record["runtime_sequence"] = json!(meta.seq);
+    record["timestamp_utc_ms"] = json!(meta.ts_ms);
+    record["ingest_ts_ms"] = json!(meta.ingest_ts_ms);
+    record["namespace"] = json!(meta.namespace);
+    record
 }
 
 fn matches(rec: &Value, opts: &QueryOpts) -> bool {
@@ -1401,11 +1570,23 @@ mod tests {
             assert_eq!(seqs_of(&out), expected, "{name}: exact filtered result");
             assert_eq!(out["exhausted"], true, "{name}: ledger fully examined");
             assert_eq!(out["budgetHit"], false, "{name}: budget was ample");
-            assert_eq!(
-                out["scanned"].as_u64().unwrap(),
-                ledger_snapshot.len() as u64,
-                "{name}: every record examined"
-            );
+            if name == "time window" {
+                // Time-bounded reads are answered by the indexed projection, not
+                // by an ascending ledger scan. `scanned` reports the delivered
+                // candidates for that path; coverage is in `projection`.
+                assert_eq!(out["projection"]["state"], "READY");
+                assert_eq!(
+                    out["scanned"].as_u64().unwrap(),
+                    expected.len() as u64,
+                    "{name}: indexed execution"
+                );
+            } else {
+                assert_eq!(
+                    out["scanned"].as_u64().unwrap(),
+                    ledger_snapshot.len() as u64,
+                    "{name}: every record examined"
+                );
+            }
         }
     }
 
@@ -1925,6 +2106,117 @@ mod tests {
     }
 
     #[test]
+    fn fabric_events_are_projected_into_log_queries_and_live_pages() {
+        let (_dir, rt) = open_runtime();
+        let args = json!({
+            "namespace": FABRIC_NAMESPACE,
+            "event_type": "inference.completed",
+            "durability": "durable",
+            "payload": {
+                "message": "inference.completed",
+                "source": "lusi",
+                "event": {
+                    "eventType": "inference.completed",
+                    "operationId": "fabric-projection-test",
+                    "providerId": "beehive",
+                    "modelId": "qwen2.5-7b",
+                    "latencyMs": 42.5,
+                    "extras": {"engineVersion": "beehive-qa"}
+                }
+            }
+        });
+        rt.dispatch(
+            "event.append",
+            &serde_json::to_vec(&args).unwrap(),
+            "fabric-projection-test",
+            None,
+        )
+        .expect("append fabric event");
+
+        let opts = QueryOpts {
+            q: Some("inference.completed".into()),
+            limit: 50,
+            scan_budget: 5_000,
+            ..Default::default()
+        };
+        let page = query_on(&rt, &opts);
+        let hits = page["hits"].as_array().expect("hits");
+        let projected = hits
+            .iter()
+            .find(|hit| hit["payload"]["event"]["operationId"] == "fabric-projection-test")
+            .expect("fabric event is visible through the bounded log query");
+        assert_eq!(projected["message"], "inference.completed");
+        assert_eq!(projected["level"], "info");
+        assert_eq!(projected["component"], "lusi");
+        assert_eq!(projected["payload"]["source"], "lusi");
+        assert_eq!(projected["extras"]["engineVersion"], "beehive-qa");
+
+        let live = logs_after_on(&rt, 0, 200);
+        assert!(live
+            .iter()
+            .any(|record| record["payload"]["event"]["operationId"] == "fabric-projection-test"));
+    }
+
+    #[test]
+    fn fabric_events_are_normalized_in_indexed_historical_queries() {
+        let (_dir, rt) = open_runtime();
+        let ts = 1_764_000_000_000_i64;
+        let args = json!({
+            "namespace": FABRIC_NAMESPACE,
+            "event_type": "inference.completed",
+            "durability": "durable",
+            "timestamp_utc_ms": ts,
+            "payload": {
+                "message": "inference.completed",
+                "source": "lusi",
+                "event": {
+                    "eventType": "inference.completed",
+                    "operationId": "historical-projection-test",
+                    "providerId": "beehive",
+                    "modelId": "qwen2.5-7b",
+                    "latencyMs": 321.0,
+                    "extras": {"engineVersion": "beehive-qa"}
+                }
+            }
+        });
+        rt.dispatch(
+            "event.append",
+            &serde_json::to_vec(&args).unwrap(),
+            "historical-projection-test",
+            None,
+        )
+        .expect("append historical fabric event");
+
+        let opts = QueryOpts {
+            since_ms: Some((ts - 1_000) as u64),
+            until_ms: Some((ts + 1_000) as u64),
+            q: Some("inference.completed".into()),
+            limit: 50,
+            scan_budget: 5_000,
+            ..Default::default()
+        };
+        let hwm = runtime_high_water(&rt).unwrap_or(0);
+        for _ in 0..100 {
+            if rt.multi_dim_index.applied_sequence() >= hwm {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let page = query_on(&rt, &opts);
+        let hit = page["hits"]
+            .as_array()
+            .expect("hits")
+            .iter()
+            .find(|hit| hit["payload"]["event"]["operationId"] == "historical-projection-test")
+            .expect("historical fabric event is visible through the indexed query");
+        assert_eq!(hit["message"], "inference.completed");
+        assert_eq!(hit["component"], "lusi");
+        assert_eq!(hit["level"], "info");
+        assert_eq!(hit["payload"]["source"], "lusi");
+        assert_eq!(hit["extras"]["engineVersion"], "beehive-qa");
+        assert_eq!(hit["timestamp_utc_ms"], ts);
+    }
+    #[test]
     fn query_options_are_bounded_and_decoded() {
         let o = parse_query_opts(
             "/lattice/api/query?level=WARN&component=nai-os&q=GPU%20hot&limit=999999&scan_budget=9999999&after=42&since_ms=10&until_ms=99",
@@ -1942,5 +2234,63 @@ mod tests {
             parse_query_opts("/lattice/api/query?level=nope").level_min,
             None
         );
+    }
+
+    #[test]
+    fn time_bounded_query_is_served_by_the_projection() {
+        let (_dir, rt) = open_runtime();
+        append_log(
+            &rt,
+            OBS_NAMESPACE,
+            "info",
+            "comp-a",
+            None,
+            "outside interval",
+            1_700_000_000_000,
+            json!({}),
+        );
+        append_log(
+            &rt,
+            OBS_NAMESPACE,
+            "warn",
+            "comp-a",
+            None,
+            "selected warning",
+            1_700_000_100_000,
+            json!({}),
+        );
+        append_log(
+            &rt,
+            OBS_NAMESPACE,
+            "error",
+            "comp-b",
+            None,
+            "after interval",
+            1_700_000_200_000,
+            json!({}),
+        );
+        // Let the background projection worker catch up; bounded poll.
+        for _ in 0..120 {
+            if rt.multi_dim_index.applied_sequence() >= 3 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        let page = query_on(
+            &rt,
+            &QueryOpts {
+                since_ms: Some(1_700_000_050_000),
+                until_ms: Some(1_700_000_150_000),
+                level_min: Some("warn".to_string()),
+                limit: 20,
+                ..Default::default()
+            },
+        );
+        assert_eq!(page["projection"]["state"], "READY");
+        assert_eq!(page["projection"]["name"], "observability-multi-dim");
+        assert_eq!(page["count"], 1, "page={page}");
+        assert_eq!(page["hits"][0]["component"], "comp-a");
+        assert_eq!(page["hits"][0]["message"], "selected warning");
+        assert_eq!(page["hits"][0]["timestamp_utc_ms"], 1_700_000_100_000u64);
     }
 }

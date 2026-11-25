@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, inject } from 'vue';
 import { APP_CONTEXT_KEY } from '../../app-context';
+import NaiTickerText from '../../ticker/NaiTickerText.vue';
 import { formatAge, formatCount } from '../../ui/format';
 import { useNow } from '../../shell/useNow';
 
@@ -82,7 +83,9 @@ function refresh(): void {
           :title="`${entry.name} · ${formatCount(entry.count)} records · filter Log Tail`"
           @click="focusComponent(entry.name)"
         >
-          <span class="component-name">{{ entry.name }}</span>
+          <span class="component-name">
+            <NaiTickerText class="component-ticker" :value="entry.name" kind="component" />
+          </span>
           <span class="component-bar" aria-hidden="true"><i :style="{ width: barWidth(entry.count) }" /></span>
           <span class="component-count nai-numbers">{{ formatCount(entry.count) }}</span>
           <span class="component-share nai-numbers">{{ total > 0 ? `${((entry.count / total) * 100).toFixed(1)}%` : '—' }}</span>
@@ -135,7 +138,7 @@ function refresh(): void {
 button {
   height: 20px;
   padding: 0 var(--nai-space-4);
-  border: var(--nai-hairline) solid var(--nai-line);
+  border: var(--nai-hairline) solid var(--nai-line-strong);
   background: transparent;
   color: var(--nai-muted);
   font-size: 9px;
@@ -210,9 +213,15 @@ button:disabled {
 }
 
 .component-name {
+  display: block;
+  min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.component-ticker {
+  display: block;
+  width: 100%;
 }
 
 .component-bar {

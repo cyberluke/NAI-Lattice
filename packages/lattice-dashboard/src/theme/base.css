@@ -53,6 +53,17 @@ p {
   color: var(--nai-fg);
 }
 
+input::placeholder,
+textarea::placeholder {
+  color: var(--nai-muted);
+  opacity: 1;
+}
+
+/* Ticker chip is interactive, not a decorative status badge. */
+.ticker-chip {
+  border-color: var(--nai-line-strong);
+}
+
 :focus {
   outline: none;
 }

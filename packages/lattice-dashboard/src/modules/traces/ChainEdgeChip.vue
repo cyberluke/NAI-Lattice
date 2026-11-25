@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
+import NaiTickerText from '../../ticker/NaiTickerText.vue';
 import { formatDuration } from '../../ui/format';
 import type { ChainLinkView } from './chain';
 
@@ -45,12 +46,20 @@ const title = computed(() => {
     <span class="chain-edge__kind">
       {{ link.edge.kind.toUpperCase() }}<template v-if="link.edge.inferred"> · INFERRED</template>
     </span>
-    <span class="chain-edge__operation">{{
-      link.edge.operation ?? 'operation not recorded'
-    }}</span>
-    <span class="chain-edge__transport">{{
-      link.edge.transport ?? 'transport not recorded'
-    }}</span>
+    <span class="chain-edge__operation">
+      <NaiTickerText
+        class="chain-edge__ticker"
+        :value="link.edge.operation ?? 'operation not recorded'"
+        kind="operation"
+      />
+    </span>
+    <span class="chain-edge__transport">
+      <NaiTickerText
+        class="chain-edge__ticker"
+        :value="link.edge.transport ?? 'transport not recorded'"
+        kind="dependency"
+      />
+    </span>
     <span class="chain-edge__facts">
       <span class="chain-edge__latency nai-numbers">{{ latency }}</span>
       <span class="chain-edge__evidence nai-numbers">{{ evidence }}</span>
@@ -91,17 +100,18 @@ const title = computed(() => {
 .chain-edge__operation {
   color: var(--nai-fg-soft);
   font-size: 10px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: 0;
 }
 
 .chain-edge__transport {
   color: var(--nai-dim);
   font-size: 9px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: 0;
+}
+
+.chain-edge__ticker {
+  display: block;
+  width: 100%;
 }
 
 .chain-edge__facts {

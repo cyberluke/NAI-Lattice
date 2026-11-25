@@ -2,6 +2,7 @@
 import { computed } from 'vue';
 import type { TraceGraph, TraceSummary } from '../../query/traces';
 import { usableTimestamp } from '../../analytics/time';
+import NaiTickerText from '../../ticker/NaiTickerText.vue';
 import { formatDuration, formatTimestamp } from '../../ui/format';
 import {
   buildWaterfallGeometry,
@@ -184,10 +185,20 @@ function tickClass(row: WaterfallRow): string {
           >
             <span class="wf-seq nai-numbers">seq {{ row.seq ?? '—' }}</span>
             <span class="wf-origin" :class="`wf-origin--${row.origin}`">{{ originLabel(row) }}</span>
-            <span class="wf-component" :title="row.component ?? 'component not recorded'">{{
-              row.component ?? '—'
-            }}</span>
-            <span class="wf-label" :title="row.label">{{ row.label }}</span>
+            <span class="wf-component">
+              <NaiTickerText
+                class="wf-ticker"
+                :value="row.component ?? '—'"
+                kind="component"
+              />
+            </span>
+            <span class="wf-label">
+              <NaiTickerText
+                class="wf-ticker"
+                :value="row.label"
+                :kind="row.isPointEvent ? 'status' : 'operation'"
+              />
+            </span>
             <span class="wf-track" aria-hidden="false">
               <span
                 v-if="row.isPointEvent && row.tickLeft !== null"
@@ -372,16 +383,17 @@ function tickClass(row: WaterfallRow): string {
 .wf-component {
   color: var(--nai-muted);
   font-size: 10px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: 0;
 }
 
 .wf-label {
   color: var(--nai-fg-soft);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: 0;
+}
+
+.wf-ticker {
+  display: block;
+  width: 100%;
 }
 
 .wf-track {

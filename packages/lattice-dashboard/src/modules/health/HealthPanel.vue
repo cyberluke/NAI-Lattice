@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, inject } from 'vue';
 import { APP_CONTEXT_KEY } from '../../app-context';
+import NaiTickerText from '../../ticker/NaiTickerText.vue';
 import { formatAge, formatCount, formatDateTime, formatUptime } from '../../ui/format';
 import { useNow } from '../../shell/useNow';
 
@@ -74,10 +75,6 @@ function refresh(): void {
 <template>
   <section class="health-panel" aria-label="Host health and stream">
     <div class="panel-toolbar">
-      <span class="panel-title">host health</span>
-      <span class="health-state" :class="`tone--${healthTone}`">
-        {{ health?.state ?? 'unknown' }}
-      </span>
       <span class="toolbar-spacer" />
       <span v-if="stale" class="tone--warn">stale · {{ age }}</span>
       <span v-else-if="error !== null" class="tone--bad" :title="error">summary error</span>
@@ -98,8 +95,8 @@ function refresh(): void {
         <h2>lifecycle</h2>
         <dl class="field-grid">
           <div><dt>state</dt><dd :class="`tone--${healthTone}`">{{ valueOrDash(health?.state) }}</dd></div>
-          <div><dt>detail</dt><dd>{{ valueOrDash(health?.detail) }}</dd></div>
-          <div><dt>last error</dt><dd :class="{ 'tone--bad': health?.lastError }">{{ valueOrDash(health?.lastError) }}</dd></div>
+          <div><dt>detail</dt><dd><NaiTickerText class="field-ticker" :value="valueOrDash(health?.detail)" kind="status" /></dd></div>
+          <div><dt>last error</dt><dd :class="{ 'tone--bad': health?.lastError }"><NaiTickerText class="field-ticker" :value="valueOrDash(health?.lastError)" kind="error" /></dd></div>
           <div><dt>since</dt><dd class="nai-numbers">{{ formatDateTime(health?.sinceUnixMs ?? null) }}</dd></div>
           <div><dt>uptime</dt><dd class="nai-numbers">{{ formatUptime(health?.uptimeMs ?? null) }}</dd></div>
           <div><dt>summary window</dt><dd class="nai-numbers">{{ formatCount(summaryRef?.window ?? null) }}</dd></div>
@@ -122,30 +119,26 @@ function refresh(): void {
         <h2>interop</h2>
         <dl class="field-grid">
           <div><dt>fdc3</dt><dd :class="`tone--${fdc3Tone}`">{{ fdc3Label }}</dd></div>
-          <div><dt>agent</dt><dd>{{ valueOrDash(fdc3Agent) }}</dd></div>
+          <div><dt>agent</dt><dd><NaiTickerText class="field-ticker" :value="valueOrDash(fdc3Agent)" kind="process" /></dd></div>
           <div>
             <dt>channel</dt>
             <dd>
               {{ fdc3Channel !== null ? `#${fdc3Channel}` : fdc3ChannelMode === 'default' ? 'default channel' : '—' }}
             </dd>
           </div>
-          <div><dt>detail</dt><dd>{{ valueOrDash(fdc3Detail) }}</dd></div>
-          <div v-if="fdc3Error !== null"><dt>error</dt><dd class="tone--bad">{{ fdc3Error }}</dd></div>
+          <div><dt>detail</dt><dd><NaiTickerText class="field-ticker" :value="valueOrDash(fdc3Detail)" kind="status" /></dd></div>
+          <div v-if="fdc3Error !== null"><dt>error</dt><dd class="tone--bad"><NaiTickerText class="field-ticker" :value="fdc3Error" kind="error" /></dd></div>
         </dl>
-        <p class="honest-gap">
-          Row selection raises <code>nai.lattice.logSelection</code> v1 only when a Desktop Agent is connected. Without
-          an agent the dashboard stays fully usable; no fake agent is created.
-        </p>
       </section>
 
       <section class="block">
         <h2>version</h2>
         <dl class="field-grid">
-          <div><dt>host</dt><dd>{{ valueOrDash(version?.host) }}</dd></div>
-          <div><dt>dashboard</dt><dd>{{ valueOrDash(version?.dashboard) }}</dd></div>
+          <div><dt>host</dt><dd><NaiTickerText class="field-ticker" :value="valueOrDash(version?.host)" kind="dependency" /></dd></div>
+          <div><dt>dashboard</dt><dd><NaiTickerText class="field-ticker" :value="valueOrDash(version?.dashboard)" kind="dependency" /></dd></div>
           <div><dt>protocol</dt><dd class="nai-numbers">{{ valueOrDash(version?.protocolMin) }}–{{ valueOrDash(version?.protocolMax) }}</dd></div>
           <div><dt>storage schema</dt><dd class="nai-numbers">{{ valueOrDash(version?.storageSchema) }}</dd></div>
-          <div><dt>features</dt><dd>{{ features.length > 0 ? features.join(' · ') : '—' }}</dd></div>
+          <div><dt>features</dt><dd><NaiTickerText class="field-ticker" :value="features.length > 0 ? features.join(' · ') : '—'" kind="feature" /></dd></div>
         </dl>
       </section>
 
@@ -156,10 +149,6 @@ function refresh(): void {
           <div><dt>traces</dt><dd class="nai-numbers">{{ formatCount(summaryRef?.distinctTraceIds ?? null) }} distinct</dd></div>
           <div><dt>age</dt><dd class="nai-numbers">{{ age }}</dd></div>
         </dl>
-        <p class="honest-gap">
-          Unknown values are shown as “—” and never synthesized. Storage budget, class sizes and retention live in the
-          Storage module.
-        </p>
       </section>
     </div>
   </section>
@@ -210,7 +199,7 @@ function refresh(): void {
 button {
   height: 20px;
   padding: 0 var(--nai-space-4);
-  border: var(--nai-hairline) solid var(--nai-line);
+  border: var(--nai-hairline) solid var(--nai-line-strong);
   background: transparent;
   color: var(--nai-muted);
   font-size: 9px;
@@ -294,6 +283,11 @@ button:disabled {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.field-ticker {
+  display: block;
+  width: 100%;
 }
 
 .honest-gap {

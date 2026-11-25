@@ -7,7 +7,10 @@ import vue from '@vitejs/plugin-vue';
  */
 export default defineConfig({
   base: '/lattice/',
-  plugins: [vue()],
+  // The canonical logo is served by the host at runtime (`/lattice/icon`).
+  // Disabling template asset rewriting keeps that URL a plain root-relative
+  // URL; otherwise Vite tries to resolve it as a build-time file import.
+  plugins: [vue({ template: { transformAssetUrls: false } })],
   build: {
     assetsDir: 'assets',
     sourcemap: false,
@@ -27,6 +30,14 @@ export default defineConfig({
     // the built bundle from the host origin, so this proxy is never bundled.
     proxy: {
       '^/lattice/(api|events)': {
+        target: 'http://127.0.0.1:8787',
+        changeOrigin: false,
+      },
+      '^/lattice/icon$': {
+        target: 'http://127.0.0.1:8787',
+        changeOrigin: false,
+      },
+      '^/lattice/extensions/': {
         target: 'http://127.0.0.1:8787',
         changeOrigin: false,
       },

@@ -12,6 +12,7 @@ import {
   type HostNpuMetrics,
 } from '../../host/host-metrics';
 import { useNow } from '../../shell/useNow';
+import NaiTickerText from '../../ticker/NaiTickerText.vue';
 import LazyChart from '../../ui/LazyChart.vue';
 import {
   formatAge,
@@ -165,7 +166,9 @@ onBeforeUnmount(() => store.dispose());
             :data-device-id="device.id ?? undefined"
           >
             <div class="device-head">
-              <span class="device-name">{{ device.name ?? 'name not reported' }}</span>
+              <span class="device-name">
+                <NaiTickerText class="device-ticker" :value="device.name ?? 'name not reported'" kind="hardware" />
+              </span>
               <span class="device-meta">{{ deviceMeta(device.vendor, device.source) }}</span>
             </div>
 
@@ -216,7 +219,9 @@ onBeforeUnmount(() => store.dispose());
 
         <article class="device-block device-block--npu" :data-device-id="npu.id ?? undefined">
           <div class="device-head">
-            <span class="device-name">{{ npu.name ?? 'NPU name not reported' }}</span>
+            <span class="device-name">
+              <NaiTickerText class="device-ticker" :value="npu.name ?? 'NPU name not reported'" kind="hardware" />
+            </span>
             <span v-if="npu.status !== null" class="device-status">{{ npu.status }}</span>
             <span class="device-meta">{{ deviceMeta(npu.vendor, npu.source) }}</span>
           </div>
@@ -344,7 +349,7 @@ onBeforeUnmount(() => store.dispose());
 button {
   height: 20px;
   padding: 0 var(--nai-space-4);
-  border: var(--nai-hairline) solid var(--nai-line);
+  border: var(--nai-hairline) solid var(--nai-line-strong);
   border-radius: 0;
   background: transparent;
   color: var(--nai-muted);
@@ -462,12 +467,17 @@ button:disabled {
 }
 
 .device-name {
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   color: var(--nai-fg);
   font-size: var(--nai-font-size-sm);
-  text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.device-ticker {
+  display: block;
+  width: 100%;
 }
 
 .device-meta {

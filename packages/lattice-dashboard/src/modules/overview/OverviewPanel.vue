@@ -694,7 +694,7 @@ onBeforeUnmount(() => {
 .window-select select {
   height: 20px;
   padding: 0 var(--nai-space-2);
-  border: var(--nai-hairline) solid var(--nai-line);
+  border: var(--nai-hairline) solid var(--nai-line-strong);
   background: var(--nai-panel-2);
   color: var(--nai-fg);
   font-size: 9px;
@@ -703,7 +703,7 @@ onBeforeUnmount(() => {
 button {
   height: 20px;
   padding: 0 var(--nai-space-4);
-  border: var(--nai-hairline) solid var(--nai-line);
+  border: var(--nai-hairline) solid var(--nai-line-strong);
   border-radius: 0;
   background: transparent;
   color: var(--nai-muted);

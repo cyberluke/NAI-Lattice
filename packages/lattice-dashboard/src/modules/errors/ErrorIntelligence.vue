@@ -13,6 +13,7 @@ import {
 } from '../../query/error-window';
 import { isAbortError } from '../../query/client';
 import { useNow } from '../../shell/useNow';
+import NaiTickerText from '../../ticker/NaiTickerText.vue';
 import {
   formatAge,
   formatCount,
@@ -211,10 +212,12 @@ onBeforeUnmount(() => {
                 title="Filter the Log Tail by this component"
                 @click.stop="filterToLogTail(group)"
               >
-                {{ group.component }}
+                <NaiTickerText class="cell-ticker" :value="group.component" kind="component" />
               </button>
             </td>
-            <td class="message" :title="group.normalized">{{ group.normalized }}</td>
+            <td class="message">
+              <NaiTickerText class="cell-ticker" :value="group.normalized" kind="error" />
+            </td>
             <td class="nai-numbers count">{{ formatCount(group.count) }}</td>
             <td class="nai-numbers time" :title="formatDateTime(group.firstMs)">
               {{ formatTimestamp(group.firstMs) }}
@@ -307,7 +310,7 @@ onBeforeUnmount(() => {
 button {
   height: 20px;
   padding: 0 var(--nai-space-4);
-  border: var(--nai-hairline) solid var(--nai-line);
+  border: var(--nai-hairline) solid var(--nai-line-strong);
   border-radius: 0;
   background: transparent;
   color: var(--nai-muted);
@@ -455,6 +458,11 @@ button:disabled {
 .message {
   color: var(--nai-fg);
   font-size: 10.5px;
+}
+
+.cell-ticker {
+  display: block;
+  width: 100%;
 }
 
 .count {

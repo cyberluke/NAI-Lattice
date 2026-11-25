@@ -1,4 +1,10 @@
 import type { LatticeAppContext } from '../app-context';
+import { tickerEngine } from '../ticker/engine';
+import {
+  tickerPhaseAgeMs,
+  type TickerPublicHost,
+  type TickerPublicState,
+} from '../ticker/public';
 
 /**
  * Same-origin module SDK v1 (`window.naiLattice`, frozen contract §10).
@@ -6,8 +12,22 @@ import type { LatticeAppContext } from '../app-context';
  * A module never receives the internal stores and never fabricates a Desktop
  * Agent. It can focus a real trace and raise a selection context; both actions
  * go through the same investigation store / FDC3 adapter as the shell UI.
+ *
+ * The ticker namespace exposes the user's presentation settings, the global
+ * pause and a shared phase reference. A module can mirror host timing without
+ * assuming that its own `performance.now()` origin matches the shell.
  */
 export const MODULE_SDK_VERSION = 1;
+
+export interface NaiLatticeTickerSdkV1 {
+  getState(): TickerPublicState;
+  /** Subscribe to config/pause/reduced-motion changes, not per-frame updates. */
+  subscribe(listener: (state: TickerPublicState) => void): () => void;
+  isPaused(): boolean;
+  setPaused(paused: boolean): void;
+  /** Shared phase age derived from the host's wall-clock epoch mapping. */
+  phaseAgeMs(nowMs?: number): number;
+}
 
 export interface NaiLatticeSdkV1 {
   readonly version: 1;
@@ -17,22 +37,34 @@ export interface NaiLatticeSdkV1 {
    * connected; the SDK never pretends a channel exists.
    */
   readonly channel: string | null;
+  readonly ticker: NaiLatticeTickerSdkV1;
   /** Focus an existing trace in the shell and raise it on the app channel. */
   focusTrace(id: string): void;
   /** Validate and raise a `nai.lattice.logSelection` v1 context. */
   raiseSelection(context: unknown): Promise<boolean>;
 }
 
+export type ModuleTickerHost = TickerPublicHost;
+
 export interface ModuleSdkHost {
   investigation: LatticeAppContext['investigation'];
   interop: LatticeAppContext['interop'];
+  ticker?: ModuleTickerHost;
 }
 
 export function createModuleSdk(host: ModuleSdkHost): NaiLatticeSdkV1 {
+  const ticker = host.ticker ?? tickerEngine;
   return {
     version: MODULE_SDK_VERSION,
     get channel(): string | null {
       return host.interop.channel.value;
+    },
+    ticker: {
+      getState: () => ticker.getPublicState(),
+      subscribe: (listener) => ticker.subscribeState(listener),
+      isPaused: () => ticker.isGlobalPaused(),
+      setPaused: (paused) => ticker.setGlobalPaused(paused === true),
+      phaseAgeMs: (nowMs) => tickerPhaseAgeMs(ticker.getPublicState(), nowMs),
     },
     focusTrace(id: string): void {
       const traceId = typeof id === 'string' ? id.trim() : '';

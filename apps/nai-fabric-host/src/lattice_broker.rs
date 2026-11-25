@@ -34,7 +34,7 @@ pub(crate) const MAX_SUBSCRIBERS: usize = 24;
 const SUBSCRIBER_QUEUE: usize = 256;
 /// Pump cadence.
 const TICK: Duration = Duration::from_millis(1_250);
-/// Per-tick ledger read bound (records, both namespaces merged).
+/// Per-tick ledger read bound (records, all log namespaces merged).
 const DELTA_MAX: usize = 4_096;
 /// Initial snapshot bound.
 const SNAPSHOT_MAX: usize = 4_096;

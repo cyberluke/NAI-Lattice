@@ -8,6 +8,7 @@ import {
   type StoragePressure,
 } from '../../telemetry/summary';
 import { useNow } from '../../shell/useNow';
+import NaiTickerText from '../../ticker/NaiTickerText.vue';
 import {
   formatAge,
   formatBytes,
@@ -160,8 +161,8 @@ function refresh(): void {
           <dl class="stat-grid">
             <div><dt>free</dt><dd class="nai-numbers">{{ bytesOrDash(storage.freeBytes) }}</dd></div>
             <div><dt>reserve</dt><dd class="nai-numbers">{{ bytesOrDash(storage.reserveBytes) }}</dd></div>
-            <div class="path-field"><dt>root</dt><dd :title="storage.root ?? undefined">{{ storage.root ?? '—' }}</dd></div>
-            <div class="path-field"><dt>base</dt><dd :title="storage.base ?? undefined">{{ storage.base ?? '—' }}</dd></div>
+            <div class="path-field"><dt>root</dt><dd><NaiTickerText class="path-ticker" :value="storage.root" kind="path" copy /></dd></div>
+            <div class="path-field"><dt>base</dt><dd><NaiTickerText class="path-ticker" :value="storage.base" kind="path" copy /></dd></div>
           </dl>
         </section>
 
@@ -260,7 +261,7 @@ function refresh(): void {
 button {
   height: 20px;
   padding: 0 var(--nai-space-4);
-  border: var(--nai-hairline) solid var(--nai-line);
+  border: var(--nai-hairline) solid var(--nai-line-strong);
   border-radius: 0;
   background: transparent;
   color: var(--nai-muted);
@@ -558,5 +559,10 @@ button:disabled {
 .path-field dd {
   font-size: 10px;
   color: var(--nai-fg-soft);
+}
+
+.path-ticker {
+  display: block;
+  width: 100%;
 }
 </style>

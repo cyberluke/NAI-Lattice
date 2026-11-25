@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import type { TraceGraph, TraceSummary } from '../../query/traces';
+import NaiTickerText from '../../ticker/NaiTickerText.vue';
 import { formatTimestamp, shortId } from '../../ui/format';
 import { graphPointEvents, legacyPointRows } from './chain';
 
@@ -80,9 +81,13 @@ function selectSpan(row: EventRow): void {
         <span class="trace-event-level" :class="`level--${row.level.toLowerCase()}`">{{
           row.level
         }}</span>
-        <span class="trace-event-component" :title="row.component ?? 'component not recorded'">{{
-          row.component ?? '—'
-        }}</span>
+        <span class="trace-event-component">
+          <NaiTickerText
+            class="trace-event-ticker"
+            :value="row.component ?? '—'"
+            kind="component"
+          />
+        </span>
         <span class="trace-event-message">
           <button
             v-if="row.spanId !== null"
@@ -91,9 +96,11 @@ function selectSpan(row: EventRow): void {
             :title="`Select span ${row.spanId}`"
             @click="selectSpan(row)"
           >
-            {{ row.message }}
+            <NaiTickerText class="trace-event-message__ticker" :value="row.message" kind="status" />
           </button>
-          <span v-else>{{ row.message }}</span>
+          <span v-else>
+            <NaiTickerText class="trace-event-message__ticker" :value="row.message" kind="status" />
+          </span>
         </span>
         <span class="trace-event-span">
           <button
@@ -182,19 +189,22 @@ function selectSpan(row: EventRow): void {
 }
 
 .trace-event-component {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: 0;
+}
+
+.trace-event-ticker {
+  display: block;
+  width: 100%;
 }
 
 .trace-event-message {
   color: var(--nai-fg-soft);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: 0;
 }
 
 .trace-event-message__link {
+  display: block;
+  width: 100%;
   height: auto;
   padding: 0;
   border: none;
@@ -206,8 +216,11 @@ function selectSpan(row: EventRow): void {
   letter-spacing: normal;
   max-width: 100%;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+}
+
+.trace-event-message__ticker {
+  display: block;
+  width: 100%;
 }
 
 .trace-event-message__link:hover {

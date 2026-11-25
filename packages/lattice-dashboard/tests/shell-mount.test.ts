@@ -4,7 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App.vue';
 import { APP_CONTEXT_KEY, type LatticeAppContext } from '../src/app-context';
 import LogTail from '../src/modules/log-tail/LogTail.vue';
+import { ExtensionCatalog } from '../src/extensions/catalog';
+import { ExtensionTelemetryBus } from '../src/extensions/telemetry-bus';
 import { Fdc3Adapter } from '../src/interop/adapter';
+import { LatticeInteropHub } from '../src/interop/hub';
 import { QueryClient } from '../src/query/client';
 import { TracesClient } from '../src/query/traces';
 import { InvestigationStore } from '../src/state/investigation';
@@ -145,18 +148,22 @@ function makeContext(tracesPayload: unknown = emptyTraces): LatticeAppContext {
     return jsonResponse({}, 404);
   };
   const query = new QueryClient({ fetchImpl: fetchImpl as unknown as typeof fetch });
+  const feed = new TelemetryFeed({
+    eventSourceFactory: (url) => new FakeEventSource(url),
+    flushScheduler: (callback) => callback(),
+    queryClient: query,
+    now: () => 1_764_000_000_000,
+  });
   return {
-    feed: new TelemetryFeed({
-      eventSourceFactory: (url) => new FakeEventSource(url),
-      flushScheduler: (callback) => callback(),
-      queryClient: query,
-      now: () => 1_764_000_000_000,
-    }),
+    feed,
     summary: new SummaryStore({ fetchImpl: fetchImpl as unknown as typeof fetch, intervalMs: 60_000 }),
     query,
     traces: new TracesClient({ fetchImpl: fetchImpl as unknown as typeof fetch }),
     interop: new Fdc3Adapter({ agent: null }),
+    interopHub: new LatticeInteropHub(),
     investigation: new InvestigationStore(),
+    extensions: new ExtensionCatalog({ fetchImpl: fetchImpl as unknown as typeof fetch }),
+    extensionTelemetry: new ExtensionTelemetryBus(feed),
   };
 }
 
@@ -179,6 +186,8 @@ afterEach(() => {
     context.feed.dispose();
     context.summary.dispose();
     context.interop.dispose();
+    context.extensions.dispose();
+    context.extensionTelemetry.dispose();
   }
   document.body.innerHTML = '';
   window.localStorage.clear();
@@ -360,7 +369,7 @@ describe('shell mount (jsdom)', () => {
     wrapper.unmount();
   });
 
-  it('renders live log rows and freezes them for pause/resume/clear', async () => {
+  it('renders live log rows and freezes them for the interactive pause/resume state', async () => {
     const context = track(makeContext());
     context.feed.start();
     const source = FakeEventSource.instances[0];
@@ -377,27 +386,26 @@ describe('shell mount (jsdom)', () => {
     await nextTick();
     expect(wrapper.text()).toContain('first-live-row');
 
-    const button = (label: string) =>
-      wrapper.findAll('button').find((candidate) => candidate.text() === label);
-    await button('PAUSE')?.trigger('click');
-    expect(wrapper.text()).toContain('VIEW FROZEN');
+    const stateControl = () => wrapper.find('button.view-state');
+    expect(stateControl().text()).toContain('LIVE');
+    await stateControl().trigger('click');
+    await nextTick();
+    expect(wrapper.text()).toContain('PAUSED');
+    expect(wrapper.text()).toContain('RESUME');
 
     source.emit('log', { hits: [record(2, 'while-paused-row')] });
     await nextTick();
     expect(wrapper.text()).not.toContain('while-paused-row');
 
-    await button('RESUME')?.trigger('click');
+    await stateControl().trigger('click');
     await flushPromises();
     await nextTick();
+    expect(stateControl().text()).not.toContain('PAUSED');
     expect(wrapper.text()).toContain('while-paused-row');
 
-    await button('CLEAR')?.trigger('click');
+    source.emit('log', { hits: [record(3, 'after-resume-row')] });
     await nextTick();
-    expect(wrapper.text()).not.toContain('while-paused-row');
-
-    source.emit('log', { hits: [record(3, 'after-clear-row')] });
-    await nextTick();
-    expect(wrapper.text()).toContain('after-clear-row');
+    expect(wrapper.text()).toContain('after-resume-row');
 
     wrapper.unmount();
   });

@@ -11,6 +11,7 @@ import {
   type TopologySnapshot,
 } from '../../topology/topology';
 import LazyChart from '../../ui/LazyChart.vue';
+import NaiTickerText from '../../ticker/NaiTickerText.vue';
 import { formatAge, formatCount } from '../../ui/format';
 
 defineProps<{ instanceId?: string }>();
@@ -158,9 +159,13 @@ onBeforeUnmount(() => store.dispose());
       </div>
       <div v-else-if="selection !== null" class="selection-bar" role="status">
         <span class="selection-title">edge</span>
-        <strong>{{ selection.source }}</strong>
+        <strong class="selection-name">
+          <NaiTickerText class="selection-ticker" :value="selection.source" kind="component" />
+        </strong>
         <span aria-hidden="true">→</span>
-        <strong>{{ selection.target }}</strong>
+        <strong class="selection-name">
+          <NaiTickerText class="selection-ticker" :value="selection.target" kind="component" />
+        </strong>
         <span class="nai-numbers">
           {{ selection.count === null ? 'count not reported' : `${formatCount(selection.count)} transitions` }}
         </span>
@@ -217,7 +222,7 @@ onBeforeUnmount(() => store.dispose());
 button {
   height: 20px;
   padding: 0 var(--nai-space-4);
-  border: var(--nai-hairline) solid var(--nai-line);
+  border: var(--nai-hairline) solid var(--nai-line-strong);
   border-radius: 0;
   background: transparent;
   color: var(--nai-muted);
@@ -297,6 +302,17 @@ button:disabled {
 .selection-bar strong {
   color: var(--nai-fg);
   font-weight: 400;
+}
+
+.selection-name {
+  flex: 0 1 220px;
+  min-width: 80px;
+  overflow: hidden;
+}
+
+.selection-ticker {
+  display: block;
+  width: 100%;
 }
 
 .selection-bar--info {

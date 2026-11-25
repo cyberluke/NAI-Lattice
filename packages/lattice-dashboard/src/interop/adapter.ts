@@ -23,6 +23,16 @@ export const LATTICE_APP_CHANNEL = 'nai.lattice';
 export type Fdc3ChannelMode = 'app' | 'default' | null;
 
 type FocusTraceHandler = (traceId: string) => void;
+type ContextHandler = (context: Context) => void;
+
+function isContext(value: unknown): value is Context {
+  return (
+    isRecord(value) &&
+    typeof value['type'] === 'string' &&
+    value['type'].length > 0 &&
+    value['type'].length <= 120
+  );
+}
 
 export interface Fdc3AdapterOptions {
   /** Injected agent for tests or an embedding host. `null` means "no agent". */
@@ -84,6 +94,7 @@ export class Fdc3Adapter {
   private channelObject: Channel | null = null;
   private listeners: Listener[] = [];
   private focusHandlers = new Set<FocusTraceHandler>();
+  private contextHandlers = new Set<ContextHandler>();
   private disposed = false;
   private connecting: Promise<void> | null = null;
 
@@ -165,6 +176,27 @@ export class Fdc3Adapter {
     };
   }
 
+  /** Every context received on the Lattice app channel (wildcard listener). */
+  onContext(handler: ContextHandler): () => void {
+    this.contextHandlers.add(handler);
+    return () => {
+      this.contextHandlers.delete(handler);
+    };
+  }
+
+  /**
+   * Publishes a declared extension/Lattice context on the app channel. Kept
+   * separate from `raiseSelection` so the adapter never guesses a payload
+   * shape it did not validate at the call site.
+   */
+  async raiseAny(context: Context): Promise<boolean> {
+    if (!isContext(context)) {
+      this.lastError.value = 'context failed validation';
+      return false;
+    }
+    return this.raiseContext(context);
+  }
+
   dispose(): void {
     this.disposed = true;
     for (const listener of this.listeners.splice(0)) {
@@ -234,6 +266,19 @@ export class Fdc3Adapter {
       if (traceId !== null) this.dispatchFocusTrace(traceId);
     });
     this.listeners.push(intentListener);
+
+    // Wildcard channel listener: lets non-trace Lattice contexts reach the
+    // local hub when an external agent supports the standard `null` wildcard.
+    // Its absence never blocks readiness.
+    try {
+      const wildcard =
+        channel !== null
+          ? await channel.addContextListener(null, (context) => this.dispatchContext(context))
+          : await agent.addContextListener(null, (context) => this.dispatchContext(context));
+      this.listeners.push(wildcard);
+    } catch {
+      // Older agents may reject a wildcard listener; trace focus still works.
+    }
     if (this.disposed) {
       for (const listener of this.listeners.splice(0)) {
         this.unsubscribeQuietly(listener);
@@ -285,6 +330,17 @@ export class Fdc3Adapter {
         handler(traceId);
       } catch {
         // One panel must not break interop delivery.
+      }
+    }
+  }
+
+  private dispatchContext(context: Context): void {
+    if (this.disposed || !isContext(context)) return;
+    for (const handler of this.contextHandlers) {
+      try {
+        handler(context);
+      } catch {
+        // One consumer must not break interop delivery.
       }
     }
   }

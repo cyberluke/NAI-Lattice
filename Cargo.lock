@@ -2000,7 +2000,7 @@ checksum = "a8afc6df942f4c022d70c5725e18df1a705773870e5b7f96fde94ca0334ce77a"
 
 [[package]]
 name = "nai-fabric-host"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "blake3",
  "bytes",
@@ -2014,6 +2014,7 @@ dependencies = [
  "nai-lattice-runtime",
  "nai-lattice-supervisor",
  "prost",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",
@@ -2029,7 +2030,7 @@ dependencies = [
 
 [[package]]
 name = "nai-lattice-aaf"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "blake3",
  "bytes",
@@ -2044,7 +2045,7 @@ dependencies = [
 
 [[package]]
 name = "nai-lattice-cas"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "blake3",
  "nai-lattice-core",
@@ -2058,7 +2059,7 @@ dependencies = [
 
 [[package]]
 name = "nai-lattice-cli"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "blake3",
  "crc32c",
@@ -2081,7 +2082,7 @@ dependencies = [
 
 [[package]]
 name = "nai-lattice-client"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "blake3",
  "bytes",
@@ -2098,7 +2099,7 @@ dependencies = [
 
 [[package]]
 name = "nai-lattice-core"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "async-trait",
  "blake3",
@@ -2111,7 +2112,7 @@ dependencies = [
 
 [[package]]
 name = "nai-lattice-embeddings"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "nai-lattice-core",
  "nai-lattice-vector",
@@ -2123,7 +2124,7 @@ dependencies = [
 
 [[package]]
 name = "nai-lattice-gastown"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "blake3",
  "chrono",
@@ -2145,7 +2146,7 @@ dependencies = [
 
 [[package]]
 name = "nai-lattice-git"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "blake3",
  "serde",
@@ -2155,7 +2156,7 @@ dependencies = [
 
 [[package]]
 name = "nai-lattice-graph"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "nai-lattice-core",
  "serde",
@@ -2165,7 +2166,7 @@ dependencies = [
 
 [[package]]
 name = "nai-lattice-hotstore"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bytes",
  "serde",
@@ -2176,7 +2177,7 @@ dependencies = [
 
 [[package]]
 name = "nai-lattice-hotstore-fjall"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "fjall",
  "nai-lattice-hotstore",
@@ -2187,7 +2188,7 @@ dependencies = [
 
 [[package]]
 name = "nai-lattice-hotstore-surrealkv"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bytes",
  "nai-lattice-hotstore",
@@ -2200,7 +2201,7 @@ dependencies = [
 
 [[package]]
 name = "nai-lattice-lakehouse"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "arrow",
  "blake3",
@@ -2215,7 +2216,7 @@ dependencies = [
 
 [[package]]
 name = "nai-lattice-ledger"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "blake3",
  "bytes",
@@ -2234,7 +2235,7 @@ dependencies = [
 
 [[package]]
 name = "nai-lattice-observability"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "nai-lattice-client",
  "nai-lattice-core",
@@ -2247,7 +2248,7 @@ dependencies = [
 
 [[package]]
 name = "nai-lattice-protocol"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "blake3",
  "bytes",
@@ -2266,7 +2267,7 @@ dependencies = [
 
 [[package]]
 name = "nai-lattice-provider-appcontent"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "nai-lattice-core",
  "serde",
@@ -2276,7 +2277,7 @@ dependencies = [
 
 [[package]]
 name = "nai-lattice-provider-filesystem"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "nai-lattice-core",
  "serde",
@@ -2286,7 +2287,7 @@ dependencies = [
 
 [[package]]
 name = "nai-lattice-provider-opfs"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "nai-lattice-core",
  "serde",
@@ -2296,7 +2297,7 @@ dependencies = [
 
 [[package]]
 name = "nai-lattice-provider-windows-search"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "nai-lattice-core",
  "serde",
@@ -2306,7 +2307,7 @@ dependencies = [
 
 [[package]]
 name = "nai-lattice-query"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "blake3",
  "nai-lattice-core",
@@ -2321,7 +2322,7 @@ dependencies = [
 
 [[package]]
 name = "nai-lattice-runtime"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "base64 0.22.1",
  "nai-lattice-aaf",
@@ -2346,7 +2347,7 @@ dependencies = [
 
 [[package]]
 name = "nai-lattice-search"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "nai-lattice-core",
  "serde",
@@ -2358,7 +2359,7 @@ dependencies = [
 
 [[package]]
 name = "nai-lattice-storage"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "filetime",
  "serde",
@@ -2369,7 +2370,7 @@ dependencies = [
 
 [[package]]
 name = "nai-lattice-supervisor"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "serde",
  "serde_json",
@@ -2383,7 +2384,7 @@ dependencies = [
 
 [[package]]
 name = "nai-lattice-testkit"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "nai-lattice-core",
  "serde",
@@ -2393,7 +2394,7 @@ dependencies = [
 
 [[package]]
 name = "nai-lattice-vector"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "blake3",
  "hnsw_rs",

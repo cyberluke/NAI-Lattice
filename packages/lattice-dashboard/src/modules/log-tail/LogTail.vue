@@ -9,22 +9,21 @@ import {
   shallowRef,
   watch,
 } from 'vue';
-import { APP_CONTEXT_KEY } from '../../app-context';
+import { APP_CONTEXT_KEY, TIME_CONTEXT_KEY } from '../../app-context';
 import { LogView, type LogViewMeta } from '../../telemetry/view';
 import { QuerySession, type QueryFilters, type QuerySessionState } from '../../query/client';
 import type { LogLevel, LogRecord } from '../../telemetry/types';
 import { LOG_LEVELS } from '../../telemetry/types';
 import {
   displayLevel,
-  formatAge,
   formatCount,
   formatDateTime,
   formatTimestamp,
   levelCssClass,
   shortId,
 } from '../../ui/format';
-import { useNow } from '../../shell/useNow';
 import RecordInspector from '../inspector/RecordInspector.vue';
+import { deriveLogViewState, LOG_VIEW_STATE_META } from './view-state';
 
 defineProps<{ instanceId?: string }>();
 
@@ -34,7 +33,7 @@ if (context === undefined) throw new Error('log tail context is missing');
 const feed = context.feed;
 const interop = context.interop;
 const investigation = context.investigation;
-const now = useNow();
+const time = inject(TIME_CONTEXT_KEY, null);
 
 const EMPTY_META: LogViewMeta = {
   paused: false,
@@ -68,6 +67,7 @@ const filterComponent = ref(investigation.component.value);
 const filterTrace = ref(investigation.trace.value);
 const filterLevel = ref<LogLevel | ''>('');
 const sinceMs = ref<number | null>(investigation.sinceMs.value);
+const untilMs = ref<number | null>(null);
 
 const ROW_HEIGHT = 22;
 const OVERSCAN = 10;
@@ -80,15 +80,23 @@ let resizeObserver: ResizeObserver | null = null;
 let scrollFrame: number | null = null;
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 let windowResizeHandler: (() => void) | null = null;
+let activeSearchNonce = 0;
 
 const view = new LogView(feed, {
   capacity: 5000,
   onUpdate: (next, meta) => applyViewRows(next, meta),
 });
 
-const querySession = new QuerySession(context.query, (state) => {
-  queryState.value = state;
-});
+const querySession = new QuerySession(
+  context.query,
+  (state) => {
+    queryState.value = state;
+  },
+  // First page is intentionally small: the current server query is unindexed
+  // by time (limit=50 costs ~8.7s, limit=20 ~2.9s). Load More pages the rest
+  // and the indexed time query replaces this in the query-store slice.
+  { pageLimit: 20, maxRows: 1000 },
+);
 
 const displayRows = computed<readonly LogRecord[]>(() =>
   displayMode.value === 'query' ? queryState.value.rows : rows.value,
@@ -115,14 +123,27 @@ const visibleRows = computed(() => displayRows.value.slice(visibleStart.value, v
 const topPad = computed(() => visibleStart.value * ROW_HEIGHT);
 const bottomPad = computed(() => Math.max(0, total.value * ROW_HEIGHT - visibleEnd.value * ROW_HEIGHT));
 
-const hasFilters = computed(
+const hasNonTimeFilters = computed(
   () =>
     filterText.value.trim().length > 0 ||
     filterComponent.value.trim().length > 0 ||
     filterTrace.value.trim().length > 0 ||
-    filterLevel.value !== '' ||
-    sinceMs.value !== null,
+    filterLevel.value !== '',
 );
+
+const hasFilters = computed(
+  () => hasNonTimeFilters.value || sinceMs.value !== null || untilMs.value !== null,
+);
+
+const timeChipLabel = computed(() => {
+  if (time !== null && time.hasRange.value) return time.label.value;
+  const start = sinceMs.value;
+  const end = untilMs.value;
+  if (start === null && end === null) return '';
+  if (start === null) return `until ${formatDateTime(end as number)}`;
+  if (end === null) return `since ${formatDateTime(start)}`;
+  return `${formatDateTime(start)} → ${formatDateTime(end)}`;
+});
 
 const filterKey = computed(() =>
   JSON.stringify([
@@ -131,13 +152,13 @@ const filterKey = computed(() =>
     filterTrace.value.trim(),
     filterLevel.value,
     sinceMs.value,
+    untilMs.value,
   ]),
 );
 
 const paused = computed(() => viewMeta.value.paused);
 const pausedBehind = computed(() => Math.max(0, feed.cursor.value - viewMeta.value.lastSeq));
 const connection = feed.connection;
-const lastEventAt = feed.lastEventAt;
 const streamError = feed.lastError;
 const lifecycle = feed.lifecycle;
 
@@ -152,34 +173,31 @@ const lifecycleNotice = computed(() => {
     : state;
 });
 
-const connectionLabel = computed(() => {
-  switch (connection.value) {
-    case 'live':
-      return 'LIVE';
-    case 'connecting':
-      return 'CONNECTING';
-    case 'retrying':
-      return 'RETRYING';
-    case 'offline':
-      return 'OFFLINE';
-    default:
-      return 'STREAM ERROR';
-  }
-});
+const viewState = computed(() =>
+  deriveLogViewState({
+    displayMode: displayMode.value,
+    paused: paused.value,
+    connection: connection.value,
+    lifecycleNotice: lifecycleNotice.value,
+    catchUp: viewMeta.value.catchUp,
+  }),
+);
+const viewStateMeta = computed(() => LOG_VIEW_STATE_META[viewState.value]);
 
-const connectionTone = computed(() => {
-  switch (connection.value) {
+function onViewStateAction(): void {
+  switch (viewState.value) {
     case 'live':
-      return 'ok';
-    case 'connecting':
-    case 'retrying':
-      return 'warn';
+    case 'paused':
+      void togglePause();
+      break;
+    case 'historical':
+      void returnToLive();
+      break;
     default:
-      return 'bad';
+      refresh();
+      break;
   }
-});
-
-const connectionAge = computed(() => formatAge(lastEventAt.value, now.value));
+}
 
 const gapItems = computed(() =>
   feed.gaps.value.slice(-3).map((gap) => {
@@ -275,6 +293,11 @@ function buildFilters(): QueryFilters {
   if (trace.length > 0) filters.trace = trace;
   if (filterLevel.value !== '') filters.level = filterLevel.value;
   if (sinceMs.value !== null) filters.since_ms = sinceMs.value;
+  if (untilMs.value !== null) filters.until_ms = untilMs.value;
+  // The server query is not yet indexed by time; keep the interactive request
+  // bounded and let QuerySession surface budgetHit as a PARTIAL result. The
+  // global time context will replace this as the indexed query lands.
+  filters.scan_budget = 4_000;
   return filters;
 }
 
@@ -320,11 +343,25 @@ function clearFilters(): void {
   filterComponent.value = '';
   filterTrace.value = '';
   filterLevel.value = '';
+  if (time === null || time.isLive.value) {
+    sinceMs.value = null;
+    untilMs.value = null;
+  }
+  investigation.clearSearch();
+}
+
+function clearTimeFilter(): void {
+  if (time !== null) {
+    time.clear();
+    return;
+  }
   sinceMs.value = null;
+  untilMs.value = null;
 }
 
 async function returnToLive(): Promise<void> {
   if (displayMode.value === 'live') return;
+  investigation.clearSearch();
   querySession.stop();
   displayMode.value = 'live';
   selectedSeq.value = null;
@@ -347,18 +384,6 @@ async function togglePause(): Promise<void> {
   } else {
     view.pause();
   }
-}
-
-function clearView(): void {
-  selectedSeq.value = null;
-  inspectedSeq.value = null;
-  if (displayMode.value === 'query') {
-    querySession.clearRows();
-    return;
-  }
-  view.clear();
-  scrollTop.value = 0;
-  if (scroller.value !== null) scroller.value.scrollTop = 0;
 }
 
 function refresh(): void {
@@ -493,6 +518,97 @@ watch(
   },
 );
 
+watch(
+  () =>
+    time === null
+      ? (['live', null, null] as const)
+      : ([time.preset.value, time.sinceMs.value, time.untilMs.value] as const),
+  async ([preset, nextSince, nextUntil]) => {
+    if (sinceMs.value === nextSince && untilMs.value === nextUntil) return;
+    sinceMs.value = nextSince;
+    untilMs.value = nextUntil;
+    if (preset === 'live') {
+      if (displayMode.value === 'query' && !hasNonTimeFilters.value) {
+        void returnToLive();
+      } else if (displayMode.value === 'query') {
+        await nextTick();
+        runFiltersNow();
+      }
+      return;
+    }
+    if (displayMode.value === 'live') {
+      displayMode.value = 'query';
+      view.suspend();
+      selectedSeq.value = null;
+      inspectedSeq.value = null;
+      follow.value = false;
+      const element = scroller.value;
+      if (element !== null) {
+        element.scrollTop = 0;
+        scrollTop.value = 0;
+      }
+    }
+    await nextTick();
+    runFiltersNow();
+  },
+  { immediate: true },
+);
+
+watch(
+  () => investigation.searchRequest.value,
+  async (request) => {
+    if (request === null) return;
+    activeSearchNonce = request.nonce;
+    filterText.value = request.text;
+    filterComponent.value = request.component;
+    filterTrace.value = request.trace;
+    filterLevel.value = request.level;
+    sinceMs.value = request.sinceMs;
+    untilMs.value = request.untilMs ?? null;
+    // Let the ordinary filter watchers queue their debounce, then replace it
+    // with an immediate server query for the explicit global search.
+    await nextTick();
+    runFiltersNow();
+  },
+  { immediate: true, flush: 'post' },
+);
+
+watch(
+  queryState,
+  (state) => {
+    const request = investigation.searchRequest.value;
+    if (request === null || request.nonce !== activeSearchNonce) return;
+    if (state.loading) {
+      investigation.setSearchStatus({
+        state: 'running',
+        count: 0,
+        truncated: false,
+        message: null,
+        nonce: request.nonce,
+      });
+      return;
+    }
+    if (state.error !== null) {
+      investigation.setSearchStatus({
+        state: 'error',
+        count: 0,
+        truncated: false,
+        message: state.error,
+        nonce: request.nonce,
+      });
+      return;
+    }
+    investigation.setSearchStatus({
+      state: 'done',
+      count: state.rows.length,
+      truncated: state.truncated,
+      message: state.hasMore ? 'MORE AVAILABLE' : null,
+      nonce: request.nonce,
+    });
+  },
+  { flush: 'post' },
+);
+
 onMounted(() => {
   view.start();
   const element = scroller.value;
@@ -532,40 +648,28 @@ onBeforeUnmount(() => {
   <section class="log-tail" aria-label="Log tail">
     <div class="log-toolbar">
       <div class="toolbar-row">
-        <span class="stream-state" :class="`tone--${connectionTone}`">
-          <span class="dot" aria-hidden="true"></span>
-          <span role="status" aria-live="polite">{{ connectionLabel }}</span>
-          <span class="muted" aria-hidden="true">· {{ connectionAge }}</span>
-        </span>
-        <span class="mode-chip" :class="{ 'mode-chip--query': displayMode === 'query' }">
-          {{ displayMode === 'query' ? 'SERVER QUERY' : 'LIVE VIEW' }}
-        </span>
-        <span class="row-count nai-numbers">{{ displayCount }} rows</span>
-        <span v-if="paused" class="behind nai-numbers">
-          VIEW FROZEN · {{ formatCount(pausedBehind) }} ingested behind
-        </span>
-        <span class="toolbar-spacer" />
         <button
           type="button"
-          :disabled="displayMode === 'query' || resumeBusy"
-          :title="displayMode === 'query' ? 'Return to live before pausing' : 'Freeze this view; ingestion continues'"
-          @click="togglePause"
+          class="view-state"
+          :class="`tone--${viewStateMeta.tone}`"
+          :title="viewStateMeta.title"
+          :aria-label="`${viewStateMeta.label}: ${viewStateMeta.action}`"
+          @click="onViewStateAction"
         >
-          {{ paused ? 'RESUME' : 'PAUSE' }}
+          <span class="dot" aria-hidden="true"></span>
+          <span class="view-state__label" role="status" aria-live="polite">{{ viewStateMeta.label }}</span>
+          <span class="view-state__action" aria-hidden="true">{{ viewStateMeta.action }}</span>
         </button>
-        <button type="button" title="Clear this view only; persisted history is untouched" @click="clearView">
-          CLEAR
+        <span class="row-count nai-numbers">{{ displayCount }} rows</span>
+        <span v-if="paused" class="behind nai-numbers">
+          {{ formatCount(pausedBehind) }} behind
+        </span>
+        <span class="toolbar-spacer" />
+        <button type="button" title="Jump to the newest matching record" @click="scrollToBottom">
+          LATEST
         </button>
         <button type="button" title="Reconnect the stream / retry the active server query" @click="refresh">
           REFRESH
-        </button>
-        <button
-          v-if="displayMode === 'query'"
-          type="button"
-          title="Resume the live view from its previous cursor"
-          @click="returnToLive"
-        >
-          BACK TO LIVE
         </button>
       </div>
 
@@ -591,9 +695,9 @@ onBeforeUnmount(() => {
         </label>
         <button type="submit" class="search-button">SEARCH</button>
         <button v-if="hasFilters" type="button" @click="clearFilters">CLEAR FILTERS</button>
-        <span v-if="sinceMs !== null" class="chip">
-          since {{ formatDateTime(sinceMs) }}
-          <button type="button" aria-label="Clear time filter" @click="sinceMs = null">CLEAR</button>
+        <span v-if="timeChipLabel.length > 0" class="chip time-chip">
+          {{ timeChipLabel }}
+          <button type="button" aria-label="Remove time filter" @click="clearTimeFilter">REMOVE</button>
         </span>
       </form>
     </div>
@@ -603,10 +707,6 @@ onBeforeUnmount(() => {
     </div>
     <div v-if="lifecycleNotice !== null" class="notice notice--warn" role="status">
       Host lifecycle: {{ lifecycleNotice }}. The stream may be draining; displayed rows remain measured.
-    </div>
-    <div v-if="paused" class="notice notice--warn" role="status">
-      VIEW FROZEN — ingestion continues into the live ring. RESUME replays the ring and catches up from cursor
-      {{ formatCount(viewMeta.lastSeq) }}.
     </div>
     <div v-if="viewMeta.catchUp === 'catching-up'" class="notice notice--info" role="status">
       Resuming — replaying the ring and querying the persisted interval from cursor {{ formatCount(viewMeta.lastSeq) }}.
@@ -619,11 +719,6 @@ onBeforeUnmount(() => {
       Cursor gap in the delivered stream — {{ gapItems.join(' · ') }}. This can be a dropped batch or retention loss;
       retained records remain visible.
     </div>
-    <div v-if="displayMode === 'query'" class="notice notice--info" role="status">
-      Server-side query replaces the live view. Live view is suspended at cursor {{ formatCount(viewMeta.lastSeq) }};
-      BACK TO LIVE resumes from there.
-    </div>
-
     <div class="log-body">
       <div class="log-header" role="presentation">
         <span>time</span>
@@ -679,7 +774,7 @@ onBeforeUnmount(() => {
               type="button"
               tabindex="-1"
               class="cell-link"
-              title="Filter by this component"
+              :title="`${row.component} — filter by this component`"
               @click.stop="focusComponent(row.component)"
             >
               {{ row.component }}
@@ -698,7 +793,7 @@ onBeforeUnmount(() => {
             </button>
             <span v-else class="muted">—</span>
           </span>
-          <span class="cell cell--message">{{ row.message }}</span>
+          <span class="cell cell--message" :title="row.message">{{ row.message }}</span>
         </div>
         <div class="log-spacer" :style="{ height: `${bottomPad}px` }" />
       </div>
@@ -718,11 +813,10 @@ onBeforeUnmount(() => {
           {{ queryCleared || queryError !== null ? 'RUN SEARCH' : 'LOAD MORE' }}
         </button>
       </div>
-      <div v-else class="query-footer">
-        <span v-if="viewMeta.truncated > 0" class="tone--warn">
+      <div v-else-if="viewMeta.truncated > 0" class="query-footer">
+        <span class="tone--warn">
           view holds the newest 5000 rows; {{ formatCount(viewMeta.truncated) }} older rows dropped from this view
         </span>
-        <span v-else>Retained view rows are newest-last; follow is {{ follow ? 'on' : 'paused by scroll' }}.</span>
       </div>
 
       <RecordInspector
@@ -758,38 +852,72 @@ onBeforeUnmount(() => {
   border-bottom: var(--nai-hairline) solid var(--nai-line);
 }
 
-.stream-state {
+.view-state {
   display: inline-flex;
   align-items: center;
   gap: var(--nai-space-3);
+  height: 22px;
+  padding: 0 var(--nai-space-3);
+  border: var(--nai-hairline) solid var(--nai-line-strong);
+  background: transparent;
+  color: var(--nai-muted);
   font-size: var(--nai-font-size-xs);
-  text-transform: uppercase;
   letter-spacing: 0.6px;
+  text-transform: uppercase;
   white-space: nowrap;
 }
 
-.stream-state .dot {
+.view-state .dot {
   width: 6px;
   height: 6px;
   background: currentColor;
-  box-shadow: 0 0 8px currentColor;
 }
 
-.mode-chip {
-  height: 18px;
-  padding: 0 var(--nai-space-3);
-  border: var(--nai-hairline) solid var(--nai-line-strong);
-  color: var(--nai-muted);
-  font-size: 9px;
-  letter-spacing: 0.6px;
-  text-transform: uppercase;
-  display: inline-flex;
-  align-items: center;
+.view-state__label {
+  color: currentColor;
 }
 
-.mode-chip--query {
+.view-state__action {
+  padding-left: var(--nai-space-3);
+  border-left: var(--nai-hairline) solid var(--nai-line);
+  color: var(--nai-dim);
+}
+
+.view-state.tone--ok {
+  color: var(--nai-ok);
+}
+
+.view-state.tone--warn {
+  color: var(--nai-warn);
+}
+
+.view-state.tone--bad {
+  color: var(--nai-bad);
+}
+
+.view-state.tone--search {
   color: var(--nai-search);
-  border-color: var(--nai-search);
+}
+
+.view-state:hover {
+  border-color: currentColor;
+  background: var(--nai-hover);
+}
+
+.view-state.tone--ok:hover {
+  color: var(--nai-ok);
+}
+
+.view-state.tone--warn:hover {
+  color: var(--nai-warn);
+}
+
+.view-state.tone--bad:hover {
+  color: var(--nai-bad);
+}
+
+.view-state.tone--search:hover {
+  color: var(--nai-search);
 }
 
 .row-count {
@@ -813,7 +941,7 @@ button {
   height: 22px;
   padding: 0 var(--nai-space-4);
   background: transparent;
-  border: var(--nai-hairline) solid var(--nai-line);
+  border: var(--nai-hairline) solid var(--nai-line-strong);
   color: var(--nai-muted);
   font-size: 9px;
   letter-spacing: 0.6px;
@@ -862,7 +990,7 @@ button:disabled {
 .filter-field select {
   height: 22px;
   padding: 0 var(--nai-space-3);
-  border: var(--nai-hairline) solid var(--nai-line);
+  border: var(--nai-hairline) solid var(--nai-line-strong);
   background: var(--nai-panel-2);
   color: var(--nai-fg);
   font-size: var(--nai-font-size-sm);
@@ -961,7 +1089,8 @@ button:disabled {
   position: relative;
   flex: 1 1 auto;
   min-height: 0;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
   outline: none;
   background: var(--nai-panel-2);
   font-size: 11.5px;

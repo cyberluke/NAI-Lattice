@@ -15,8 +15,8 @@ npm install -g @cyberluke/mcp-nai-lattice
 npm ci && npm run build -w @cyberluke/mcp-nai-lattice
 ```
 
-Version 0.2.0 adds the generic artifact tools and is published on npm as
-`@cyberluke/mcp-nai-lattice@0.2.0`.
+Version 0.2.1 adds the generic artifact tools and is published on npm as
+`@cyberluke/mcp-nai-lattice@0.2.1`.
 
 The server speaks MCP over stdio:
 
@@ -34,7 +34,9 @@ The server speaks MCP over stdio:
 
 `list_indexed_projects` fuses live Qdrant collections with a **local,
 machine-specific** registry. It is not shipped in the package and is ignored by
-git. Copy the template and edit the paths:
+git. If Qdrant is unreachable, the tool returns registry-only projects with
+`indexOnline:false` and an actionable `indexError` instead of failing the whole
+discovery call. Copy the template and edit the paths:
 
 ```bash
 cp projects.example.json projects.json

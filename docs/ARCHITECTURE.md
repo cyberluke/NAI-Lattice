@@ -111,3 +111,56 @@ materialized key instead of a pass over the whole event store.**
   suites, including the index benchmark.
 - Contracts referenced above (`LEDGER-*`, `CQRS-*`, `NAF-*`) are inline doc
   anchors in the source.
+## Analytical extension ecosystem (`nai.module.v1`)
+
+The dashboard is not a closed set of Vue panels. An independently packaged
+analytical module is installed as `<root>/<id>/<version>/` (per-user
+`%LOCALAPPDATA%\NAI\Lattice\extensions` by default) and discovered by the host
+without a Lattice rebuild.
+
+```text
+NAI OS installer / vendor package
+        │ seal (SHA-256) + atomic install
+        ▼
+%LOCALAPPDATA%\NAI\Lattice\extensions\<id>\<version>\
+        │ GET /lattice/api/extensions        (catalog + integrity)
+        │ GET /lattice/extensions/<id>/<ver>/… (declared files + CSP)
+        ▼
+Lattice shell
+  CatalogDrawer ── adds a real Dockview panel ──► ExtensionPanel
+                                                     │ sandboxed iframe
+                                                     │ opaque origin, connect-src 'none'
+                                                     ▼
+                                              host bridge (capability gate)
+                                               │ telemetry.recent/query/subscribe
+                                               │ fdc3.broadcast/raiseIntent
+                                               │ investigation.setTimeRange/focusTrace
+                                               │ config.save / catalog.open
+                                               ▼
+                         ExtensionTelemetryBus (one feed subscription, fan-out)
+                         LatticeInteropHub (contexts, app directory, intents)
+                         shared investigation window
+```
+
+- **No source import.** The extension is an iframe loaded from its package; the
+  shell exchanges versioned JSON messages. The panel persists module id,
+  version, instance id and config in the workspace schema (additive v4 params).
+- **No privileged module.** `sandbox="allow-scripts"` without
+  `allow-same-origin` gives an opaque origin; the host CSP blocks network
+  egress. The manifest's declared capabilities and FDC3 names are enforced by
+  the bridge.
+- **No second telemetry stack.** Modules read the existing bounded feed and
+  query API. The bus subscribes to the single SSE lease and fans out filtered
+  batches; it never opens an upstream subscription per instance.
+- **No second desktop agent.** `LatticeInteropHub` is the local FDC3-shaped
+  context/app-directory/intent layer for Lattice modules. An optional external
+  OpenFin/FDC3 agent remains separate and is reported separately in the shell.
+- **Fabric visibility.** `nai.lattice.fabric` events are projected into the
+  bounded log record shape by `lattice_query`, so LUSI/Beehive producers appear
+  in the log tail, query API, SSE feed and analytical modules without changing
+  the producer namespace.
+
+The public contract, manifest, SDK and limits are in
+`docs/MODULE-EXTENSION-CONTRACT.md`. The split between the local interop hub,
+FINOS FDC3 Sail and an optional external Desktop Agent is in
+`docs/INTEROP-FDC3.md`.

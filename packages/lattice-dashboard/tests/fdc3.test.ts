@@ -133,7 +133,7 @@ describe('Fdc3Adapter app channel isolation', () => {
     expect(fake.channelRequests).toEqual(['nai.lattice']);
     expect(adapter.channel.value).toBe(LATTICE_APP_CHANNEL);
     expect(adapter.channelMode.value).toBe('app');
-    expect(fake.channel.contextTypes).toEqual(['nai.lattice.trace']);
+    expect(fake.channel.contextTypes).toEqual(['nai.lattice.trace', null]);
     expect(fake.contextHandlers).toHaveLength(0);
 
     const sent = await adapter.selectLog(record);
@@ -191,7 +191,8 @@ describe('Fdc3Adapter app channel isolation', () => {
     expect(adapter.channel.value).toBeNull();
     expect(adapter.channelMode.value).toBe('default');
     expect(adapter.detail.value).toContain('default channel');
-    expect(fake.contextHandlers).toHaveLength(1);
+    // One typed trace listener + one wildcard listener for the local hub.
+    expect(fake.contextHandlers).toHaveLength(2);
 
     await expect(adapter.selectLog(record)).resolves.toBe(true);
     expect(fake.broadcasts).toHaveLength(1);
@@ -209,7 +210,7 @@ describe('Fdc3Adapter app channel isolation', () => {
     expect(adapter.status.value).toBe('ready');
     expect(adapter.channel.value).toBeNull();
     expect(adapter.channelMode.value).toBe('default');
-    expect(fake.contextHandlers).toHaveLength(1);
+    expect(fake.contextHandlers).toHaveLength(2);
     await expect(adapter.selectLog(record)).resolves.toBe(true);
     expect(fake.broadcasts).toHaveLength(1);
     adapter.dispose();

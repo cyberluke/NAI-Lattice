@@ -2,6 +2,7 @@
 import { computed, ref, shallowRef, watch } from 'vue';
 import type { TraceGraph, TraceGraphNode, TraceSummary } from '../../query/traces';
 import { formatDuration, formatTimestamp } from '../../ui/format';
+import NaiTickerText from '../../ticker/NaiTickerText.vue';
 import ChainEdgeChip from './ChainEdgeChip.vue';
 import ChainNodeCard from './ChainNodeCard.vue';
 import {
@@ -204,10 +205,12 @@ watch(
         >
           <span class="chain-legacy-seq nai-numbers">seq {{ record.seq ?? '—' }}</span>
           <span class="chain-legacy-kind">{{ record.level }}</span>
-          <span class="chain-legacy-component">{{ record.component ?? '—' }}</span>
-          <span class="chain-legacy-label" :title="record.message">{{
-            record.message || '—'
-          }}</span>
+          <span class="chain-legacy-component">
+            <NaiTickerText class="chain-legacy-ticker" :value="record.component ?? '—'" kind="component" />
+          </span>
+          <span class="chain-legacy-label">
+            <NaiTickerText class="chain-legacy-ticker" :value="record.message || '—'" kind="status" />
+          </span>
           <span class="chain-legacy-ts nai-numbers">{{ formatTimestamp(record.ts) }}</span>
         </li>
       </ul>
@@ -795,9 +798,12 @@ watch(
 
 .chain-legacy-component,
 .chain-legacy-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: 0;
+}
+
+.chain-legacy-ticker {
+  display: block;
+  width: 100%;
 }
 
 .tone--observed {

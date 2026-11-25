@@ -2044,6 +2044,22 @@ pub(crate) fn start_control_server() {
                         // Compact NAI OS / shell summary (DASHBOARD_API §1).
                         write_lattice_json(&mut stream, &crate::lattice_dashboard::summary());
                         return;
+                    } else if path.split('?').next() == Some("/lattice/api/extensions") {
+                        // Installed analytical extensions (nai.module.v1). The
+                        // catalog is read-only; installation belongs to the
+                        // product installer / NAI OS, never to the dashboard.
+                        write_lattice_json(&mut stream, &crate::lattice_extensions::catalog());
+                        return;
+                    } else if path.starts_with("/lattice/extensions/") {
+                        // Integrity-verified, manifest-allowlisted extension
+                        // assets. The response carries an extension CSP that
+                        // forbids any network egress from the sandbox.
+                        crate::lattice_extensions::serve(
+                            &mut stream,
+                            &path,
+                            host_header.as_deref(),
+                        );
+                        return;
                     } else if path.split('?').next() == Some("/lattice/api/query") {
                         // Server-side historical query (DASHBOARD_API §2).
                         let opts = crate::lattice_query::parse_query_opts(&path);

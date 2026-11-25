@@ -8,10 +8,14 @@
   --nai-panel-2: #0d1117;
   --nai-panel-3: #151b24;
   --nai-line: #1f2630;
-  --nai-line-strong: #2a3542;
+  /* Interactive boundaries need >= 3:1 against the panel; structural
+     hairlines stay at --nai-line so the NAI composition remains quiet. */
+  --nai-line-strong: #566779;
   --nai-fg: #e6edf3;
   --nai-muted: #8b98a5;
-  --nai-dim: #6a7480;
+  /* Secondary text uses the canonical muted color. Hierarchy comes from size,
+     weight and letter-spacing, not from unreadable dimming. */
+  --nai-dim: #8b98a5;
   --nai-accent: #19c2d8;
   --nai-accent-strong: #52e0ef;
   --nai-ok: #26de81;
@@ -24,7 +28,7 @@
   --nai-focus: #52e0ef;
   --nai-shadow: 0 18px 44px rgba(0, 0, 0, 0.55);
 
-  --nai-scrollbar-thumb: #33404d;
+  --nai-scrollbar-thumb: #566779;
   --nai-kpi-border: #23505a;
   --nai-kpi-bg-end: #0a1720;
   --nai-row-line: #141a22;
