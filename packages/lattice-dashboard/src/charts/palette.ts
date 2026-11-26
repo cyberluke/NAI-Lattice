@@ -1,24 +1,75 @@
 /**
- * Canvas-safe copies of the NAI tokens. Kept free of ECharts imports so panels
- * can build chart options without pulling the chart engine into the entry chunk.
+ * Canvas-safe chart palette.
+ *
+ * ECharts cannot resolve CSS variables inside canvas, so these getters read
+ * the live appearance state instead. When a chart option is produced inside a
+ * Vue computed, reading these getters subscribes it to theme changes and the
+ * chart re-renders with the new Saigon series without a reload.
  */
+import { appearanceController } from '../theme/appearance';
+import { DEFAULT_SEMANTIC, hexToRgba } from '../theme/saigon';
+
+
+function semantic() {
+  return appearanceController.settings.value.semantic;
+}
+
 export const CHART_COLORS = {
-  accent: '#19c2d8',
-  accentStrong: '#52e0ef',
-  ok: '#26de81',
-  warn: '#ffce54',
-  bad: '#ff6b6b',
-  muted: '#8b98a5',
-  dim: '#6a7480',
-  grid: '#1f2630',
-  track: '#1a222c',
-  countBar: 'rgba(25, 194, 216, 0.30)',
-  fg: '#e6edf3',
+  get accent(): string {
+    return semantic().accent;
+  },
+  get accentStrong(): string {
+    return semantic().accentStrong;
+  },
+  get ok(): string {
+    return semantic().ok;
+  },
+  get warn(): string {
+    return semantic().warn;
+  },
+  get bad(): string {
+    return semantic().bad;
+  },
+  get muted(): string {
+    return semantic().muted;
+  },
+  get dim(): string {
+    return semantic().dim;
+  },
+  get grid(): string {
+    return semantic().line;
+  },
+  get track(): string {
+    return '#182322';
+  },
+  get countBar(): string {
+    return hexToRgba(semantic().accent, 0.3);
+  },
+  get fg(): string {
+    return semantic().foreground;
+  },
+  get panel(): string {
+    return semantic().panel;
+  },
+  get series(): readonly string[] {
+    return appearanceController.settings.value.chartSeries;
+  },
 } as const;
 
 export const CHART_TEXT_STYLE = {
-  color: CHART_COLORS.muted,
+  get color(): string {
+    return appearanceController.settings.value.semantic.muted;
+  },
   fontFamily:
-    'ui-monospace, "Cascadia Mono", "Cascadia Code", Consolas, "SFMono-Regular", Menlo, monospace',
+    '"Cascadia Mono", "Cascadia Code", Consolas, "SFMono-Regular", Menlo, ui-monospace, monospace',
   fontSize: 10,
+} as const;
+
+/** Defaults for tests and non-reactive consumers. */
+export const DEFAULT_CHART_COLORS = {
+  accent: DEFAULT_SEMANTIC.accent,
+  warn: DEFAULT_SEMANTIC.warn,
+  bad: DEFAULT_SEMANTIC.bad,
+  foreground: DEFAULT_SEMANTIC.foreground,
+  line: DEFAULT_SEMANTIC.line,
 } as const;

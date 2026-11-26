@@ -16,7 +16,10 @@ param(
     [string]$ExtensionsRoot = (Join-Path $env:LOCALAPPDATA 'NAI\Lattice\extensions'),
     [string]$Instance = 'extqa',
     [int]$Port = 8799,
-    [string]$DataRoot = (Join-Path ([System.IO.Path]::GetTempPath()) 'nai-lattice-extqa')
+    [string]$DataRoot = (Join-Path ([System.IO.Path]::GetTempPath()) 'nai-lattice-extqa'),
+    # Explicit trusted CSP origin for a reverse proxy/QA page. The host never
+    # derives the extension CSP origin from the incoming Host header.
+    [string]$PublicOrigin = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -32,6 +35,11 @@ $env:NAI_LATTICE_EXTENSIONS_DIR = (Resolve-Path -LiteralPath $ExtensionsRoot).Pa
 $env:LOCALAPPDATA = $DataRoot
 $env:NAI_LATTICE_INSTANCE = $Instance
 $env:HELLDESK_CTRL_PORT = [string]$Port
+if ($PublicOrigin) {
+    $env:NAI_LATTICE_PUBLIC_ORIGIN = $PublicOrigin
+} else {
+    Remove-Item Env:\NAI_LATTICE_PUBLIC_ORIGIN -ErrorAction SilentlyContinue
+}
 
 Write-Host "isolated lattice host: instance=$Instance port=$Port data=$DataRoot"
 Write-Host "extensions root: $env:NAI_LATTICE_EXTENSIONS_DIR"

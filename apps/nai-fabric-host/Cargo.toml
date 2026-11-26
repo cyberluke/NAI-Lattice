@@ -26,6 +26,8 @@ nai-lattice-supervisor = { path = "../../crates/lattice-supervisor" }
 nai-lattice-client = { path = "../../crates/lattice-client" }
 rusqlite = { version = "0.31", features = ["bundled"] }
 sha2 = "0.10"
+ureq = { version = "2.12", default-features = false, features = ["json", "tls"] }
+url = "2"
 tokio.workspace = true
 uuid.workspace = true
 serde.workspace = true
@@ -63,5 +65,13 @@ windows = { version = "0.58", features = [
     "Win32_UI_Notifications",
     "Win32_System_Com",
     "Win32_System_Registry",
+    # Host hardware telemetry: GPU/NPU utilization + memory counters, DXGI
+    # adapter identity/memory, Level Zero Sysman temperature, and the loaded
+    # NPU runtime/compiler modules.
+    "Win32_System_Performance",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
     "Foundation",
 ] }

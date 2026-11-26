@@ -1,5 +1,12 @@
 <script setup lang="ts">
-import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
+import {
+  computed,
+  inject,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+} from 'vue';
 import { APP_CONTEXT_KEY } from '../app-context';
 import TickerSettings from '../ticker/TickerSettings.vue';
 import { useTickerConfig, useTickerRuntime } from '../ticker/useTickerConfig';
@@ -7,8 +14,24 @@ import { formatAge, formatClock, formatCount, formatUptime } from '../ui/format'
 import { parseDeepLinks } from './deeplinks';
 import { useNow } from './useNow';
 import type { WorkspaceAction } from './workspace-actions';
+import type { WorkspacePreset } from '../workspace/presets';
 
-const emit = defineEmits<{ action: [action: WorkspaceAction]; catalog: []; appearance: [] }>();
+withDefaults(
+  defineProps<{
+    /** Active workspace preset; Saigon is canonical. */
+    preset?: WorkspacePreset;
+  }>(),
+  { preset: 'saigon' },
+);
+
+interface ShellEmits {
+  action: [action: WorkspaceAction];
+  catalog: [];
+  appearance: [];
+  preset: [preset: WorkspacePreset];
+}
+
+const emit = defineEmits<ShellEmits>();
 
 const context = inject(APP_CONTEXT_KEY);
 if (context === undefined) throw new Error('shell context is missing');
@@ -41,6 +64,35 @@ const tickerTone = computed(() => {
   return tickerRuntime.value.paused ? 'warn' : 'ok';
 });
 
+/** Secondary workspace commands live in one contextual menu, not the header. */
+const workspaceMenuOpen = ref(false);
+const workspaceMenu = ref<HTMLElement | null>(null);
+const workspaceTrigger = ref<HTMLButtonElement | null>(null);
+const workspaceMenuStyle = ref<Record<string, string>>({});
+
+function toggleWorkspaceMenu(): void {
+  workspaceMenuOpen.value = !workspaceMenuOpen.value;
+  if (workspaceMenuOpen.value) {
+    cancelReset(false);
+    const rect = workspaceTrigger.value?.getBoundingClientRect();
+    if (rect !== undefined) {
+      workspaceMenuStyle.value = {
+        top: `${Math.round(rect.bottom + 6)}px`,
+        right: `${Math.max(8, Math.round(window.innerWidth - rect.right))}px`,
+      };
+    }
+  }
+}
+
+function closeWorkspaceMenu(): void {
+  workspaceMenuOpen.value = false;
+}
+
+function requestActionFromMenu(action: WorkspaceAction): void {
+  closeWorkspaceMenu();
+  requestAction(action);
+}
+
 function toggleTickerSettings(): void {
   tickerOpen.value = !tickerOpen.value;
 }
@@ -50,10 +102,20 @@ function closeTickerSettings(): void {
 }
 
 function onDocumentPointerDown(event: PointerEvent): void {
-  if (!tickerOpen.value) return;
   const target = event.target;
-  if (target instanceof Node && tickerControl.value?.contains(target) === true) return;
-  closeTickerSettings();
+  if (
+    tickerOpen.value &&
+    !(target instanceof Node && tickerControl.value?.contains(target) === true)
+  ) {
+    closeTickerSettings();
+  }
+  if (
+    workspaceMenuOpen.value &&
+    !(target instanceof Node && workspaceMenu.value?.contains(target) === true) &&
+    !(target instanceof Node && workspaceTrigger.value?.contains(target) === true)
+  ) {
+    closeWorkspaceMenu();
+  }
 }
 
 function clearResetTimer(): void {
@@ -93,8 +155,22 @@ function requestAction(action: WorkspaceAction): void {
 }
 
 function onKeydown(event: KeyboardEvent): void {
+  if (event.altKey && !event.ctrlKey && !event.metaKey) {
+    const key = event.key.toLowerCase();
+    if (key === 'm') {
+      event.preventDefault();
+      emit('catalog');
+    } else if (key === 'l') {
+      event.preventDefault();
+      emit('appearance');
+    }
+  }
   if (event.key === 'Escape' && resetArmed.value) cancelReset();
   if (event.key === 'Escape' && tickerOpen.value) closeTickerSettings();
+  if (event.key === 'Escape' && workspaceMenuOpen.value) {
+    closeWorkspaceMenu();
+    workspaceTrigger.value?.focus();
+  }
 }
 
 onMounted(() => {
@@ -310,7 +386,7 @@ const summaryAge = computed(() => formatAge(lastFetchedAt.value, now.value));
 
     <div class="header-field">
       <span class="header-label">namespace</span>
-      <span class="header-value">observability.log.v1</span>
+      <span class="header-value nai-mono">observability.log.v1</span>
     </div>
 
     <div class="header-field">
@@ -361,76 +437,138 @@ const summaryAge = computed(() => formatAge(lastFetchedAt.value, now.value));
       <button
         type="button"
         class="modules-action"
-        title="Open the installed analytical module catalog"
+        title="Open the installed analytical module catalog. Drag a module onto a tab or pane edge to compose the workspace."
         aria-label="Open the module catalog"
+        aria-keyshortcuts="Alt+M"
         @click="emit('catalog')"
       >
+        <svg class="action-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+          <rect x="2" y="2" width="5" height="5" rx="0.5" />
+          <rect x="9" y="2" width="5" height="5" rx="0.5" />
+          <rect x="2" y="9" width="5" height="5" rx="0.5" />
+          <rect x="9" y="9" width="5" height="5" rx="0.5" />
+        </svg>
         MODULES
       </button>
       <button
         type="button"
-        class="modules-action"
-        title="Open layout and appearance"
+        class="layout-action"
+        title="Open Layout & Appearance: live Saigon theme, Dockview geometry, presets and named layouts"
         aria-label="Open layout and appearance"
+        aria-keyshortcuts="Alt+L"
         @click="emit('appearance')"
       >
+        <svg class="action-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+          <rect x="2" y="3" width="12" height="10" rx="0.5" />
+          <path d="M6 3v10M6 8h8" />
+        </svg>
         LAYOUT
       </button>
-      <template v-if="!resetArmed">
+
+      <div class="workspace-menu-wrap">
         <button
-          ref="resetButton"
+          ref="workspaceTrigger"
           type="button"
-          title="Restore the canonical workspace layout (asks for confirmation)"
-          aria-label="Reset workspace layout"
-          @click="armReset"
+          class="workspace-menu-trigger"
+          :aria-expanded="workspaceMenuOpen"
+          aria-haspopup="menu"
+          title="Contextual workspace commands for the active module"
+          @click="toggleWorkspaceMenu"
         >
-          RESET
+          WORKSPACE <span aria-hidden="true">⋯</span>
         </button>
-      </template>
-      <template v-else>
-        <span class="reset-confirm" role="alert" aria-live="assertive">
-          Discard layout?
-        </span>
+        <Teleport to="body">
+        <div
+          v-if="workspaceMenuOpen"
+          ref="workspaceMenu"
+          class="workspace-menu"
+          :style="workspaceMenuStyle"
+          role="menu"
+          aria-label="Workspace commands"
+        >
+          <button type="button" role="menuitem" title="Float the active module inside the dashboard window" @click="requestActionFromMenu('float')">
+            FLOAT ACTIVE
+          </button>
+          <button
+            v-if="!embed"
+            type="button"
+            role="menuitem"
+            title="Detach the active module into a same-origin popout window (opt-in)"
+            @click="requestActionFromMenu('pop')"
+          >
+            POP OUT ACTIVE
+          </button>
+          <button type="button" role="menuitem" title="Maximize or restore the active group" @click="requestActionFromMenu('maximize')">
+            MAXIMIZE / RESTORE
+          </button>
+          <button type="button" role="menuitem" title="Duplicate the active module as a new instance" @click="requestActionFromMenu('duplicate')">
+            DUPLICATE ACTIVE
+          </button>
+          <div class="workspace-menu__divider" role="separator" />
+          <template v-if="!resetArmed">
+            <button
+              ref="resetButton"
+              type="button"
+              role="menuitem"
+              class="workspace-menu__danger"
+              title="Restore the canonical workspace layout (asks for confirmation)"
+              aria-label="Reset workspace layout"
+              @click="armReset"
+            >
+              RESET LAYOUT
+            </button>
+          </template>
+          <template v-else>
+            <span class="reset-confirm" role="alert" aria-live="assertive">
+              Discard layout?
+            </span>
+            <button
+              ref="confirmButton"
+              type="button"
+              role="menuitem"
+              class="reset-confirm__yes"
+              title="Confirm: discard the saved layout and restore the canonical workspace"
+              aria-label="Confirm reset workspace layout"
+              @click="confirmReset"
+            >
+              CONFIRM
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              title="Keep the current workspace layout"
+              aria-label="Cancel workspace reset"
+              @click="cancelReset()"
+            >
+              CANCEL
+            </button>
+          </template>
+        </div>
+        </Teleport>
+      </div>
+
+      <div class="preset-switch" role="group" aria-label="Workspace preset">
         <button
-          ref="confirmButton"
           type="button"
-          class="reset-confirm__yes"
-          title="Confirm: discard the saved layout and restore the canonical workspace"
-          aria-label="Confirm reset workspace layout"
-          @click="confirmReset"
+          class="preset-button"
+          :class="{ 'preset-button--active': preset === 'saigon' }"
+          :aria-pressed="preset === 'saigon'"
+          title="Observability workspace: stream, traces, topology, health and storage"
+          @click="emit('preset', 'saigon')"
         >
-          CONFIRM
+          SAIGON
         </button>
         <button
           type="button"
-          title="Keep the current workspace layout"
-          aria-label="Cancel workspace reset"
-          @click="cancelReset()"
+          class="preset-button"
+          :class="{ 'preset-button--active': preset === 'markets' }"
+          :aria-pressed="preset === 'markets'"
+          title="Optional Markets workspace: linked watchlist, chart, company, news and N-Pilot research"
+          @click="emit('preset', 'markets')"
         >
-          CANCEL
+          MARKETS
         </button>
-      </template>
-      <button
-        type="button"
-        title="Float the active module inside the dashboard window"
-        @click="requestAction('float')"
-      >
-        FLOAT
-      </button>
-      <button
-        v-if="!embed"
-        type="button"
-        title="Detach the active module into a same-origin popout window (opt-in)"
-        @click="requestAction('pop')"
-      >
-        POP
-      </button>
-      <button type="button" title="Maximize or restore the active group" @click="requestAction('maximize')">
-        MAX
-      </button>
-      <button type="button" title="Duplicate the active module as a new instance" @click="requestAction('duplicate')">
-        DUP
-      </button>
+      </div>
     </nav>
   </header>
 
@@ -592,19 +730,67 @@ const summaryAge = computed(() => formatAge(lastFetchedAt.value, now.value));
 
 .workspace-actions {
   display: flex;
-  gap: var(--nai-space-1);
+  align-items: center;
+  gap: var(--nai-space-2);
   flex: 0 0 auto;
 }
 
 .workspace-actions button {
-  height: 20px;
-  padding: 0 var(--nai-space-4);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
   background: transparent;
   border: var(--nai-hairline) solid var(--nai-line-strong);
+  border-radius: var(--nai-tab-radius);
   color: var(--nai-muted);
+  font-family: var(--nai-font-ui);
   font-size: 9px;
-  letter-spacing: 0.7px;
+  font-weight: 600;
+  letter-spacing: 0.55px;
   text-transform: uppercase;
+  transition:
+    color var(--nai-motion-hover) var(--nai-ease-out),
+    border-color var(--nai-motion-hover) var(--nai-ease-out),
+    background-color var(--nai-motion-hover) var(--nai-ease-out),
+    transform var(--nai-motion-press) var(--nai-ease-out);
+}
+
+.workspace-actions button:active {
+  transform: translateY(1px);
+}
+
+.preset-switch {
+  display: inline-flex;
+  align-items: stretch;
+  height: 20px;
+  margin-left: var(--nai-space-2);
+  border: 1px solid var(--nai-line-strong);
+}
+
+.preset-button {
+  height: 100% !important;
+  padding: 0 var(--nai-space-3) !important;
+  border: 0 !important;
+  background: transparent !important;
+  color: var(--nai-dim) !important;
+  font-family: var(--nai-font-mono);
+  font-size: var(--nai-font-size-xs);
+  letter-spacing: 0.4px;
+}
+
+.preset-button + .preset-button {
+  border-left: 1px solid var(--nai-line) !important;
+}
+
+.preset-button--active {
+  background: var(--nai-selected) !important;
+  color: var(--nai-accent-strong) !important;
+}
+
+.preset-button:hover {
+  color: var(--nai-accent) !important;
 }
 
 .workspace-actions button:hover {
@@ -613,25 +799,138 @@ const summaryAge = computed(() => formatAge(lastFetchedAt.value, now.value));
   background: var(--nai-hover);
 }
 
-.reset-confirm {
-  display: inline-flex;
-  align-items: center;
-  color: var(--nai-warn);
+.action-icon {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.25;
+  stroke-linejoin: round;
+  flex: 0 0 auto;
+}
+
+.modules-action {
+  border-color: var(--nai-module-beehive) !important;
+  background: var(--nai-module-beehive) !important;
+  color: #171307 !important;
+  box-shadow: inset 0 1px rgba(255, 255, 255, 0.28);
+}
+
+.modules-action .action-icon {
+  fill: currentColor;
+  stroke: none;
+}
+
+.modules-action:hover {
+  background: var(--nai-module-beehive-surface) !important;
+  color: var(--nai-module-beehive) !important;
+  border-color: var(--nai-module-beehive) !important;
+}
+
+.layout-action {
+  border-color: color-mix(in srgb, var(--nai-module-host) 58%, var(--nai-line-strong)) !important;
+  background: var(--nai-module-host-surface) !important;
+  color: var(--nai-module-host) !important;
+}
+
+.layout-action:hover {
+  background: color-mix(in srgb, var(--nai-module-host) 20%, transparent) !important;
+  color: var(--nai-fg) !important;
+}
+
+.workspace-menu-wrap {
+  position: relative;
+}
+
+.workspace-menu-trigger {
+  color: var(--nai-dim) !important;
+}
+
+.workspace-menu {
+  position: fixed;
+  z-index: 120;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 190px;
+  padding: 4px;
+  border: 1px solid var(--nai-line-strong);
+  border-top: 2px solid var(--nai-module-beehive);
+  border-radius: var(--nai-tab-radius);
+  background: var(--nai-panel);
+  box-shadow: var(--nai-shadow);
+  animation: menu-in var(--nai-motion-overlay) var(--nai-ease-out);
+}
+
+.workspace-menu button {
+  justify-content: flex-start;
+  width: 100%;
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--nai-muted);
+  font-family: var(--nai-font-ui);
   font-size: 9px;
-  letter-spacing: 0.5px;
-  text-transform: uppercase;
+  font-weight: 500;
+  letter-spacing: 0.35px;
+  text-align: left;
+  text-transform: none;
+}
+
+.workspace-menu button:hover {
+  background: var(--nai-hover);
+  color: var(--nai-fg);
+}
+
+.workspace-menu__divider {
+  height: 1px;
+  margin: 3px 0;
+  background: var(--nai-line);
+}
+
+.workspace-menu .workspace-menu__danger {
+  color: var(--nai-bad);
+}
+
+.workspace-menu .workspace-menu__danger:hover {
+  background: color-mix(in srgb, var(--nai-bad) 10%, transparent);
+  color: var(--nai-bad);
+}
+
+.reset-confirm {
+  display: flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 0 8px;
+  color: var(--nai-warn);
+  font-family: var(--nai-font-ui);
+  font-size: 9px;
+  letter-spacing: 0.35px;
   white-space: nowrap;
 }
 
-.workspace-actions .reset-confirm__yes {
-  border-color: var(--nai-warn);
+.workspace-menu .reset-confirm__yes {
+  border: 1px solid var(--nai-warn);
   color: var(--nai-warn);
 }
 
-.workspace-actions .reset-confirm__yes:hover {
+.workspace-menu .reset-confirm__yes:hover {
   border-color: var(--nai-bad);
   color: var(--nai-bad);
-  background: rgba(255, 107, 107, 0.08);
+  background: rgba(239, 83, 104, 0.1);
+}
+
+@keyframes menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 .kpi-ribbon {
@@ -730,6 +1029,13 @@ const summaryAge = computed(() => formatAge(lastFetchedAt.value, now.value));
   }
 
   .brand-sub {
+    display: none;
+  }
+
+  /* Keep MODULES, LAYOUT and the workspace commands visible on 800–1180 CSS
+     px (a 1600 px 200% DPI WebView2 is 800 CSS px). FDC3 discovery is ambient
+     status, not a primary composition action. */
+  .status-chip:not(.connection):not(.ticker-chip) {
     display: none;
   }
 }

@@ -1,0 +1,132 @@
+/* Workspace composition affordances: pointer drag preview, Dockview drop
+   indicator, and the small amount of chrome that must sit above panels. */
+
+.nai-drag-ghost {
+  position: fixed;
+  inset: 0 auto auto 0;
+  z-index: 240;
+  display: grid;
+  grid-template-columns: 4px minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  gap: 2px 10px;
+  min-width: 196px;
+  max-width: 320px;
+  padding: 8px 10px 8px 8px;
+  border: 1px solid color-mix(in srgb, var(--nai-drag-accent, var(--nai-accent)) 72%, var(--nai-line));
+  background: var(--nai-panel);
+  color: var(--nai-fg);
+  box-shadow: var(--nai-shadow);
+  pointer-events: none;
+  transform-origin: top left;
+  animation: nai-ghost-in 120ms var(--nai-ease-out);
+  font-family: var(--nai-font-ui);
+}
+
+.nai-drag-ghost__mark {
+  grid-row: 1 / span 2;
+  border-radius: 1px;
+  background: var(--nai-drag-accent, var(--nai-accent));
+}
+
+.nai-drag-ghost__body {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.nai-drag-ghost__body strong {
+  overflow: hidden;
+  font-size: var(--nai-font-size-sm);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nai-drag-ghost__body span {
+  color: var(--nai-muted);
+  font-size: var(--nai-font-size-xs);
+}
+
+.nai-drag-ghost__hint {
+  grid-column: 2;
+  color: var(--nai-dim);
+  font-family: var(--nai-font-mono);
+  font-size: 9px;
+  letter-spacing: 0.2px;
+}
+
+@keyframes nai-ghost-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+body.nai-dragging-module,
+body.nai-dragging-module * {
+  cursor: grabbing !important;
+}
+
+.module-drop-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.module-drop-indicator {
+  position: absolute;
+  border: 1px solid var(--nai-drop-accent, var(--nai-accent));
+  background: color-mix(in srgb, var(--nai-drop-accent, var(--nai-accent)) 14%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--nai-drop-accent, var(--nai-accent)) 22%, transparent);
+  pointer-events: none;
+  transition:
+    left var(--nai-motion-overlay) var(--nai-ease-out),
+    top var(--nai-motion-overlay) var(--nai-ease-out),
+    width var(--nai-motion-overlay) var(--nai-ease-out),
+    height var(--nai-motion-overlay) var(--nai-ease-out),
+    opacity var(--nai-motion-overlay) var(--nai-ease-out);
+}
+
+.module-drop-indicator--tab {
+  border: 0;
+  background: var(--nai-drop-accent, var(--nai-accent));
+  box-shadow: 0 0 8px color-mix(in srgb, var(--nai-drop-accent, var(--nai-accent)) 55%, transparent);
+}
+
+.module-drop-indicator--group {
+  border-width: 2px;
+  background: color-mix(in srgb, var(--nai-drop-accent, var(--nai-accent)) 10%, transparent);
+}
+
+.module-drop-indicator__label {
+  position: absolute;
+  top: 6px;
+  left: 8px;
+  padding: 2px 6px;
+  background: var(--nai-panel);
+  border: 1px solid var(--nai-drop-accent, var(--nai-accent));
+  color: var(--nai-fg);
+  font-family: var(--nai-font-mono);
+  font-size: 9px;
+  letter-spacing: 0.3px;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .module-drop-indicator,
+  .nai-drag-ghost {
+    animation: none;
+    transition: none;
+  }
+}
+
+[data-nai-motion="reduced"] .module-drop-indicator,
+[data-nai-motion="reduced"] .nai-drag-ghost {
+  animation: none;
+  transition: none;
+}

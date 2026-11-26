@@ -1,0 +1,164 @@
+ M Cargo.lock
+ M apps/nai-fabric-host/Cargo.toml
+ M apps/nai-fabric-host/build.rs
+ M apps/nai-fabric-host/src/activation.rs
+ M apps/nai-fabric-host/src/convoy_a.rs
+ M apps/nai-fabric-host/src/dashboard_ui.rs
+ M apps/nai-fabric-host/src/endpoints.rs
+ M apps/nai-fabric-host/src/gastown_orto.rs
+ M apps/nai-fabric-host/src/host_metrics.rs
+ M apps/nai-fabric-host/src/inquisitor.rs
+ M apps/nai-fabric-host/src/lattice_assets.rs
+ M apps/nai-fabric-host/src/lattice_broker.rs
+ M apps/nai-fabric-host/src/lattice_dashboard.rs
+ M apps/nai-fabric-host/src/lattice_extensions.rs
+ M apps/nai-fabric-host/src/lattice_query.rs
+ M apps/nai-fabric-host/src/lattice_trace_graph.rs
+ M apps/nai-fabric-host/src/main.rs
+ M apps/nai-fabric-host/src/naf_json_bridge.rs
+ M apps/nai-fabric-host/src/naf_server.rs
+ M apps/nai-fabric-host/src/notifications.rs
+ M apps/nai-fabric-host/src/project.rs
+ M apps/nai-fabric-host/src/recall.rs
+ M apps/nai-fabric-host/src/release.rs
+ M apps/nai-fabric-host/src/topology.rs
+ M apps/nai-fabric-host/src/win_acl.rs
+ M crates/lattice-graph/Cargo.toml
+ M crates/lattice-graph/src/lib.rs
+ M crates/lattice-hotstore-surrealkv/src/lib.rs
+ M crates/lattice-hotstore-surrealkv/tests/hotstore.rs
+ M crates/lattice-ledger/Cargo.toml
+ M crates/lattice-ledger/src/multi_dim.rs
+ M crates/lattice-ledger/src/temporal_journal.rs
+ M crates/lattice-runtime/Cargo.toml
+ M crates/lattice-runtime/src/lib.rs
+ M docs/DASHBOARD_API.md
+ M docs/INTEROP-FDC3.md
+ M docs/LIFECYCLE.md
+ M docs/MODULE-EXTENSION-CONTRACT.md
+ M package-lock.json
+ M packages/lattice-dashboard/package.json
+ M packages/lattice-dashboard/public/popout.html
+ M packages/lattice-dashboard/src/App.vue
+ M packages/lattice-dashboard/src/app-context.ts
+ M packages/lattice-dashboard/src/charts/echarts.ts
+ M packages/lattice-dashboard/src/charts/palette.ts
+ M packages/lattice-dashboard/src/extensions/CatalogDrawer.vue
+ M packages/lattice-dashboard/src/extensions/ExtensionPanel.vue
+ M packages/lattice-dashboard/src/extensions/bridge.ts
+ M packages/lattice-dashboard/src/extensions/catalog.ts
+ M packages/lattice-dashboard/src/extensions/contracts.ts
+ M packages/lattice-dashboard/src/extensions/manifest.ts
+ M packages/lattice-dashboard/src/extensions/protocol.ts
+ M packages/lattice-dashboard/src/host/host-metrics.ts
+ M packages/lattice-dashboard/src/interop/adapter.ts
+ M packages/lattice-dashboard/src/interop/hub.ts
+ M packages/lattice-dashboard/src/main.ts
+ M packages/lattice-dashboard/src/modules/host/HostPanel.vue
+ M packages/lattice-dashboard/src/modules/inspector/RecordInspector.vue
+ M packages/lattice-dashboard/src/modules/log-tail/LogTail.vue
+ M packages/lattice-dashboard/src/query/traces.ts
+ M packages/lattice-dashboard/src/shell/GlobalToolbar.vue
+ M packages/lattice-dashboard/src/shell/PanelHost.vue
+ M packages/lattice-dashboard/src/shell/ShellChrome.vue
+ M packages/lattice-dashboard/src/shell/WorkspaceDock.vue
+ M packages/lattice-dashboard/src/shell/registry.ts
+ M packages/lattice-dashboard/src/theme/base.css
+ M packages/lattice-dashboard/src/theme/dockview-nai.css
+ M packages/lattice-dashboard/src/theme/tokens.css
+ M packages/lattice-dashboard/src/workspace/schema.ts
+ M packages/lattice-dashboard/src/workspace/store.ts
+ M packages/lattice-dashboard/tests/catalog-drawer.test.ts
+ M packages/lattice-dashboard/tests/extensions.test.ts
+ M packages/lattice-dashboard/tests/host-metrics.test.ts
+ M packages/lattice-dashboard/tests/host-panel.test.ts
+ M packages/lattice-dashboard/tests/panels.test.ts
+ M packages/lattice-dashboard/tests/shell-controls.test.ts
+ M packages/lattice-dashboard/tests/shell-mount.test.ts
+ M packages/lattice-dashboard/tests/topology.test.ts
+ M packages/lattice-dashboard/vite.config.ts
+ M packages/lattice-extension-sdk/nai-module-sdk.v1.js
+ M scripts/qa/cdp.mjs
+ M scripts/qa/run-extensions-qa.ps1
+ M tools/webview2-smoke/Program.cs
+ M tools/webview2-smoke/WebView2Smoke.csproj
+?? .qa/
+?? apps/nai-fabric-host/scripts/
+?? apps/nai-fabric-host/signal-renderer-pin.json
+?? apps/nai-fabric-host/src/host_metrics/
+?? apps/nai-fabric-host/src/lattice_interop.rs
+?? apps/nai-fabric-host/src/lattice_signal.rs
+?? crates/lattice-graph/src/durable.rs
+?? crates/lattice-graph/tests/
+?? crates/lattice-ledger/tests/
+?? docs/CROSS-WINDOW-DOCKING.md
+?? docs/DOCKING-ACCEPTANCE.md
+?? docs/NAI-SIGNAL-INTEGRATION.md
+?? extensions/drafts/
+?? extensions/nai.beehive.runtime/1.0.2/
+?? extensions/nai.signal.connections/
+?? extensions/nai.signal.dossier/
+?? extensions/nai.signal.media/
+?? extensions/nai.signal.momentum/
+?? extensions/nai.signal.newswire/
+?? extensions/nai.signal.peer-mesh/
+?? extensions/nai.signal.research/
+?? packages/lattice-dashboard/src/interop/directory.ts
+?? packages/lattice-dashboard/src/interop/evidence-publisher.ts
+?? packages/lattice-dashboard/src/interop/execution-chain.ts
+?? packages/lattice-dashboard/src/interop/fdc3-web/
+?? packages/lattice-dashboard/src/interop/inspect-execution-chain.ts
+?? packages/lattice-dashboard/src/interop/journal.ts
+?? packages/lattice-dashboard/src/interop/metadata.ts
+?? packages/lattice-dashboard/src/interop/remote-url.ts
+?? packages/lattice-dashboard/src/markets/
+?? packages/lattice-dashboard/src/modules/interop/
+?? packages/lattice-dashboard/src/modules/markets/
+?? packages/lattice-dashboard/src/npilot/
+?? packages/lattice-dashboard/src/shell/AppearanceStudio.vue
+?? packages/lattice-dashboard/src/shell/LatticeTab.vue
+?? packages/lattice-dashboard/src/shell/module-drag.ts
+?? packages/lattice-dashboard/src/signal/
+?? packages/lattice-dashboard/src/theme/appearance.ts
+?? packages/lattice-dashboard/src/theme/saigon.ts
+?? packages/lattice-dashboard/src/theme/workspace.css
+?? packages/lattice-dashboard/src/workspace/invariants.ts
+?? packages/lattice-dashboard/src/workspace/library.ts
+?? packages/lattice-dashboard/src/workspace/operations.ts
+?? packages/lattice-dashboard/src/workspace/presets.ts
+?? packages/lattice-dashboard/tests/appearance-studio.test.ts
+?? packages/lattice-dashboard/tests/fdc3-duplicate.test.ts
+?? packages/lattice-dashboard/tests/fdc3-web-gateway.test.ts
+?? packages/lattice-dashboard/tests/inspect-execution-chain.test.ts
+?? packages/lattice-dashboard/tests/interop-adapter-ecosystem.test.ts
+?? packages/lattice-dashboard/tests/interop-directory.test.ts
+?? packages/lattice-dashboard/tests/interop-evidence.test.ts
+?? packages/lattice-dashboard/tests/interop-metadata-journal.test.ts
+?? packages/lattice-dashboard/tests/interop-protocol-metadata.test.ts
+?? packages/lattice-dashboard/tests/interop-ui.test.ts
+?? packages/lattice-dashboard/tests/layout-library.test.ts
+?? packages/lattice-dashboard/tests/markets.test.ts
+?? packages/lattice-dashboard/tests/module-drag.test.ts
+?? packages/lattice-dashboard/tests/npilot-bridge.test.ts
+?? packages/lattice-dashboard/tests/saigon-theme.test.ts
+?? packages/lattice-dashboard/tests/signal.test.ts
+?? packages/lattice-dashboard/tests/workspace-operations.test.ts
+?? packages/lattice-dashboard/tests/workspace-presets.test.ts
+?? qa/
+?? scripts/provision/
+?? scripts/qa/cdp-iframe.mjs
+?? scripts/qa/diag-activation.ps1
+?? scripts/qa/fdc3-workbench-acceptance.mjs
+?? scripts/qa/lattice-qa-proxy.mjs
+?? scripts/qa/provision-live-modules.js
+?? scripts/qa/release-activation-017.ps1
+?? scripts/qa/release-rollback-017.ps1
+?? scripts/qa/verify-release-key.mjs
+?? scripts/signal/
+?? tokio-lifecycle-100.log
+?? tokio-shutdown-backtrace.log
+?? tokio-shutdown-bin.log
+?? tokio-shutdown-bin2.log
+?? tokio-shutdown-lib.log
+?? tools/webview2-smoke/DockAudit.cs
+?? tools/webview2-smoke/dock-audit.js

@@ -29,12 +29,22 @@ export function defaultStorage(): StorageLike | null {
 export class WorkspaceStore {
   private readonly storage: StorageLike | null;
   private readonly now: () => string;
+  /** Per-preset key; the default preserves the canonical Saigon workspace. */
+  private readonly storageKey: string;
+  private readonly corruptKey: string;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private pending: SerializedDockview | null = null;
 
-  constructor(storage: StorageLike | null = defaultStorage(), now: () => string = () => new Date().toISOString()) {
+  constructor(
+    storage: StorageLike | null = defaultStorage(),
+    now: () => string = () => new Date().toISOString(),
+    storageKey: string = WORKSPACE_STORAGE_KEY,
+    corruptKey: string = WORKSPACE_CORRUPT_KEY,
+  ) {
     this.storage = storage;
     this.now = now;
+    this.storageKey = storageKey;
+    this.corruptKey = corruptKey;
   }
 
   load(): WorkspaceLoadResult {
@@ -43,19 +53,19 @@ export class WorkspaceStore {
     }
     let raw: string | null = null;
     try {
-      raw = this.storage.getItem(WORKSPACE_STORAGE_KEY);
+      raw = this.storage.getItem(this.storageKey);
     } catch {
       return { layout: null, reason: 'missing', notice: null, corruptRaw: null };
     }
     const result = decodeWorkspace(raw);
     if (result.corruptRaw !== null) {
       try {
-        this.storage.setItem(WORKSPACE_CORRUPT_KEY, result.corruptRaw);
+        this.storage.setItem(this.corruptKey, result.corruptRaw);
       } catch {
         // Quota or privacy mode: keep the in-memory notice, drop the archive.
       }
       try {
-        this.storage.removeItem(WORKSPACE_STORAGE_KEY);
+        this.storage.removeItem(this.storageKey);
       } catch {
         // Ignore storage failures; the shell still resets cleanly.
       }
@@ -66,7 +76,7 @@ export class WorkspaceStore {
   save(layout: SerializedDockview): boolean {
     if (this.storage === null) return false;
     try {
-      this.storage.setItem(WORKSPACE_STORAGE_KEY, encodeWorkspace(layout, this.now()));
+      this.storage.setItem(this.storageKey, encodeWorkspace(layout, this.now()));
       return true;
     } catch {
       return false;
@@ -103,7 +113,7 @@ export class WorkspaceStore {
     this.pending = null;
     if (this.storage === null) return;
     try {
-      this.storage.removeItem(WORKSPACE_STORAGE_KEY);
+      this.storage.removeItem(this.storageKey);
     } catch {
       // Ignore.
     }
@@ -112,7 +122,7 @@ export class WorkspaceStore {
   readCorrupt(): string | null {
     if (this.storage === null) return null;
     try {
-      return this.storage.getItem(WORKSPACE_CORRUPT_KEY);
+      return this.storage.getItem(this.corruptKey);
     } catch {
       return null;
     }

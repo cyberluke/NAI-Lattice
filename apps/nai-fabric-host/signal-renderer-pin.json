@@ -1,0 +1,132 @@
+{
+  "schema": "nai.signal.renderer-pin.v1",
+  "generatedAt": "2026-11-26T18:36:40.613Z",
+  "service": "https://web.nanotrik.ai",
+  "releaseId": "0f3aa7fe220d9ea1f3b0345ce1a729cce722bed3c085bb1b121fcfe204f9dd7c",
+  "semanticHash": "eca3055242834cf95b8e2f72a149c0d540f80da62178cd465a90ce7c27e46fa1",
+  "presentationVersion": "connections-default/1",
+  "renderer": {
+    "id": "C",
+    "version": "peer-field/9",
+    "contract": "peer-mesh-renderer/1"
+  },
+  "files": {
+    "app.css": {
+      "url": "/api/experiments/assets/0f3aa7fe220d9ea1f3b0345ce1a729cce722bed3c085bb1b121fcfe204f9dd7c/app.css",
+      "sha256": "4d0e8da7d1e190bc673217d254fe4e47202e31152a01af4546ee86c6835fe736",
+      "bytes": 92987,
+      "sri": "sha256-TQ6Np9HhkLxnMhfSVP5ORyAuMRUqAa9FRu6GxoNf5zY=",
+      "role": "style"
+    },
+    "iconsax-ui.js": {
+      "url": "/api/experiments/assets/0f3aa7fe220d9ea1f3b0345ce1a729cce722bed3c085bb1b121fcfe204f9dd7c/iconsax-ui.js",
+      "sha256": "632d65699149c6928a48fa00065b86091c5a82580b101bac8257118a6438fa84",
+      "bytes": 5669,
+      "sri": "sha256-Yy1laZFJxpKKSPoABluGCRxaglgLEBusglcRimQ4+oQ=",
+      "role": "shared"
+    },
+    "mesh-safety.js": {
+      "url": "/api/experiments/assets/0f3aa7fe220d9ea1f3b0345ce1a729cce722bed3c085bb1b121fcfe204f9dd7c/mesh-safety.js",
+      "sha256": "021948fc0c77d868ae69e13a2ff6420873d9b2e044ab49aeefff1e8d3224376e",
+      "bytes": 1469,
+      "sri": "sha256-AhlI/Ax32GiuaeE6L/ZCCHPZsuBEq0mu7/8ejTIkN24=",
+      "role": "shared"
+    },
+    "peer-field-c3.css": {
+      "url": "/api/experiments/assets/0f3aa7fe220d9ea1f3b0345ce1a729cce722bed3c085bb1b121fcfe204f9dd7c/peer-field-c3.css",
+      "sha256": "f75df31cf28f69379e32002c493ed428a8c0052221292a898f93f986f219d333",
+      "bytes": 21089,
+      "sri": "sha256-913zHPKPaTeeMgAsST7UKKjABSIhKSqJj5P5hvIZ0zM=",
+      "role": "style"
+    },
+    "peer-field-c3.js": {
+      "url": "/api/experiments/assets/0f3aa7fe220d9ea1f3b0345ce1a729cce722bed3c085bb1b121fcfe204f9dd7c/peer-field-c3.js",
+      "sha256": "548feaf2722b2fd0bef246da5fafdefaf82eac8e3de2649581670e9d3502cf3f",
+      "bytes": 241345,
+      "sri": "sha256-VI/q8nIrL9C+8kbaX6/e+vgurI494mSVgWcOnTUCzz8=",
+      "role": "renderer"
+    },
+    "peer-field-kinematics.js": {
+      "url": "/api/experiments/assets/0f3aa7fe220d9ea1f3b0345ce1a729cce722bed3c085bb1b121fcfe204f9dd7c/peer-field-kinematics.js",
+      "sha256": "c126d88c4baf8fd459b1d537256f64a87769cefd6138cb400ddc687d73eaabcd",
+      "bytes": 50059,
+      "sri": "sha256-wSbYjEuvj9RZsdU3JW9kqHdpzv1hOMtADdxofXPqq80=",
+      "role": "shared"
+    },
+    "peer-field-reveal.js": {
+      "url": "/api/experiments/assets/0f3aa7fe220d9ea1f3b0345ce1a729cce722bed3c085bb1b121fcfe204f9dd7c/peer-field-reveal.js",
+      "sha256": "fd7f445dced08ac300485b2ef9a23fb6310b4db66179857956b46303f14339c7",
+      "bytes": 15887,
+      "sri": "sha256-/X9EXc7QisMASFsu+aI/tjELTbZheYV5VrRjA/FDOcc=",
+      "role": "shared"
+    },
+    "peer-field-topology.js": {
+      "url": "/api/experiments/assets/0f3aa7fe220d9ea1f3b0345ce1a729cce722bed3c085bb1b121fcfe204f9dd7c/peer-field-topology.js",
+      "sha256": "cb236ea85b7ef9f793d8865853f7f9f5b5f5e22c81df97905ebc167bc526c4b0",
+      "bytes": 48385,
+      "sri": "sha256-yyNuqFt++feT2IZYU/f59bX14iyB35eQXrwWe8UmxLA=",
+      "role": "shared"
+    },
+    "peer-mesh-analytics.js": {
+      "url": "/api/experiments/assets/0f3aa7fe220d9ea1f3b0345ce1a729cce722bed3c085bb1b121fcfe204f9dd7c/peer-mesh-analytics.js",
+      "sha256": "ea813e2c8a241d72428286c69292a44af965c0bd5aad539755dc59275bb556c4",
+      "bytes": 6047,
+      "sri": "sha256-6oE+LIokHXJCgobGkpKkSvllwL1arVOXVdxZJ1u1VsQ=",
+      "role": "shared"
+    },
+    "peer-mesh-contracts.js": {
+      "url": "/api/experiments/assets/0f3aa7fe220d9ea1f3b0345ce1a729cce722bed3c085bb1b121fcfe204f9dd7c/peer-mesh-contracts.js",
+      "sha256": "08808705f3ff513119f02f4532d5e941d17fa16582b2cb0abb21e5d85d41a018",
+      "bytes": 6542,
+      "sri": "sha256-CICHBfP/UTEZ8C9FMtXpQdF/oWWCsssKuyHl2F1BoBg=",
+      "role": "shared"
+    },
+    "peer-mesh-data.js": {
+      "url": "/api/experiments/assets/0f3aa7fe220d9ea1f3b0345ce1a729cce722bed3c085bb1b121fcfe204f9dd7c/peer-mesh-data.js",
+      "sha256": "46adcf30e1f07a1d56e515f636d28db31187831b68029d4ab183b99d04622960",
+      "bytes": 4304,
+      "sri": "sha256-Rq3PMOHweh1W5RX2NtKNsxGHgxtoAp1KsYO5nQRiKWA=",
+      "role": "data-port"
+    },
+    "peer-mesh-events.js": {
+      "url": "/api/experiments/assets/0f3aa7fe220d9ea1f3b0345ce1a729cce722bed3c085bb1b121fcfe204f9dd7c/peer-mesh-events.js",
+      "sha256": "8677870ef5d329ac78c4a6eaf8f481240830c877f340f72a195074968b1af0fc",
+      "bytes": 5046,
+      "sri": "sha256-hneHDvXTKax4xKbq+PSBJAgwyHfzQPcqGVB0losa8Pw=",
+      "role": "events-port"
+    },
+    "peer-mesh-models.js": {
+      "url": "/api/experiments/assets/0f3aa7fe220d9ea1f3b0345ce1a729cce722bed3c085bb1b121fcfe204f9dd7c/peer-mesh-models.js",
+      "sha256": "2ac3f17ec58eb69039f8f32b9eaeecbfbee333b3b464877284a8fb4e26503d27",
+      "bytes": 8090,
+      "sri": "sha256-KsPxfsWOtpA5+PMrnq7sv77jM7O0ZIdyhKj7TiZQPSc=",
+      "role": "models-port"
+    },
+    "peer-mesh.css": {
+      "url": "/api/experiments/assets/0f3aa7fe220d9ea1f3b0345ce1a729cce722bed3c085bb1b121fcfe204f9dd7c/peer-mesh.css",
+      "sha256": "2163de264a2c545e895834c130a2934fc71f9ef70c6d0b3b6ee0f9bf2a458781",
+      "bytes": 19003,
+      "sri": "sha256-IWPeJkosVF6JWDTBMKKTT8cfnvcMbQs7buD5vypFh4E=",
+      "role": "style"
+    },
+    "peer-mesh.js": {
+      "url": "/api/experiments/assets/0f3aa7fe220d9ea1f3b0345ce1a729cce722bed3c085bb1b121fcfe204f9dd7c/peer-mesh.js",
+      "sha256": "a5f2d72a6c1bc60326a35274da10779a95c351b958f273727ff42324ad3d79d2",
+      "bytes": 48942,
+      "sri": "sha256-pfLXKmwbxgMmo1J02hB3mpXDUblY8nNyf/QjJK09edI=",
+      "role": "shared"
+    },
+    "vendor/RoundedBoxGeometry.js": {
+      "url": "/vendor/RoundedBoxGeometry.js",
+      "sha256": "8b982e6cf69d31b81b41b4b314c1d198f02eb13528b0973993309ab76226df1a",
+      "bytes": 6482,
+      "role": "vendor"
+    },
+    "vendor/three.module.js": {
+      "url": "/vendor/three.module.js",
+      "sha256": "9052042d676cb0fdc1ddfefe193053f34b7ac0513a616fdac4535d49987812ea",
+      "bytes": 662772,
+      "role": "vendor"
+    }
+  }
+}

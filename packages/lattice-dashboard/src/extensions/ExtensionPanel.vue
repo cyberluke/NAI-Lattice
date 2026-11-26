@@ -34,8 +34,17 @@ const moduleInfo = computed(() =>
 const upgradeTarget = computed(() =>
   catalog.recommendedUpgradeFor(props.params.extensionId, props.params.extensionVersion),
 );
-const rollbackTarget = computed(() =>
-  catalog.rollbackVersionFor(props.params.extensionId, props.params.extensionVersion),
+const previousVersion = computed(() => props.params.previousVersion);
+const rollbackTarget = computed(() => {
+  const previous = previousVersion.value;
+  if (previous !== undefined) {
+    const exact = catalog.findExtension(props.params.extensionId, previous);
+    if (exact?.loadable === true) return exact;
+  }
+  return catalog.rollbackVersionFor(props.params.extensionId, props.params.extensionVersion);
+});
+const rollbackIsPrevious = computed(
+  () => previousVersion.value === rollbackTarget.value?.version,
 );
 const manifest = computed(() => moduleInfo.value?.manifest ?? null);
 const loadable = computed(() => moduleInfo.value?.loadable === true);
@@ -72,6 +81,7 @@ let themeObserver: MutationObserver | null = null;
 let removeWindowListener: (() => void) | null = null;
 let removeContextListener: (() => void) | null = null;
 let removeIntentListener: (() => void) | null = null;
+let removeContextClearedListener: (() => void) | null = null;
 let pendingHello: ((event: MessageEvent) => void) | null = null;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -96,9 +106,11 @@ function teardown(): void {
   removeWindowListener?.();
   removeContextListener?.();
   removeIntentListener?.();
+  removeContextClearedListener?.();
   removeWindowListener = null;
   removeContextListener = null;
   removeIntentListener = null;
+  removeContextClearedListener = null;
   themeObserver?.disconnect();
   themeObserver = null;
   bridge?.dispose();
@@ -125,6 +137,21 @@ function createBridge(frameWindow: Window): ExtensionBridge | null {
     telemetry: context.extensionTelemetry,
     queryClient: context.query,
     ticker: tickerEngine,
+    signal: context.signal,
+    onOpenExternal: (url) => {
+      try {
+        const anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.target = '_blank';
+        anchor.rel = 'noopener noreferrer';
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        return true;
+      } catch {
+        return false;
+      }
+    },
     onConfigSaved: (config) => {
       saveConfig(config);
     },
@@ -146,17 +173,20 @@ function createBridge(frameWindow: Window): ExtensionBridge | null {
   bridge = created;
   created.attach();
 
-  removeContextListener = context.interopHub.addContextListener(null, (incoming) => {
+  removeContextListener = context.interopHub.addContextListener(null, (incoming, metadata) => {
     if (moduleManifest.fdc3.contexts.subscribes.includes(incoming.type)) {
-      created.pushContext(incoming);
+      created.pushContext(incoming, metadata);
     }
   });
   removeIntentListener = context.interopHub.registerIntentHandler(
     moduleManifest.id,
-    (intent, incoming) => {
-      created.pushIntent(intent, incoming);
+    (intent, incoming, metadata) => {
+      created.pushIntent(intent, incoming, metadata);
     },
   );
+  removeContextClearedListener = context.interopHub.onContextCleared((event) => {
+    created.pushContextCleared(event.channelId, event.contextType);
+  });
   removeWindowListener = context.interopHub.onWindow(() => created.pushWindow());
 
   // The host theme is a token contract, not a fixed stylesheet: any token
@@ -263,14 +293,26 @@ function saveConfig(config: Record<string, unknown>): void {
   configOpen.value = false;
 }
 
-function switchVersion(target: ExtensionModuleDescriptor | undefined): void {
+function switchVersion(
+  target: ExtensionModuleDescriptor | undefined,
+  direction: 'upgrade' | 'rollback',
+): void {
   if (target === undefined || !target.loadable) return;
-  const config = catalog.migrateConfigFor(target, props.params.config ?? effectiveConfig.value);
+  const currentConfig = props.params.config ?? effectiveConfig.value;
+  const snapshots: Record<string, Record<string, unknown>> = {
+    ...(props.params.versionConfigs ?? {}),
+  };
+  snapshots[props.params.extensionVersion] = currentConfig;
+  const preferred = snapshots[target.version] ?? currentConfig;
+  const config = catalog.migrateConfigFor(target, preferred);
   const next: ExtensionModuleParams = {
     ...props.params,
     extensionVersion: target.version,
     extensionName: target.name,
     config,
+    versionConfigs: snapshots,
+    previousVersion:
+      direction === 'upgrade' ? props.params.extensionVersion : undefined,
   };
   try {
     props.panel.api.updateParameters(next);
@@ -282,11 +324,11 @@ function switchVersion(target: ExtensionModuleDescriptor | undefined): void {
 }
 
 function upgrade(): void {
-  switchVersion(upgradeTarget.value);
+  switchVersion(upgradeTarget.value, 'upgrade');
 }
 
 function rollback(): void {
-  switchVersion(rollbackTarget.value);
+  switchVersion(rollbackTarget.value, 'rollback');
 }
 
 function applyConfig(config: Record<string, unknown>): void {
@@ -377,10 +419,10 @@ onBeforeUnmount(() => {
         type="button"
         :disabled="!rollbackTarget.loadable"
         :aria-label="`Roll back to ${rollbackTarget.version}`"
-        :title="`Roll back this panel to the retained ${rollbackTarget.version} package`"
+        :title="rollbackIsPrevious ? `Restore the previous active version ${rollbackTarget.version} with its configuration snapshot` : `Roll back this panel to the retained ${rollbackTarget.version} package`"
         @click="rollback"
       >
-        ROLLBACK {{ rollbackTarget.version }}
+        {{ rollbackIsPrevious ? 'ROLLBACK PREVIOUS' : 'ROLLBACK' }} {{ rollbackTarget.version }}
       </button>
     </div>
 
@@ -601,3 +643,5 @@ onBeforeUnmount(() => {
   color: var(--nai-accent);
 }
 </style>
+
+

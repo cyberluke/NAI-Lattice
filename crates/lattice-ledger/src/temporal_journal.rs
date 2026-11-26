@@ -11,6 +11,7 @@
 //!    re-applies idempotent keys and never loses evidence.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use nai_lattice_hotstore::{HotKey, HotStore, HotValue};
 use serde::{Deserialize, Serialize};
@@ -19,6 +20,20 @@ use crate::multi_dim::EventMeta;
 use crate::LedgerError;
 
 pub const JOURNAL_SCHEMA: u32 = 2;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RecoveryReport {
+    pub pages: u64,
+    pub events: u64,
+    pub bytes: u64,
+    pub checkpoint_ms: f64,
+    pub scan_ms: f64,
+    pub decode_ms: f64,
+    pub apply_ms: f64,
+    pub total_ms: f64,
+    pub checkpoint_applied_sequence: u64,
+    pub checkpoint_indexed_events: u64,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JournalCheckpoint {
@@ -51,6 +66,8 @@ impl Default for JournalCheckpoint {
 struct StoredMeta {
     #[serde(rename = "s")]
     seq: u64,
+    #[serde(rename = "eid", default)]
+    event_id: Option<String>,
     #[serde(rename = "t")]
     ts_ms: i64,
     #[serde(rename = "i")]
@@ -89,6 +106,7 @@ impl From<&EventMeta> for StoredMeta {
     fn from(meta: &EventMeta) -> Self {
         Self {
             seq: meta.seq,
+            event_id: meta.event_id.clone(),
             ts_ms: meta.ts_ms,
             ingest_ts_ms: meta.ingest_ts_ms,
             namespace: meta.namespace.clone(),
@@ -113,6 +131,7 @@ impl StoredMeta {
     fn into_meta(self) -> EventMeta {
         EventMeta {
             seq: self.seq,
+            event_id: self.event_id,
             ts_ms: self.ts_ms,
             ingest_ts_ms: self.ingest_ts_ms,
             namespace: self.namespace,
@@ -189,21 +208,12 @@ impl DurableTemporalJournal {
                 LedgerError::Projection(format!("projection meta encode: {error}"))
             })?;
             let seq = format!("{:016x}", meta.seq);
+            // Only the compact per-event metadata is written. The former
+            // `time/` and `dim/` keys were never read — recovery and every
+            // query dimension come from the in-memory index restored from
+            // these event rows — so writing them was 11x write amplification
+            // that made the 10M gate compaction-bound.
             ops.push((self.key(&format!("event/{seq}")), Some(HotValue(bytes))));
-            ops.push((
-                self.key(&format!("time/{:016x}/{seq}", meta.ts_ms as u64)),
-                Some(HotValue(Vec::new())),
-            ));
-            for (dimension, value) in dimension_values(meta) {
-                let encoded = hex(value.as_bytes());
-                ops.push((
-                    self.key(&format!(
-                        "dim/{dimension}/{encoded}/{:016x}/{seq}",
-                        meta.ts_ms as u64
-                    )),
-                    Some(HotValue(Vec::new())),
-                ));
-            }
         }
         self.store
             .write_batch(&ops)
@@ -248,79 +258,103 @@ impl DurableTemporalJournal {
 
     /// Load the compact indexed metadata. Payloads are fetched from the
     /// canonical ledger by `(namespace, runtime_sequence)` at query time.
+    ///
+    /// This compatibility path materializes all metadata. The durable index
+    /// uses `recover_stream` instead so a 10M replay keeps one page in memory.
     pub fn recover(&self) -> Result<(Vec<EventMeta>, JournalCheckpoint), LedgerError> {
-        let prefix = format!("{}/event/", self.prefix);
-        let keys = self
-            .store
-            .scan_prefix(prefix.as_bytes())
-            .map_err(|error| LedgerError::Projection(format!("projection recovery keys: {error}")))?;
-        let mut metas = Vec::with_capacity(keys.len());
-        for key in keys {
-            let Some(value) = self
-                .store
-                .get(&key)
-                .map_err(|error| LedgerError::Projection(format!("projection recovery read: {error}")))?
-            else {
-                continue;
-            };
-            let stored: StoredMeta = serde_json::from_slice(&value.0).map_err(|error| {
-                LedgerError::Projection(format!("projection recovery meta: {error}"))
-            })?;
-            metas.push(stored.into_meta());
-        }
+        let mut metas = Vec::new();
+        let (checkpoint, _) = self.recover_stream(|page| {
+            metas.extend_from_slice(page);
+            Ok(())
+        })?;
         metas.sort_by_key(|meta| meta.seq);
-        let checkpoint = self.latest_checkpoint()?;
         Ok((metas, checkpoint))
     }
+
+    /// Stream recovery pages directly into a caller-owned projection. This is
+    /// the bounded path used by `MultiDimIndex::open_durable`: memory is one
+    /// page, not the full event set, and the durable checkpoint is read once.
+    pub fn recover_stream<F>(
+        &self,
+        mut apply: F,
+    ) -> Result<(JournalCheckpoint, RecoveryReport), LedgerError>
+    where
+        F: FnMut(&[EventMeta]) -> Result<(), LedgerError>,
+    {
+        const RECOVERY_PAGE: usize = 10_000;
+        let total_started = Instant::now();
+        let checkpoint_started = Instant::now();
+        let checkpoint = self.latest_checkpoint()?;
+        let checkpoint_ms = checkpoint_started.elapsed().as_secs_f64() * 1_000.0;
+        let mut report = RecoveryReport {
+            checkpoint_ms,
+            checkpoint_applied_sequence: checkpoint.applied_sequence,
+            checkpoint_indexed_events: checkpoint.indexed_events,
+            ..RecoveryReport::default()
+        };
+
+        let prefix = format!("{}/event/", self.prefix).into_bytes();
+        let end = prefix_end(&prefix);
+        let mut start = prefix;
+        loop {
+            let scan_started = Instant::now();
+            let page = self
+                .store
+                .scan_range(&HotKey(start.clone()), Some(&HotKey(end.clone())), RECOVERY_PAGE)
+                .map_err(|error| {
+                    LedgerError::Projection(format!("projection recovery range: {error}"))
+                })?;
+            report.scan_ms += scan_started.elapsed().as_secs_f64() * 1_000.0;
+            if page.is_empty() {
+                break;
+            }
+
+            let decode_started = Instant::now();
+            let mut batch = Vec::with_capacity(page.len());
+            for (_key, value) in &page {
+                let stored: StoredMeta = serde_json::from_slice(&value.0).map_err(|error| {
+                    LedgerError::Projection(format!("projection recovery meta: {error}"))
+                })?;
+                report.bytes = report.bytes.saturating_add(value.0.len() as u64);
+                batch.push(stored.into_meta());
+            }
+            report.decode_ms += decode_started.elapsed().as_secs_f64() * 1_000.0;
+
+            let apply_started = Instant::now();
+            apply(&batch)?;
+            report.apply_ms += apply_started.elapsed().as_secs_f64() * 1_000.0;
+            report.pages = report.pages.saturating_add(1);
+            report.events = report.events.saturating_add(batch.len() as u64);
+
+            let Some(last) = page.last().map(|(key, _)| key.0.clone()) else {
+                break;
+            };
+            if last <= start {
+                break;
+            }
+            start = last;
+            // `scan_range` is inclusive; resume strictly after the last key.
+            start.push(0);
+            if start >= end {
+                break;
+            }
+        }
+        report.total_ms = total_started.elapsed().as_secs_f64() * 1_000.0;
+        Ok((checkpoint, report))
+    }
 }
 
-fn dimension_values(meta: &EventMeta) -> Vec<(&'static str, &str)> {
-    let mut values = vec![
-        ("namespace", meta.namespace.as_str()),
-        ("event_type", meta.event_type.as_str()),
-        ("producer", meta.producer_app.as_str()),
-    ];
-    if let Some(value) = meta.entity_id.as_deref() {
-        values.push(("entity", value));
+/// Exclusive upper bound for `[prefix .. prefix+1)` scanning.
+fn prefix_end(prefix: &[u8]) -> Vec<u8> {
+    let mut end = prefix.to_vec();
+    for index in (0..end.len()).rev() {
+        if end[index] < 0xFF {
+            end[index] += 1;
+            end.truncate(index + 1);
+            return end;
+        }
     }
-    if let Some(value) = meta.correlation_id.as_deref() {
-        values.push(("correlation", value));
-    }
-    if let Some(value) = meta.component.as_deref() {
-        values.push(("component", value));
-    }
-    if let Some(value) = meta.level.as_deref() {
-        values.push(("level", value));
-    }
-    if let Some(value) = meta.operation.as_deref() {
-        values.push(("operation", value));
-    }
-    if let Some(value) = meta.trace_id.as_deref() {
-        values.push(("trace", value));
-    }
-    if let Some(value) = meta.span_id.as_deref() {
-        values.push(("span", value));
-    }
-    if let Some(value) = meta.request_id.as_deref() {
-        values.push(("request", value));
-    }
-    if let Some(value) = meta.caller.as_deref() {
-        values.push(("caller", value));
-    }
-    if let Some(value) = meta.callee.as_deref() {
-        values.push(("callee", value));
-    }
-    values
-}
-
-fn hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &byte in bytes {
-        out.push(DIGITS[(byte >> 4) as usize] as char);
-        out.push(DIGITS[(byte & 0x0F) as usize] as char);
-    }
-    out
+    vec![0xFF; prefix.len() + 1]
 }
 
 fn now_ms() -> i64 {
@@ -329,4 +363,5 @@ fn now_ms() -> i64 {
         .map(|duration| duration.as_millis() as i64)
         .unwrap_or(0)
 }
+
 

@@ -127,11 +127,7 @@ fn derive(
     // Deterministic, useful ordering: busiest node first, then id; busiest
     // transition first, then source/target.
     let mut node_list: Vec<(String, NodeStats)> = nodes.into_iter().collect();
-    node_list.sort_by(|a, b| {
-        b.1.count
-            .cmp(&a.1.count)
-            .then_with(|| a.0.cmp(&b.0))
-    });
+    node_list.sort_by(|a, b| b.1.count.cmp(&a.1.count).then_with(|| a.0.cmp(&b.0)));
     let nodes = node_list
         .into_iter()
         .map(|(id, stats)| {
@@ -194,7 +190,9 @@ mod tests {
     }
 
     fn examined_records(rt: &LatticeRuntime) -> usize {
-        crate::lattice_query::read_recent_window(rt, 8_000).events.len()
+        crate::lattice_query::read_recent_window(rt, 8_000)
+            .events
+            .len()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -261,13 +259,41 @@ mod tests {
 
         // T1: alpha -> beta -> beta -> gamma (consecutive duplicates are one node,
         // not an edge).
-        append_span(&rt, "info", Some("alpha"), "T1", "request", 1_764_600_000_000);
+        append_span(
+            &rt,
+            "info",
+            Some("alpha"),
+            "T1",
+            "request",
+            1_764_600_000_000,
+        );
         append_span(&rt, "info", Some("beta"), "T1", "tool", 1_764_600_000_010);
         append_span(&rt, "warn", Some("beta"), "T1", "retry", 1_764_600_000_020);
-        append_span(&rt, "error", Some("gamma"), "T1", "terminal", 1_764_600_000_030);
+        append_span(
+            &rt,
+            "error",
+            Some("gamma"),
+            "T1",
+            "terminal",
+            1_764_600_000_030,
+        );
         // T2: beta -> alpha.
-        append_span(&rt, "error", Some("beta"), "T2", "request", 1_764_600_001_000);
-        append_span(&rt, "info", Some("alpha"), "T2", "terminal", 1_764_600_001_010);
+        append_span(
+            &rt,
+            "error",
+            Some("beta"),
+            "T2",
+            "request",
+            1_764_600_001_000,
+        );
+        append_span(
+            &rt,
+            "info",
+            Some("alpha"),
+            "T2",
+            "terminal",
+            1_764_600_001_010,
+        );
 
         let out = topology_on(&rt, &TopologyOpts { window: 4_000 });
         assert_eq!(out["schema"], 1);
@@ -314,7 +340,14 @@ mod tests {
         let (_dir, rt) = open_runtime();
         settle_runtime(&rt);
         // Records with a component but no trace id are not spans.
-        append_span(&rt, "info", Some("lattice.runtime"), "", "boot", 1_764_700_000_000);
+        append_span(
+            &rt,
+            "info",
+            Some("lattice.runtime"),
+            "",
+            "boot",
+            1_764_700_000_000,
+        );
         append_span(&rt, "info", None, "", "no trace", 1_764_700_000_001);
 
         let out = topology_on(&rt, &TopologyOpts { window: 4_000 });
@@ -369,7 +402,14 @@ mod tests {
         let (_dir, rt) = open_runtime();
         settle_runtime(&rt);
         append_span(&rt, "info", Some("alpha"), "T", "one", 1_764_900_000_000);
-        append_span(&rt, "info", None, "T", "uncorrelated component", 1_764_900_000_001);
+        append_span(
+            &rt,
+            "info",
+            None,
+            "T",
+            "uncorrelated component",
+            1_764_900_000_001,
+        );
         append_span(&rt, "info", Some("beta"), "T", "two", 1_764_900_000_002);
 
         let out = topology_on(&rt, &TopologyOpts { window: 4_000 });
@@ -389,7 +429,10 @@ mod tests {
             parse_topology_opts("/lattice/api/topology?window=25").window,
             25
         );
-        assert_eq!(parse_topology_opts("/lattice/api/topology?window=0").window, 1);
+        assert_eq!(
+            parse_topology_opts("/lattice/api/topology?window=0").window,
+            1
+        );
         assert_eq!(
             parse_topology_opts("/lattice/api/topology?window=999999").window,
             8_000

@@ -59,7 +59,10 @@ pub(crate) fn start(rt: Arc<LatticeRuntime>) {
                     return;
                 }
             };
-            tracing::info!(port, "NAF JSON bridge listening on http://127.0.0.1:{port}/dispatch");
+            tracing::info!(
+                port,
+                "NAF JSON bridge listening on http://127.0.0.1:{port}/dispatch"
+            );
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { continue };
                 let rt = Arc::clone(&rt);
@@ -89,7 +92,11 @@ fn handle(mut stream: TcpStream, rt: &LatticeRuntime, token: &str) -> std::io::R
     }
 
     let Some(header_end) = header_end else {
-        return write_json(&mut stream, 400, &serde_json::json!({ "error": "bad request" }));
+        return write_json(
+            &mut stream,
+            400,
+            &serde_json::json!({ "error": "bad request" }),
+        );
     };
 
     let header = String::from_utf8_lossy(&buffer[..header_end]).to_string();
@@ -109,7 +116,11 @@ fn handle(mut stream: TcpStream, rt: &LatticeRuntime, token: &str) -> std::io::R
     }
 
     if http_method != "POST" || path != "/dispatch" {
-        return write_json(&mut stream, 404, &serde_json::json!({ "error": "not found" }));
+        return write_json(
+            &mut stream,
+            404,
+            &serde_json::json!({ "error": "not found" }),
+        );
     }
 
     let mut authorization: Option<String> = None;
@@ -124,10 +135,18 @@ fn handle(mut stream: TcpStream, rt: &LatticeRuntime, token: &str) -> std::io::R
 
     let expected = format!("Bearer {token}");
     if authorization.as_deref() != Some(expected.as_str()) {
-        return write_json(&mut stream, 401, &serde_json::json!({ "error": "unauthorized" }));
+        return write_json(
+            &mut stream,
+            401,
+            &serde_json::json!({ "error": "unauthorized" }),
+        );
     }
     if content_length == 0 || content_length > MAX_BODY {
-        return write_json(&mut stream, 413, &serde_json::json!({ "error": "body required" }));
+        return write_json(
+            &mut stream,
+            413,
+            &serde_json::json!({ "error": "body required" }),
+        );
     }
 
     let mut body = buffer[header_end + 4..].to_vec();
@@ -139,17 +158,28 @@ fn handle(mut stream: TcpStream, rt: &LatticeRuntime, token: &str) -> std::io::R
         body.extend_from_slice(&chunk[..read]);
     }
     if body.len() < content_length {
-        return write_json(&mut stream, 400, &serde_json::json!({ "error": "truncated body" }));
+        return write_json(
+            &mut stream,
+            400,
+            &serde_json::json!({ "error": "truncated body" }),
+        );
     }
 
     let request: serde_json::Value = match serde_json::from_slice(&body) {
         Ok(value) => value,
         Err(error) => {
-            return write_json(&mut stream, 400, &serde_json::json!({ "error": error.to_string() }))
+            return write_json(
+                &mut stream,
+                400,
+                &serde_json::json!({ "error": error.to_string() }),
+            )
         }
     };
 
-    let method = request.get("method").and_then(|m| m.as_str()).unwrap_or_default();
+    let method = request
+        .get("method")
+        .and_then(|m| m.as_str())
+        .unwrap_or_default();
     if !ALLOWED.contains(&method) {
         return write_json(
             &mut stream,
@@ -162,7 +192,10 @@ fn handle(mut stream: TcpStream, rt: &LatticeRuntime, token: &str) -> std::io::R
         .get("producer")
         .and_then(|p| p.as_str())
         .unwrap_or("files");
-    let args = request.get("args").cloned().unwrap_or_else(|| serde_json::json!({}));
+    let args = request
+        .get("args")
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({}));
     let args_bytes = serde_json::to_vec(&args).unwrap_or_default();
 
     match rt.dispatch(method, &args_bytes, producer, None) {
@@ -184,10 +217,16 @@ fn handle(mut stream: TcpStream, rt: &LatticeRuntime, token: &str) -> std::io::R
 }
 
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack.windows(needle.len()).position(|window| window == needle)
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
 }
 
-fn write_json(stream: &mut TcpStream, status: u16, body: &serde_json::Value) -> std::io::Result<()> {
+fn write_json(
+    stream: &mut TcpStream,
+    status: u16,
+    body: &serde_json::Value,
+) -> std::io::Result<()> {
     let payload = serde_json::to_vec(body).unwrap_or_default();
     let reason = match status {
         200 => "OK",

@@ -95,6 +95,15 @@ export interface TraceGraphDiagnostic {
   message: string;
 }
 
+export interface TraceGraphProjection {
+  state: string | null;
+  appliedSequence: number | null;
+  indexedEvents: number | null;
+  nodeCount: number | null;
+  edgeCount: number | null;
+  lastError: string | null;
+}
+
 export interface TraceGraph {
   schema: number;
   traceId: string | null;
@@ -105,6 +114,10 @@ export interface TraceGraph {
   edges: TraceGraphEdge[];
   events: TraceGraphEvent[];
   diagnostics: TraceGraphDiagnostic[];
+  /** Durable projection state when the producer exposes it. */
+  projection?: TraceGraphProjection | null;
+  /** `durable_projection` or `bounded_ledger_scan` when exposed. */
+  relationshipSource?: string | null;
 }
 
 /**
@@ -448,8 +461,9 @@ function normalizeDiagnostic(value: unknown, index: number): TraceGraphDiagnosti
 export function normalizeTraceGraph(payload: unknown, fallbackTraceId: string | null = null): TraceGraph {
   const raw = asRecord(payload);
   if (raw === null) throw new Error('trace graph returned an unexpected payload');
-  const schema = graphNumber(raw, ['schema']);
-  if (schema !== 2) {
+  const rawSchema = raw['schema'];
+  const schema = graphNumber(raw, ['schema', 'schema_num', 'schemaVersion']) ?? 2;
+  if (schema !== 2 && rawSchema !== 'lattice.trace-graph/v2' && rawSchema !== 2) {
     throw new Error(`trace graph returned unsupported schema ${String(raw['schema'] ?? 'missing')}`);
   }
   const { coverage, detail } = normalizeCoverage(firstPresent(raw, ['coverage']));
@@ -543,6 +557,32 @@ export function normalizeTraceGraph(payload: unknown, fallbackTraceId: string | 
     diagnosticIndex += 1;
     if (diagnostic !== null) diagnostics.push(diagnostic);
   }
+  const projectionRecord = asRecord(raw['projection']);
+  const projection: TraceGraphProjection | null =
+    projectionRecord === null
+      ? null
+      : {
+          state: graphString(projectionRecord, ['state', 'status']),
+          appliedSequence: graphNumber(projectionRecord, [
+            'appliedSequence',
+            'applied_sequence',
+            'lastAppliedSequence',
+            'last_applied_sequence',
+          ]),
+          indexedEvents: graphNumber(projectionRecord, [
+            'indexedEvents',
+            'indexed_events',
+            'eventCount',
+            'event_count',
+          ]),
+          nodeCount: graphNumber(projectionRecord, ['nodeCount', 'node_count']),
+          edgeCount: graphNumber(projectionRecord, ['edgeCount', 'edge_count']),
+          lastError: graphString(projectionRecord, ['lastError', 'last_error', 'error']),
+        };
+  const relationshipSource = graphString(raw, [
+    'relationshipSource',
+    'relationship_source',
+  ]);
   // Attach the host's own unresolved explanation to the muted endpoint node.
   for (const node of nodes) {
     if (node.kind !== 'unresolved' || node.reason !== null) continue;
@@ -564,6 +604,8 @@ export function normalizeTraceGraph(payload: unknown, fallbackTraceId: string | 
     edges,
     events,
     diagnostics,
+    ...(projection !== null ? { projection } : {}),
+    ...(relationshipSource !== null ? { relationshipSource } : {}),
   };
 }
 

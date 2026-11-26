@@ -1,0 +1,1338 @@
+{
+  "ok": true,
+  "mode": "webview2-standalone",
+  "isTauri": false,
+  "nativeInstalledTauri": false,
+  "note": "WebView2 harness evidence, not the installed NAI OS Tauri window. Run the same audit against the installed dashboard for native acceptance.",
+  "generatedAt": "2026-11-26T19:47:43.3212004\u002B00:00",
+  "url": "http://127.0.0.1:8821/lattice/",
+  "requiresExtensions": true,
+  "failures": [],
+  "skipped": [
+    "compound-resize-vertical: no enabled vertical sash",
+    "compound-resize-horizontal: no iframe size change observed"
+  ],
+  "actions": [
+    {
+      "label": "compound-group-merge",
+      "result": {
+        "endedAt": 20779.900000000373,
+        "errors": [],
+        "extensionIframes": {
+          "added": 0,
+          "current": 3,
+          "genericAdded": 0,
+          "genericRemoved": 0,
+          "mounts": 0,
+          "moved": 0,
+          "removed": 0,
+          "unmounts": 0,
+          "widths": [
+            1184,
+            1184,
+            1184
+          ]
+        },
+        "frame": {
+          "droppedFramePct": 0,
+          "droppedFrames": 0,
+          "estimatedMissedFrames": 0,
+          "frameCount": 141,
+          "maxMs": 16.899999999997817,
+          "p50Ms": 16.700000000000728,
+          "p95Ms": 16.799999999999272,
+          "p99Ms": 16.80000000000291,
+          "refreshHz": 59.88023952095548
+        },
+        "label": "compound-group-merge",
+        "longAnimationFrames": {
+          "count": 0,
+          "entries": [],
+          "maxDurationMs": 0,
+          "totalBlockingMs": 0
+        },
+        "ok": true,
+        "persistence": {
+          "count": 2,
+          "keys": [
+            {
+              "key": "nai.lattice.workspace.v1",
+              "ms": 0.09999999962747097
+            },
+            {
+              "key": "nai.lattice.workspace.v1",
+              "ms": 0
+            }
+          ],
+          "maxMs": 0.09999999962747097,
+          "p95Ms": 0.09999999962747097
+        },
+        "pointer": {
+          "noLayoutMutation": false,
+          "pointerDownToCompleteMs": 839.9000000003725,
+          "pointerUpToCompleteMs": 5.900000000372529,
+          "previewMs": 201,
+          "target": {
+            "cls": "dv-void-container dv-draggable",
+            "tag": "div",
+            "text": ""
+          }
+        },
+        "startedAt": 18438.700000001118,
+        "telemetry": {
+          "active": 1,
+          "closed": 0,
+          "opened": 0
+        }
+      },
+      "invariants": {
+        "extensionTabCount": 3,
+        "fdc3Generations": [],
+        "groupCount": 2,
+        "iframeInstances": [
+          "nai.lusi.engine@1",
+          "nai.beehive.runtime@1",
+          "nai.sample.runtime-pulse@1"
+        ],
+        "layout": {
+          "ageMs": 1336,
+          "extensionCount": 3,
+          "panelCount": 13
+        },
+        "panelIds": [
+          "log-tail@1",
+          "overview@1",
+          "nai.lusi.engine@1",
+          "nai.beehive.runtime@1",
+          "nai.sample.runtime-pulse@1",
+          "health@1",
+          "storage@1",
+          "components@1",
+          "host@1",
+          "traces@1",
+          "errors@1",
+          "topology@1",
+          "execution-chain@1"
+        ],
+        "violations": []
+      }
+    },
+    {
+      "label": "compound-float-redock",
+      "result": {
+        "endedAt": 24357.200000001118,
+        "errors": [],
+        "extensionIframes": {
+          "added": 0,
+          "current": 3,
+          "genericAdded": 0,
+          "genericRemoved": 0,
+          "mounts": 0,
+          "moved": 0,
+          "removed": 0,
+          "unmounts": 0,
+          "widths": [
+            1184,
+            1184,
+            1184
+          ]
+        },
+        "frame": {
+          "droppedFramePct": 0,
+          "droppedFrames": 0,
+          "estimatedMissedFrames": 0,
+          "frameCount": 139,
+          "maxMs": 16.799999999999272,
+          "p50Ms": 16.700000000000728,
+          "p95Ms": 16.799999999999272,
+          "p99Ms": 16.799999999999272,
+          "refreshHz": 59.88023952095548
+        },
+        "label": "compound-float-redock",
+        "longAnimationFrames": {
+          "count": 0,
+          "entries": [],
+          "maxDurationMs": 0,
+          "totalBlockingMs": 0
+        },
+        "ok": true,
+        "persistence": {
+          "count": 0,
+          "keys": [],
+          "maxMs": null,
+          "p95Ms": null
+        },
+        "pointer": {
+          "noLayoutMutation": false,
+          "pointerDownToCompleteMs": 838.2000000011176,
+          "pointerUpToCompleteMs": 0.30000000074505806,
+          "previewMs": 202,
+          "target": {
+            "cls": "dv-floating-titlebar dv-draggable",
+            "tag": "div",
+            "text": ""
+          }
+        },
+        "startedAt": 22033.400000000373,
+        "telemetry": {
+          "active": 1,
+          "closed": 0,
+          "opened": 0
+        }
+      },
+      "invariants": {
+        "extensionTabCount": 3,
+        "fdc3Generations": [],
+        "groupCount": 3,
+        "iframeInstances": [
+          "nai.lusi.engine@1",
+          "nai.beehive.runtime@1",
+          "nai.sample.runtime-pulse@1"
+        ],
+        "layout": {
+          "ageMs": 2890,
+          "extensionCount": 3,
+          "panelCount": 13
+        },
+        "panelIds": [
+          "log-tail@1",
+          "overview@1",
+          "nai.lusi.engine@1",
+          "nai.beehive.runtime@1",
+          "nai.sample.runtime-pulse@1",
+          "storage@1",
+          "components@1",
+          "host@1",
+          "traces@1",
+          "errors@1",
+          "topology@1",
+          "execution-chain@1",
+          "health@1"
+        ],
+        "violations": []
+      }
+    },
+    {
+      "label": "compound-extension-tab-move",
+      "result": {
+        "endedAt": 26959.5,
+        "errors": [],
+        "extensionIframes": {
+          "added": 0,
+          "current": 3,
+          "genericAdded": 0,
+          "genericRemoved": 0,
+          "mounts": 0,
+          "moved": 0,
+          "removed": 0,
+          "unmounts": 0,
+          "widths": [
+            678,
+            1184,
+            1184
+          ]
+        },
+        "frame": {
+          "droppedFramePct": 0,
+          "droppedFrames": 0,
+          "estimatedMissedFrames": 0,
+          "frameCount": 140,
+          "maxMs": 16.80000000000291,
+          "p50Ms": 16.700000000000728,
+          "p95Ms": 16.799999999999272,
+          "p99Ms": 16.80000000000291,
+          "refreshHz": 59.88023952095548
+        },
+        "label": "compound-extension-tab-move",
+        "longAnimationFrames": {
+          "count": 0,
+          "entries": [],
+          "maxDurationMs": 0,
+          "totalBlockingMs": 0
+        },
+        "ok": true,
+        "persistence": {
+          "count": 2,
+          "keys": [
+            {
+              "key": "nai.lattice.workspace.v1",
+              "ms": 0.09999999962747097
+            },
+            {
+              "key": "nai.lattice.workspace.v1",
+              "ms": 0
+            }
+          ],
+          "maxMs": 0.09999999962747097,
+          "p95Ms": 0.09999999962747097
+        },
+        "pointer": {
+          "noLayoutMutation": false,
+          "pointerDownToCompleteMs": 852.0999999996275,
+          "pointerUpToCompleteMs": 5.400000000372529,
+          "previewMs": 5.799999998882413,
+          "target": {
+            "cls": "dv-tab dv-inactive-tab",
+            "tag": "div",
+            "text": "LUSI Engine \u00B7 1EXT"
+          }
+        },
+        "startedAt": 24620.5,
+        "telemetry": {
+          "active": 1,
+          "closed": 0,
+          "opened": 0
+        }
+      },
+      "invariants": {
+        "extensionTabCount": 3,
+        "fdc3Generations": [],
+        "groupCount": 3,
+        "iframeInstances": [
+          "nai.lusi.engine@1",
+          "nai.beehive.runtime@1",
+          "nai.sample.runtime-pulse@1"
+        ],
+        "layout": {
+          "ageMs": 1330,
+          "extensionCount": 3,
+          "panelCount": 13
+        },
+        "panelIds": [
+          "log-tail@1",
+          "overview@1",
+          "nai.beehive.runtime@1",
+          "nai.sample.runtime-pulse@1",
+          "storage@1",
+          "components@1",
+          "host@1",
+          "traces@1",
+          "errors@1",
+          "topology@1",
+          "execution-chain@1",
+          "health@1",
+          "nai.lusi.engine@1"
+        ],
+        "violations": []
+      }
+    },
+    {
+      "label": "compound-resize-horizontal",
+      "result": {
+        "endedAt": 29517.300000000745,
+        "errors": [],
+        "extensionIframes": {
+          "added": 0,
+          "current": 3,
+          "genericAdded": 0,
+          "genericRemoved": 0,
+          "mounts": 0,
+          "moved": 0,
+          "removed": 0,
+          "unmounts": 0,
+          "widths": [
+            678,
+            1184,
+            1184
+          ]
+        },
+        "frame": {
+          "droppedFramePct": 0,
+          "droppedFrames": 0,
+          "estimatedMissedFrames": 0,
+          "frameCount": 137,
+          "maxMs": 16.900000000001455,
+          "p50Ms": 16.700000000000728,
+          "p95Ms": 16.799999999999272,
+          "p99Ms": 16.80000000000291,
+          "refreshHz": 59.88023952095548
+        },
+        "label": "compound-resize-horizontal",
+        "longAnimationFrames": {
+          "count": 0,
+          "entries": [],
+          "maxDurationMs": 0,
+          "totalBlockingMs": 0
+        },
+        "ok": true,
+        "persistence": {
+          "count": 0,
+          "keys": [],
+          "maxMs": null,
+          "p95Ms": null
+        },
+        "pointer": {
+          "noLayoutMutation": false,
+          "pointerDownToCompleteMs": null,
+          "pointerUpToCompleteMs": null,
+          "previewMs": null,
+          "target": null
+        },
+        "startedAt": 27230,
+        "telemetry": {
+          "active": 1,
+          "closed": 0,
+          "opened": 0
+        }
+      },
+      "invariants": {
+        "extensionTabCount": 3,
+        "fdc3Generations": [],
+        "groupCount": 3,
+        "iframeInstances": [
+          "nai.lusi.engine@1",
+          "nai.beehive.runtime@1",
+          "nai.sample.runtime-pulse@1"
+        ],
+        "layout": {
+          "ageMs": 3887,
+          "extensionCount": 3,
+          "panelCount": 13
+        },
+        "panelIds": [
+          "log-tail@1",
+          "overview@1",
+          "nai.beehive.runtime@1",
+          "nai.sample.runtime-pulse@1",
+          "storage@1",
+          "components@1",
+          "host@1",
+          "traces@1",
+          "errors@1",
+          "topology@1",
+          "execution-chain@1",
+          "health@1",
+          "nai.lusi.engine@1"
+        ],
+        "violations": []
+      }
+    }
+  ],
+  "environment": {
+    "environment": {
+      "devicePixelRatio": 2,
+      "dock": {
+        "height": 493,
+        "width": 1184,
+        "x": 8,
+        "y": 199.1875
+      },
+      "reducedMotion": false,
+      "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0",
+      "viewport": {
+        "height": 700,
+        "width": 1200
+      },
+      "webView2": true
+    },
+    "errors": [],
+    "extensionIframes": {
+      "added": 0,
+      "current": 0,
+      "mounts": 0,
+      "moved": 0,
+      "removed": 0,
+      "unmounts": 0
+    },
+    "frame": {
+      "droppedFramePct": 0.38167938931297707,
+      "droppedFrames": 2,
+      "estimatedMissedFrames": 9,
+      "frameCount": 524,
+      "maxMs": 132.39999999999998,
+      "p50Ms": 16.699999999999818,
+      "p95Ms": 16.800000000000182,
+      "p99Ms": 16.899999999999636,
+      "refreshHz": 59.88023952095874
+    },
+    "longAnimationFrames": {
+      "count": 1,
+      "maxDurationMs": 192.5
+    },
+    "ok": true,
+    "persistence": {
+      "count": 1,
+      "keys": [
+        {
+          "key": "nai.lattice.time-context.v1",
+          "ms": 0
+        }
+      ],
+      "maxMs": 0,
+      "p95Ms": 0
+    },
+    "telemetry": {
+      "active": 1,
+      "closed": 0,
+      "opened": 1
+    },
+    "mode": "webview2-standalone",
+    "isTauri": false,
+    "nativeInstalledTauri": false
+  },
+  "beforePng": "D:\\_SATIN_AI\\NAI-Lattice\\qa\\evidence\\0.1.7-recovery\\dock-before.png",
+  "catalog": {
+    "builtinRows": [
+      {
+        "actions": [
+          {
+            "disabled": false,
+            "text": "OPEN"
+          }
+        ],
+        "integrity": null,
+        "kind": "BUILT-IN",
+        "loadable": true,
+        "name": "Log Tail",
+        "publisher": null,
+        "status": "",
+        "version": "v0.1.0"
+      },
+      {
+        "actions": [
+          {
+            "disabled": false,
+            "text": "OPEN"
+          }
+        ],
+        "integrity": null,
+        "kind": "BUILT-IN",
+        "loadable": true,
+        "name": "Request \u2192 Response Traces",
+        "publisher": null,
+        "status": "",
+        "version": "v0.1.0"
+      },
+      {
+        "actions": [
+          {
+            "disabled": false,
+            "text": "OPEN"
+          }
+        ],
+        "integrity": null,
+        "kind": "BUILT-IN",
+        "loadable": true,
+        "name": "Components",
+        "publisher": null,
+        "status": "",
+        "version": "v0.1.0"
+      },
+      {
+        "actions": [
+          {
+            "disabled": false,
+            "text": "OPEN"
+          }
+        ],
+        "integrity": null,
+        "kind": "BUILT-IN",
+        "loadable": true,
+        "name": "Health \u0026 Stream",
+        "publisher": null,
+        "status": "",
+        "version": "v0.1.0"
+      },
+      {
+        "actions": [
+          {
+            "disabled": false,
+            "text": "OPEN"
+          }
+        ],
+        "integrity": null,
+        "kind": "BUILT-IN",
+        "loadable": true,
+        "name": "Storage",
+        "publisher": null,
+        "status": "",
+        "version": "v0.1.0"
+      },
+      {
+        "actions": [
+          {
+            "disabled": false,
+            "text": "OPEN"
+          }
+        ],
+        "integrity": null,
+        "kind": "BUILT-IN",
+        "loadable": true,
+        "name": "Overview",
+        "publisher": null,
+        "status": "",
+        "version": "v0.1.0"
+      },
+      {
+        "actions": [
+          {
+            "disabled": false,
+            "text": "OPEN"
+          }
+        ],
+        "integrity": null,
+        "kind": "BUILT-IN",
+        "loadable": true,
+        "name": "Error Intelligence",
+        "publisher": null,
+        "status": "",
+        "version": "v0.1.0"
+      },
+      {
+        "actions": [
+          {
+            "disabled": false,
+            "text": "OPEN"
+          }
+        ],
+        "integrity": null,
+        "kind": "BUILT-IN",
+        "loadable": true,
+        "name": "Discover",
+        "publisher": null,
+        "status": "",
+        "version": "v0.1.0"
+      },
+      {
+        "actions": [
+          {
+            "disabled": false,
+            "text": "OPEN"
+          }
+        ],
+        "integrity": null,
+        "kind": "BUILT-IN",
+        "loadable": true,
+        "name": "Host \u0026 GPU",
+        "publisher": null,
+        "status": "",
+        "version": "v0.1.0"
+      },
+      {
+        "actions": [
+          {
+            "disabled": false,
+            "text": "OPEN"
+          }
+        ],
+        "integrity": null,
+        "kind": "BUILT-IN",
+        "loadable": true,
+        "name": "Topology",
+        "publisher": null,
+        "status": "",
+        "version": "v0.1.0"
+      },
+      {
+        "actions": [
+          {
+            "disabled": false,
+            "text": "OPEN"
+          }
+        ],
+        "integrity": null,
+        "kind": "BUILT-IN",
+        "loadable": true,
+        "name": "Execution Chain",
+        "publisher": null,
+        "status": "",
+        "version": "v0.1.0"
+      },
+      {
+        "actions": [
+          {
+            "disabled": false,
+            "text": "OPEN"
+          }
+        ],
+        "integrity": null,
+        "kind": "BUILT-IN",
+        "loadable": true,
+        "name": "FINOS Interop Directory",
+        "publisher": null,
+        "status": "",
+        "version": "v0.1.0"
+      },
+      {
+        "actions": [
+          {
+            "disabled": false,
+            "text": "OPEN"
+          }
+        ],
+        "integrity": null,
+        "kind": "BUILT-IN",
+        "loadable": true,
+        "name": "FDC3 Interop Inspector",
+        "publisher": null,
+        "status": "",
+        "version": "v0.1.0"
+      },
+      {
+        "actions": [
+          {
+            "disabled": false,
+            "text": "OPEN"
+          }
+        ],
+        "integrity": null,
+        "kind": "BUILT-IN",
+        "loadable": true,
+        "name": "Markets Watchlist",
+        "publisher": null,
+        "status": "",
+        "version": "v0.1.0"
+      },
+      {
+        "actions": [
+          {
+            "disabled": false,
+            "text": "OPEN"
+          }
+        ],
+        "integrity": null,
+        "kind": "BUILT-IN",
+        "loadable": true,
+        "name": "Markets Chart",
+        "publisher": null,
+        "status": "",
+        "version": "v0.1.0"
+      },
+      {
+        "actions": [
+          {
+            "disabled": false,
+            "text": "OPEN"
+          }
+        ],
+        "integrity": null,
+        "kind": "BUILT-IN",
+        "loadable": true,
+        "name": "Company Profile",
+        "publisher": null,
+        "status": "",
+        "version": "v0.1.0"
+      },
+      {
+        "actions": [
+          {
+            "disabled": false,
+            "text": "OPEN"
+          }
+        ],
+        "integrity": null,
+        "kind": "BUILT-IN",
+        "loadable": true,
+        "name": "Financial News",
+        "publisher": null,
+        "status": "",
+        "version": "v0.1.0"
+      },
+      {
+        "actions": [
+          {
+            "disabled": false,
+            "text": "OPEN"
+          }
+        ],
+        "integrity": null,
+        "kind": "BUILT-IN",
+        "loadable": true,
+        "name": "N-Pilot Research",
+        "publisher": null,
+        "status": "",
+        "version": "v0.1.0"
+      }
+    ],
+    "extensionRows": [
+      {
+        "actions": [
+          {
+            "disabled": false,
+            "text": "ADD TO WORKSPACE"
+          },
+          {
+            "disabled": false,
+            "text": "DUPLICATE"
+          },
+          {
+            "disabled": false,
+            "text": "CONFIGURE"
+          },
+          {
+            "disabled": false,
+            "text": "DISABLE"
+          }
+        ],
+        "integrity": "SHA-256 5/5",
+        "kind": "EXTENSION",
+        "loadable": true,
+        "name": "Beehive Runtime",
+        "publisher": "PUBLISHER nanotrik / nai-lattice-release-2026-11",
+        "status": "ACTIVE",
+        "version": "v1.0.2"
+      },
+      {
+        "actions": [
+          {
+            "disabled": false,
+            "text": "ADD TO WORKSPACE"
+          },
+          {
+            "disabled": false,
+            "text": "DUPLICATE"
+          },
+          {
+            "disabled": false,
+            "text": "CONFIGURE"
+          },
+          {
+            "disabled": false,
+            "text": "DISABLE"
+          }
+        ],
+        "integrity": "SHA-256 4/4",
+        "kind": "EXTENSION",
+        "loadable": true,
+        "name": "LUSI Engine",
+        "publisher": "PUBLISHER nanotrik / nai-lattice-release-2026-11",
+        "status": "ACTIVE",
+        "version": "v1.1.2"
+      },
+      {
+        "actions": [
+          {
+            "disabled": false,
+            "text": "ADD TO WORKSPACE"
+          },
+          {
+            "disabled": false,
+            "text": "DUPLICATE"
+          },
+          {
+            "disabled": false,
+            "text": "DISABLE"
+          }
+        ],
+        "integrity": "SHA-256 3/3",
+        "kind": "EXTENSION",
+        "loadable": true,
+        "name": "Runtime Pulse (sample)",
+        "publisher": "PUBLISHER nanotrik / nai-lattice-release-2026-11",
+        "status": "ACTIVE",
+        "version": "v1.0.1"
+      }
+    ],
+    "frames": 0,
+    "open": true,
+    "rows": [
+      {
+        "actions": [
+          {
+            "disabled": false,
+            "text": "OPEN"
+          }
+        ],
+        "integrity": null,
+        "kind": "BUILT-IN",
+        "loadable": true,
+        "name": "Log Tail",
+        "publisher": null,
+        "status": "",
+        "version": "v0.1.0"
+      },
+      {
+        "actions": [
+          {
+            "disabled": false,
+            "text": "OPEN"
+          }
+        ],
+        "integrity": null,
+        "kind": "BUILT-IN",
+        "loadable": true,
+        "name": "Request \u2192 Response Traces",
+        "publisher": null,
+        "status": "",
+        "version": "v0.1.0"
+      },
+      {
+        "actions": [
+          {
+            "disabled": false,
+            "text": "OPEN"
+          }
+        ],
+        "integrity": null,
+        "kind": "BUILT-IN",
+        "loadable": true,
+        "name": "Components",
+        "publisher": null,
+        "status": "",
+        "version": "v0.1.0"
+      },
+      {
+        "actions": [
+          {
+            "disabled": false,
+            "text": "OPEN"
+          }
+        ],
+        "integrity": null,
+        "kind": "BUILT-IN",
+        "loadable": true,
+        "name": "Health \u0026 Stream",
+        "publisher": null,
+        "status": "",
+        "version": "v0.1.0"
+      },
+      {
+        "actions": [
+          {
+            "disabled": false,
+            "text": "OPEN"
+          }
+        ],
+        "integrity": null,
+        "kind": "BUILT-IN",
+        "loadable": true,
+        "name": "Storage",
+        "publisher": null,
+        "status": "",
+        "version": "v0.1.0"
+      },
+      {
+        "actions": [
+          {
+            "disabled": false,
+            "text": "OPEN"
+          }
+        ],
+        "integrity": null,
+        "kind": "BUILT-IN",
+        "loadable": true,
+        "name": "Overview",
+        "publisher": null,
+        "status": "",
+        "version": "v0.1.0"
+      },
+      {
+        "actions": [
+          {
+            "disabled": false,
+            "text": "OPEN"
+          }
+        ],
+        "integrity": null,
+        "kind": "BUILT-IN",
+        "loadable": true,
+        "name": "Error Intelligence",
+        "publisher": null,
+        "status": "",
+        "version": "v0.1.0"
+      },
+      {
+        "actions": [
+          {
+            "disabled": false,
+            "text": "OPEN"
+          }
+        ],
+        "integrity": null,
+        "kind": "BUILT-IN",
+        "loadable": true,
+        "name": "Discover",
+        "publisher": null,
+        "status": "",
+        "version": "v0.1.0"
+      },
+      {
+        "actions": [
+          {
+            "disabled": false,
+            "text": "OPEN"
+          }
+        ],
+        "integrity": null,
+        "kind": "BUILT-IN",
+        "loadable": true,
+        "name": "Host \u0026 GPU",
+        "publisher": null,
+        "status": "",
+        "version": "v0.1.0"
+      },
+      {
+        "actions": [
+          {
+            "disabled": false,
+            "text": "OPEN"
+          }
+        ],
+        "integrity": null,
+        "kind": "BUILT-IN",
+        "loadable": true,
+        "name": "Topology",
+        "publisher": null,
+        "status": "",
+        "version": "v0.1.0"
+      },
+      {
+        "actions": [
+          {
+            "disabled": false,
+            "text": "OPEN"
+          }
+        ],
+        "integrity": null,
+        "kind": "BUILT-IN",
+        "loadable": true,
+        "name": "Execution Chain",
+        "publisher": null,
+        "status": "",
+        "version": "v0.1.0"
+      },
+      {
+        "actions": [
+          {
+            "disabled": false,
+            "text": "OPEN"
+          }
+        ],
+        "integrity": null,
+        "kind": "BUILT-IN",
+        "loadable": true,
+        "name": "FINOS Interop Directory",
+        "publisher": null,
+        "status": "",
+        "version": "v0.1.0"
+      },
+      {
+        "actions": [
+          {
+            "disabled": false,
+            "text": "OPEN"
+          }
+        ],
+        "integrity": null,
+        "kind": "BUILT-IN",
+        "loadable": true,
+        "name": "FDC3 Interop Inspector",
+        "publisher": null,
+        "status": "",
+        "version": "v0.1.0"
+      },
+      {
+        "actions": [
+          {
+            "disabled": false,
+            "text": "OPEN"
+          }
+        ],
+        "integrity": null,
+        "kind": "BUILT-IN",
+        "loadable": true,
+        "name": "Markets Watchlist",
+        "publisher": null,
+        "status": "",
+        "version": "v0.1.0"
+      },
+      {
+        "actions": [
+          {
+            "disabled": false,
+            "text": "OPEN"
+          }
+        ],
+        "integrity": null,
+        "kind": "BUILT-IN",
+        "loadable": true,
+        "name": "Markets Chart",
+        "publisher": null,
+        "status": "",
+        "version": "v0.1.0"
+      },
+      {
+        "actions": [
+          {
+            "disabled": false,
+            "text": "OPEN"
+          }
+        ],
+        "integrity": null,
+        "kind": "BUILT-IN",
+        "loadable": true,
+        "name": "Company Profile",
+        "publisher": null,
+        "status": "",
+        "version": "v0.1.0"
+      },
+      {
+        "actions": [
+          {
+            "disabled": false,
+            "text": "OPEN"
+          }
+        ],
+        "integrity": null,
+        "kind": "BUILT-IN",
+        "loadable": true,
+        "name": "Financial News",
+        "publisher": null,
+        "status": "",
+        "version": "v0.1.0"
+      },
+      {
+        "actions": [
+          {
+            "disabled": false,
+            "text": "OPEN"
+          }
+        ],
+        "integrity": null,
+        "kind": "BUILT-IN",
+        "loadable": true,
+        "name": "N-Pilot Research",
+        "publisher": null,
+        "status": "",
+        "version": "v0.1.0"
+      },
+      {
+        "actions": [
+          {
+            "disabled": false,
+            "text": "ADD TO WORKSPACE"
+          },
+          {
+            "disabled": false,
+            "text": "DUPLICATE"
+          },
+          {
+            "disabled": false,
+            "text": "CONFIGURE"
+          },
+          {
+            "disabled": false,
+            "text": "DISABLE"
+          }
+        ],
+        "integrity": "SHA-256 5/5",
+        "kind": "EXTENSION",
+        "loadable": true,
+        "name": "Beehive Runtime",
+        "publisher": "PUBLISHER nanotrik / nai-lattice-release-2026-11",
+        "status": "ACTIVE",
+        "version": "v1.0.2"
+      },
+      {
+        "actions": [
+          {
+            "disabled": false,
+            "text": "ADD TO WORKSPACE"
+          },
+          {
+            "disabled": false,
+            "text": "DUPLICATE"
+          },
+          {
+            "disabled": false,
+            "text": "CONFIGURE"
+          },
+          {
+            "disabled": false,
+            "text": "DISABLE"
+          }
+        ],
+        "integrity": "SHA-256 4/4",
+        "kind": "EXTENSION",
+        "loadable": true,
+        "name": "LUSI Engine",
+        "publisher": "PUBLISHER nanotrik / nai-lattice-release-2026-11",
+        "status": "ACTIVE",
+        "version": "v1.1.2"
+      },
+      {
+        "actions": [
+          {
+            "disabled": false,
+            "text": "ADD TO WORKSPACE"
+          },
+          {
+            "disabled": false,
+            "text": "DUPLICATE"
+          },
+          {
+            "disabled": false,
+            "text": "DISABLE"
+          }
+        ],
+        "integrity": "SHA-256 3/3",
+        "kind": "EXTENSION",
+        "loadable": true,
+        "name": "Runtime Pulse (sample)",
+        "publisher": "PUBLISHER nanotrik / nai-lattice-release-2026-11",
+        "status": "ACTIVE",
+        "version": "v1.0.1"
+      }
+    ]
+  },
+  "loadableExtensions": 3,
+  "installedExtensionRows": 3,
+  "addedExtensions": [
+    "LUSI Engine",
+    "Beehive Runtime",
+    "Runtime Pulse"
+  ],
+  "extensionFrames": [
+    {
+      "connected": true,
+      "height": 265,
+      "sandbox": "allow-scripts",
+      "src": "/lattice/extensions/nai.lusi.engine/1.1.2/index.html?naiModule=nai.lusi.engine\u0026naiInstance=nai.lusi.engine%401\u0026naiModuleVersion=1.1.2\u0026naiSdkVersion=1",
+      "title": "LUSI Engine analytical extension",
+      "width": 591
+    },
+    {
+      "connected": true,
+      "height": 265,
+      "sandbox": "allow-scripts",
+      "src": "/lattice/extensions/nai.beehive.runtime/1.0.2/index.html?naiModule=nai.beehive.runtime\u0026naiInstance=nai.beehive.runtime%401\u0026naiModuleVersion=1.0.2\u0026naiSdkVersion=1",
+      "title": "Beehive Runtime analytical extension",
+      "width": 591
+    },
+    {
+      "connected": true,
+      "height": 265,
+      "sandbox": "allow-scripts",
+      "src": "/lattice/extensions/nai.sample.runtime-pulse/1.0.1/index.html?naiModule=nai.sample.runtime-pulse\u0026naiInstance=nai.sample.runtime-pulse%401\u0026naiModuleVersion=1.0.1\u0026naiSdkVersion=1",
+      "title": "Runtime Pulse (sample) analytical extension",
+      "width": 591
+    }
+  ],
+  "themeBefore": {
+    "accent": "#50D1BA",
+    "accentStrong": "#95FFEB",
+    "background": "#0a0d12",
+    "financial": "#FEEB80",
+    "gold": "",
+    "href": "http://127.0.0.1:8821/lattice/extensions/nai.lusi.engine/1.1.2/index.html?naiModule=nai.lusi.engine\u0026naiInstance=nai.lusi.engine%401\u0026naiModuleVersion=1.1.2\u0026naiSdkVersion=1",
+    "theme": "nai.theme.v1",
+    "title": "LUSI Engine",
+    "ok": true,
+    "frameId": "2"
+  },
+  "compound": true,
+  "compoundScenario": "group merge -\u003E float active -\u003E legacy self-overlap redock -\u003E extension tab move",
+  "compoundGroupMerge": [
+    {
+      "height": 319,
+      "tabs": [
+        "Log Tail",
+        "Overview",
+        "LUSI Engine \u00B7 1EXT",
+        "Beehive Runtime \u00B7 1EXT",
+        "Runtime Pulse (sample) \u00B7 1EXT",
+        "Health \u0026 Stream",
+        "Storage",
+        "Components",
+        "Host \u0026 GPU"
+      ],
+      "width": 1184,
+      "x": 8,
+      "y": 199
+    },
+    {
+      "height": 172,
+      "tabs": [
+        "Request \u2192 Response Traces",
+        "Error Intelligence",
+        "Topology",
+        "Execution Chain"
+      ],
+      "width": 1184,
+      "x": 8,
+      "y": 521
+    }
+  ],
+  "compoundFloating": 1,
+  "compoundExtensionFrames": 3,
+  "compoundResizehorizontal": {
+    "sashClass": "dv-sash dv-enabled",
+    "before": [
+      [
+        678,
+        340
+      ],
+      [
+        1184,
+        265
+      ],
+      [
+        1184,
+        265
+      ]
+    ],
+    "after": [
+      [
+        678,
+        340
+      ],
+      [
+        1184,
+        265
+      ],
+      [
+        1184,
+        265
+      ]
+    ]
+  },
+  "compoundInvariants": {
+    "extensionTabCount": 3,
+    "fdc3Generations": [],
+    "groupCount": 3,
+    "iframeInstances": [
+      "nai.lusi.engine@1",
+      "nai.beehive.runtime@1",
+      "nai.sample.runtime-pulse@1"
+    ],
+    "layout": {
+      "ageMs": 5411,
+      "extensionCount": 3,
+      "panelCount": 13
+    },
+    "panelIds": [
+      "log-tail@1",
+      "overview@1",
+      "nai.beehive.runtime@1",
+      "nai.sample.runtime-pulse@1",
+      "storage@1",
+      "components@1",
+      "host@1",
+      "traces@1",
+      "errors@1",
+      "topology@1",
+      "execution-chain@1",
+      "health@1",
+      "nai.lusi.engine@1"
+    ],
+    "violations": []
+  },
+  "afterPng": "D:\\_SATIN_AI\\NAI-Lattice\\qa\\evidence\\0.1.7-recovery\\compound-after.png",
+  "telemetryScopes": {
+    "perDashboardEventSource": {
+      "active": 1,
+      "closed": 0,
+      "opened": 1
+    },
+    "hostWideSummaryStream": {
+      "activeSseClients": 2,
+      "brokerScansTotal": 62,
+      "droppedTotal": 0,
+      "lastScanUnixMs": 1795722485549,
+      "maxSseClients": 24,
+      "pushTotal": 114,
+      "subscribers": 2
+    }
+  },
+  "json": "D:\\_SATIN_AI\\NAI-Lattice\\qa\\evidence\\0.1.7-recovery\\dock-audit.json"
+}

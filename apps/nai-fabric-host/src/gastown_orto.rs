@@ -10,10 +10,12 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use nai_lattice_gastown::orchestration::agent::{ProviderConfig};
+use nai_lattice_gastown::orchestration::agent::ProviderConfig;
 use nai_lattice_gastown::orchestration::control::ControlApi;
 use nai_lattice_gastown::orchestration::git as ggit;
-use nai_lattice_gastown::orchestration::scheduler::{AgentRunner, DispatchCtx, DispatchResult, Orchestrator};
+use nai_lattice_gastown::orchestration::scheduler::{
+    AgentRunner, DispatchCtx, DispatchResult, Orchestrator,
+};
 use nai_lattice_gastown::orchestration::state::{BeadStatus, Finding, OrchestrationStore};
 use nai_lattice_runtime::LatticeRuntime;
 
@@ -45,33 +47,64 @@ pub(crate) fn run_gastown_agent_subcommand() {
     } else {
         let _ = std::io::stdin().lock().read_to_end(&mut buf);
     }
-    let req: serde_json::Value = serde_json::from_slice(&buf).unwrap_or(serde_json::json!({"role":"polecat"}));
+    let req: serde_json::Value =
+        serde_json::from_slice(&buf).unwrap_or(serde_json::json!({"role":"polecat"}));
     let cfg = match ProviderConfig::from_env() {
         Ok(c) => c,
         Err(e) => {
-            println!("{}", serde_json::json!({"ok":false,"error":format!("provider config: {e}")}));
+            println!(
+                "{}",
+                serde_json::json!({"ok":false,"error":format!("provider config: {e}")})
+            );
             std::process::exit(2);
         }
     };
     let role = req["role"].as_str().unwrap_or("polecat");
     let worktree_root = std::path::PathBuf::from(req["worktree_root"].as_str().unwrap_or("."));
     let target_branch = req["target_branch"].as_str().unwrap_or("main").to_string();
-    let merge_strategy = req["merge_strategy"].as_str().unwrap_or("direct").to_string();
+    let merge_strategy = req["merge_strategy"]
+        .as_str()
+        .unwrap_or("direct")
+        .to_string();
     let branch = req["branch"].as_str().unwrap_or("").to_string();
     let custom = req["custom"].as_str().map(str::to_string);
 
     let run = match role {
-        "polecat" => run_polecat_worker(&cfg, &req, &worktree_root, &target_branch, &merge_strategy, &branch, custom.as_deref()),
-        "refinery" => run_refinery_worker(&cfg, &req, &worktree_root, &target_branch, &merge_strategy, &branch, custom.as_deref()),
-        _ => Err(format!("helldesk-agent worker does not run role '{role}' directly (mayor is host-side)")),
+        "polecat" => run_polecat_worker(
+            &cfg,
+            &req,
+            &worktree_root,
+            &target_branch,
+            &merge_strategy,
+            &branch,
+            custom.as_deref(),
+        ),
+        "refinery" => run_refinery_worker(
+            &cfg,
+            &req,
+            &worktree_root,
+            &target_branch,
+            &merge_strategy,
+            &branch,
+            custom.as_deref(),
+        ),
+        _ => Err(format!(
+            "helldesk-agent worker does not run role '{role}' directly (mayor is host-side)"
+        )),
     };
     match run {
         Ok(decision) => {
-            println!("{}", serde_json::json!({"ok": true, "decision": decision, "worker_pid": std::process::id()}));
+            println!(
+                "{}",
+                serde_json::json!({"ok": true, "decision": decision, "worker_pid": std::process::id()})
+            );
         }
         Err(e) => {
             eprintln!("helldesk-agent failed: {e}");
-            println!("{}", serde_json::json!({"ok":false,"error":e,"worker_pid":std::process::id()}));
+            println!(
+                "{}",
+                serde_json::json!({"ok":false,"error":e,"worker_pid":std::process::id()})
+            );
             std::process::exit(1);
         }
     }
@@ -95,11 +128,23 @@ fn run_polecat_worker(
     let bead_body = req["bead_body"].as_str().map(str::to_string);
     let gates: Vec<String> = req["gates"]
         .as_array()
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
         .unwrap_or_default();
     let sys = polecat_system(
-        &agent_name, &rig_id, &town_id, &identity, &gates, merge_strategy,
-        target_branch, &bead_title, bead_body.as_deref().unwrap_or_default(), custom,
+        &agent_name,
+        &rig_id,
+        &town_id,
+        &identity,
+        &gates,
+        merge_strategy,
+        target_branch,
+        &bead_title,
+        bead_body.as_deref().unwrap_or_default(),
+        custom,
     );
     let listing = crate::gastown_orto::bounded_listing(worktree_root);
     let user = format!(
@@ -136,7 +181,13 @@ fn run_polecat_worker(
     let _ = ggit::push(worktree_root, branch);
     let mut pr_url = decision.pr_url.clone();
     if pr_url.is_none() && merge_strategy == "pr" && decision.done {
-        if let Ok(url) = ggit::create_pull_request(worktree_root, target_branch, branch, &bead_title, &decision.verification) {
+        if let Ok(url) = ggit::create_pull_request(
+            worktree_root,
+            target_branch,
+            branch,
+            &bead_title,
+            &decision.verification,
+        ) {
             pr_url = Some(url);
         }
     }
@@ -160,13 +211,24 @@ fn run_refinery_worker(
     let rig_id = req["rig_id"].as_str().unwrap_or("").to_string();
     let gates: Vec<String> = req["gates"]
         .as_array()
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
         .unwrap_or_default();
     let review_mode = req["review_mode"].as_str().unwrap_or("rework").to_string();
     let existing_pr = req["existing_pr_url"].as_str().map(str::to_string);
     let sys = refinery_system(
-        &identity, &rig_id, &gates, branch, target_branch, merge_strategy,
-        &review_mode, existing_pr.as_deref(), custom,
+        &identity,
+        &rig_id,
+        &gates,
+        branch,
+        target_branch,
+        merge_strategy,
+        &review_mode,
+        existing_pr.as_deref(),
+        custom,
     );
     let listing = crate::gastown_orto::bounded_listing(worktree_root);
     let user = format!(
@@ -190,7 +252,13 @@ fn run_refinery_worker(
             }
         } else if pr_url.is_none() {
             let title = format!("Landing {branch}");
-            if let Ok(url) = ggit::create_pull_request(worktree_root, target_branch, branch, &title, &decision.verification) {
+            if let Ok(url) = ggit::create_pull_request(
+                worktree_root,
+                target_branch,
+                branch,
+                &title,
+                &decision.verification,
+            ) {
                 pr_url = Some(url);
             }
         }
@@ -205,7 +273,11 @@ fn run_refinery_worker(
 /// clone and push, so the real landed code persists on origin/main. This runs in
 /// the truth clone (cwd), NOT a fresh per-MR worktree, so `branch` (the polecat's
 /// source branch with the actual committed code) is present after `git fetch`.
-fn git_merge_source_into_target(repo: &std::path::Path, target_branch: &str, source_branch: &str) -> Option<String> {
+fn git_merge_source_into_target(
+    repo: &std::path::Path,
+    target_branch: &str,
+    source_branch: &str,
+) -> Option<String> {
     // Fetch the polecat's source branch + latest target from origin.
     if !run_git(repo, &["fetch", "origin"]).ok {
         return Some("fetch origin failed".into());
@@ -213,9 +285,20 @@ fn git_merge_source_into_target(repo: &std::path::Path, target_branch: &str, sou
     // Materialize the target branch. For a convoy feature branch that does not
     // exist yet, bootstrap it from the rig default (origin/main or origin/<target
     // if it already exists upstream).
-    let target_on_origin = run_git(repo, &["rev-parse", "--verify", &format!("origin/{target_branch}")]);
+    let target_on_origin = run_git(
+        repo,
+        &["rev-parse", "--verify", &format!("origin/{target_branch}")],
+    );
     if target_on_origin.ok {
-        let _ = run_git(repo, &["branch", "-f", target_branch, &format!("origin/{target_branch}")]);
+        let _ = run_git(
+            repo,
+            &[
+                "branch",
+                "-f",
+                target_branch,
+                &format!("origin/{target_branch}"),
+            ],
+        );
     } else {
         // Create the feature branch from the default branch (origin/main).
         let _ = run_git(repo, &["branch", target_branch, "origin/main"]);
@@ -225,9 +308,26 @@ fn git_merge_source_into_target(repo: &std::path::Path, target_branch: &str, sou
         return Some(format!("checkout {target_branch}: {}", checkout.err));
     }
     // Materialize the polecat's source branch locally from origin, then merge it.
-    let _ = run_git(repo, &["branch", "-f", source_branch, &format!("origin/{source_branch}")]);
+    let _ = run_git(
+        repo,
+        &[
+            "branch",
+            "-f",
+            source_branch,
+            &format!("origin/{source_branch}"),
+        ],
+    );
     let _ = run_git(repo, &["checkout", target_branch]);
-    let merge = run_git(repo, &["merge", "--no-ff", "-m", &format!("Landing {source_branch} into {target_branch}"), source_branch]);
+    let merge = run_git(
+        repo,
+        &[
+            "merge",
+            "--no-ff",
+            "-m",
+            &format!("Landing {source_branch} into {target_branch}"),
+            source_branch,
+        ],
+    );
     if !merge.ok {
         // NO data is silently discarded. If a clean merge conflicts (e.g. two
         // polecats both appended to the same shared file), abort and then resolve
@@ -240,7 +340,11 @@ fn git_merge_source_into_target(repo: &std::path::Path, target_branch: &str, sou
         let _ = run_git(repo, &["merge", "--abort"]);
         match resolve_conflicts_preserve_both(repo, target_branch, source_branch) {
             Ok(()) => {}
-            Err(e) => return Some(format!("merge failed (conflict requires human/model resolution): {e}")),
+            Err(e) => {
+                return Some(format!(
+                    "merge failed (conflict requires human/model resolution): {e}"
+                ))
+            }
         }
     }
     let push = run_git(repo, &["push", "--set-upstream", "origin", target_branch]);
@@ -251,17 +355,33 @@ fn git_merge_source_into_target(repo: &std::path::Path, target_branch: &str, sou
 }
 
 /// A tiny git subprocess wrapper for the merge helper.
-struct GitOut { ok: bool, err: String, out: String }
+struct GitOut {
+    ok: bool,
+    err: String,
+    out: String,
+}
 
 /// Resolve a textual merge conflict by PRESERVING BOTH SIDES where the conflict
 /// is additive (the `ours` and `theirs` hunks occupy disjoint line ranges / both
 /// append). Files whose hunks are mutually exclusive (non-additive) are NOT auto
 /// resolved â€” the conflict is surfaced so a model/humst retains the choice. This
 /// guarantees no existing work is silently discarded.
-fn resolve_conflicts_preserve_both(repo: &std::path::Path, target_branch: &str, source_branch: &str) -> Result<(), String> {
+fn resolve_conflicts_preserve_both(
+    repo: &std::path::Path,
+    target_branch: &str,
+    source_branch: &str,
+) -> Result<(), String> {
     // Re-run the merge to recreate the conflict in the index/worktree.
     let _ = run_git(repo, &["checkout", target_branch]);
-    let _ = run_git(repo, &["branch", "-f", source_branch, &format!("origin/{source_branch}")]);
+    let _ = run_git(
+        repo,
+        &[
+            "branch",
+            "-f",
+            source_branch,
+            &format!("origin/{source_branch}"),
+        ],
+    );
     let m = run_git(repo, &["merge", "--no-ff", source_branch]);
     if m.ok {
         // No conflict after all (e.g. an earlier partial state): commit + push.
@@ -269,11 +389,18 @@ fn resolve_conflicts_preserve_both(repo: &std::path::Path, target_branch: &str, 
         let _ = run_git(repo, &["add", "-A"]);
         let _ = run_git(repo, &["commit", "--no-edit", "--no-verify"]);
         let p = run_git(repo, &["push", "--set-upstream", "origin", target_branch]);
-        return if p.ok { Ok(()) } else { Err(format!("push failed: {}", p.err)) };
+        return if p.ok {
+            Ok(())
+        } else {
+            Err(format!("push failed: {}", p.err))
+        };
     }
     // Stage conflicted file(s) and read them.
     let mut conflicts: Vec<String> = Vec::new();
-    let status = run_git(repo, &["--no-pager", "diff", "--name-only", "--diff-filter=U"]);
+    let status = run_git(
+        repo,
+        &["--no-pager", "diff", "--name-only", "--diff-filter=U"],
+    );
     for line in status.out.lines() {
         let t = line.trim();
         if !t.is_empty() {
@@ -300,7 +427,21 @@ fn resolve_conflicts_preserve_both(repo: &std::path::Path, target_branch: &str, 
         }
     }
     let _ = run_git(repo, &["add", "-A"]);
-    let c = run_git(repo, &["-c", "user.name=Helldesk Refinery", "-c", "user.email=helldesk.refinery@local", "commit", "-m", &format!("Resolve landing conflict {source_branch}->{target_branch} preserving both sides"), "--no-verify"]);
+    let c = run_git(
+        repo,
+        &[
+            "-c",
+            "user.name=Helldesk Refinery",
+            "-c",
+            "user.email=helldesk.refinery@local",
+            "commit",
+            "-m",
+            &format!(
+                "Resolve landing conflict {source_branch}->{target_branch} preserving both sides"
+            ),
+            "--no-verify",
+        ],
+    );
     if !c.ok {
         return Err(format!("conflict-resolution commit failed: {}", c.err));
     }
@@ -360,7 +501,8 @@ mod conflict_tests {
     fn non_additive_multi_conflict_is_not_auto_resolved() {
         // Two conflict regions â†’ the resolver must refuse (surface for rework),
         // never silently pick one side.
-        let conflicted = "<<<<<<< HEAD\nA1\n=======\nB1\n>>>>>>> b\n<<<<<<< HEAD\nA2\n=======\nB2\n>>>>>>> b\n";
+        let conflicted =
+            "<<<<<<< HEAD\nA1\n=======\nB1\n>>>>>>> b\n<<<<<<< HEAD\nA2\n=======\nB2\n>>>>>>> b\n";
         assert!(split_conflict_hunks(conflicted).is_none());
     }
 
@@ -375,15 +517,32 @@ fn run_git(dir: &std::path::Path, args: &[&str]) -> GitOut {
     c.args(args);
     c.current_dir(dir);
     #[cfg(windows)]
-    { use std::os::windows::process::CommandExt; c.creation_flags(0x0800_0000); }
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000);
+    }
     match c.output() {
-        Ok(o) => GitOut { ok: o.status.success(), err: String::from_utf8_lossy(&o.stderr).into_owned(), out: String::from_utf8_lossy(&o.stdout).into_owned() },
-        Err(e) => GitOut { ok: false, err: e.to_string(), out: String::new() },
+        Ok(o) => GitOut {
+            ok: o.status.success(),
+            err: String::from_utf8_lossy(&o.stderr).into_owned(),
+            out: String::from_utf8_lossy(&o.stdout).into_owned(),
+        },
+        Err(e) => GitOut {
+            ok: false,
+            err: e.to_string(),
+            out: String::new(),
+        },
     }
 }
 
 impl GitOut {
-    fn ok_str(&self) -> GitOut { GitOut { ok: self.ok, err: self.err.clone(), out: self.out.clone() } }
+    fn ok_str(&self) -> GitOut {
+        GitOut {
+            ok: self.ok,
+            err: self.err.clone(),
+            out: self.out.clone(),
+        }
+    }
 }
 
 /// Bounded worktree listing for agent context (shared with the crate).
@@ -392,19 +551,40 @@ impl GitOut {
 /// instead of hallucinating file bodies.
 pub(crate) fn bounded_listing(root: &std::path::Path) -> String {
     let mut out = Vec::new();
-    let excluded = ["node_modules", "target", ".git", ".cache", "dist", "bin", "obj"];
+    let excluded = [
+        "node_modules",
+        "target",
+        ".git",
+        ".cache",
+        "dist",
+        "bin",
+        "obj",
+    ];
     collect_listing(root, root, 0, 3, &excluded, &mut out);
     out.join("\n")
 }
-fn collect_listing(root: &std::path::Path, dir: &std::path::Path, depth: usize, max_depth: usize, excluded: &[&str], out: &mut Vec<String>) {
+fn collect_listing(
+    root: &std::path::Path,
+    dir: &std::path::Path,
+    depth: usize,
+    max_depth: usize,
+    excluded: &[&str],
+    out: &mut Vec<String>,
+) {
     if depth > max_depth || out.len() >= 80 || total_chars(out) > 40_000 {
         return;
     }
-    let Ok(read) = std::fs::read_dir(dir) else { return };
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return;
+    };
     for e in read.flatten() {
-        if out.len() >= 80 || total_chars(out) > 40_000 { return; }
+        if out.len() >= 80 || total_chars(out) > 40_000 {
+            return;
+        }
         let name = e.file_name().to_string_lossy().into_owned();
-        if excluded.contains(&name.as_str()) { continue; }
+        if excluded.contains(&name.as_str()) {
+            continue;
+        }
         let path = e.path();
         let rel = path.strip_prefix(root).unwrap_or(&path).display();
         if let Ok(meta) = e.metadata() {
@@ -434,20 +614,81 @@ fn total_chars(out: &[String]) -> usize {
 /// Parse a JSON request body (leniently on trailing bytes); None when not JSON.
 pub(crate) fn parse_body(body: &str) -> Option<serde_json::Value> {
     let t = body.trim();
-    if t.is_empty() { return Some(serde_json::json!({})); }
+    if t.is_empty() {
+        return Some(serde_json::json!({}));
+    }
     serde_json::from_str::<serde_json::Value>(t).ok()
 }
 
+fn parse_user_scope_opts(path: &str) -> (Option<String>, Option<String>) {
+    let mut user_id = None;
+    let mut scope = None;
+    if let Some((_, q)) = path.split_once('?') {
+        for pair in q.split('&') {
+            let mut parts = pair.splitn(2, '=');
+            let k = parts.next().unwrap_or("");
+            let v = parts.next().unwrap_or("");
+            if (k == "user_id" || k == "userId") && !v.is_empty() {
+                user_id = Some(v.to_string());
+            } else if k == "scope" && !v.is_empty() {
+                scope = Some(v.to_string());
+            }
+        }
+    }
+    (user_id, scope)
+}
+
+fn parse_memory_records_opts(
+    path: &str,
+) -> (Option<String>, Option<String>, Option<String>, usize) {
+    let mut user_id = None;
+    let mut scope = None;
+    let mut kind = None;
+    let mut limit = 100usize;
+    if let Some((_, q)) = path.split_once('?') {
+        for pair in q.split('&') {
+            let mut parts = pair.splitn(2, '=');
+            let k = parts.next().unwrap_or("");
+            let v = parts.next().unwrap_or("");
+            if (k == "user_id" || k == "userId") && !v.is_empty() {
+                user_id = Some(v.to_string());
+            } else if k == "scope" && !v.is_empty() {
+                scope = Some(v.to_string());
+            } else if k == "kind" && !v.is_empty() {
+                kind = Some(v.to_string());
+            } else if k == "limit" {
+                if let Ok(l) = v.parse() {
+                    limit = l;
+                }
+            }
+        }
+    }
+    (user_id, scope, kind, limit)
+}
+
 /// Count the raw imported messages persisted for a project (immutable refs).
-fn project_transcript_count(store: &nai_lattice_gastown::orchestration::state::OrchestrationStore, project_id: &str) -> usize {
+fn project_transcript_count(
+    store: &nai_lattice_gastown::orchestration::state::OrchestrationStore,
+    project_id: &str,
+) -> usize {
     crate::project::project_transcript(store, project_id).len()
 }
 
 /// Fetch the top text turns of a linked Kilo session (federates Recall).
-fn recall_session_top(store: &nai_lattice_gastown::orchestration::state::OrchestrationStore, session_id: &str) -> Option<String> {
+fn recall_session_top(
+    store: &nai_lattice_gastown::orchestration::state::OrchestrationStore,
+    session_id: &str,
+) -> Option<String> {
     let _ = store;
     match crate::recall::session_context(session_id, 40) {
-        Ok(msgs) => Some(msgs.into_iter().map(|m| m.text).filter(|t| !t.trim().is_empty()).take(30).collect::<Vec<_>>().join("\n")),
+        Ok(msgs) => Some(
+            msgs.into_iter()
+                .map(|m| m.text)
+                .filter(|t| !t.trim().is_empty())
+                .take(30)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
         Err(_) => None,
     }
 }
@@ -477,16 +718,24 @@ pub(crate) fn run_live_e2e_subcommand() {
     let work_root = std::env::var_os("HELLDESK_E2E_ROOT")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| {
-            std::env::temp_dir().join("gastown-e2e").join(format!("run-{}", std::process::id()))
+            std::env::temp_dir()
+                .join("gastown-e2e")
+                .join(format!("run-{}", std::process::id()))
         });
     let _ = std::fs::create_dir_all(&work_root);
 
     // 1. Open a scratch durable runtime (real SurrealKV hot-store).
-    let cfg = RuntimeConfig { root: work_root.clone(), ledger_segment_bytes: 64 * 1024 * 1024 };
+    let cfg = RuntimeConfig {
+        root: work_root.clone(),
+        ledger_segment_bytes: 64 * 1024 * 1024,
+    };
     let rt = match LatticeRuntime::open(cfg) {
         Ok(r) => Arc::new(r),
         Err(e) => {
-            println!("{}", serde_json::json!({"ok": false, "error": format!("open runtime: {e}")}));
+            println!(
+                "{}",
+                serde_json::json!({"ok": false, "error": format!("open runtime: {e}")})
+            );
             std::process::exit(2);
         }
     };
@@ -505,42 +754,78 @@ pub(crate) fn run_live_e2e_subcommand() {
     let origin = work_root.join("rig-origin.git");
     let _ = std::fs::create_dir_all(&origin);
     let git_init = std::process::Command::new("git")
-        .args(["-C", origin.to_str().unwrap(), "init", "--bare", "-b", "main"])
+        .args([
+            "-C",
+            origin.to_str().unwrap(),
+            "init",
+            "--bare",
+            "-b",
+            "main",
+        ])
         .output();
     // Seed the origin with an initial commit on a working clone.
     let seed = work_root.join("rig-seed");
     let _ = std::fs::create_dir_all(seed.join("src"));
-    std::fs::write(seed.join("src").join("lib.rs"), "pub fn greet() -> &'static str { \"hi\" }\n").unwrap();
-    std::fs::write(seed.join("Cargo.toml"), "[package]\nname = \"rig\"\nversion = \"0.1.0\"\nedition = \"2021\"\n").unwrap();
+    std::fs::write(
+        seed.join("src").join("lib.rs"),
+        "pub fn greet() -> &'static str { \"hi\" }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        seed.join("Cargo.toml"),
+        "[package]\nname = \"rig\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
     let cc = CommandSeed::run_in(&seed, &["init", "-b", "main"]);
     let _ = cc;
     CommandSeed::run_in(&seed, &["add", "-A"]);
     CommandSeed::run_in(&seed, &["commit", "-m", "seed"]);
     CommandSeed::run_in(&seed, &["branch", "-M", "main"]);
-    CommandSeed::run_in(&seed, &["remote", "add", "origin", origin.to_str().unwrap_or("")]);
+    CommandSeed::run_in(
+        &seed,
+        &["remote", "add", "origin", origin.to_str().unwrap_or("")],
+    );
     CommandSeed::run_in(&seed, &["push", "-u", "origin", "main"]);
-    let git_ok = git_init.map(|o| o.status.success()).unwrap_or(false) && origin.join("HEAD").exists();
+    let git_ok =
+        git_init.map(|o| o.status.success()).unwrap_or(false) && origin.join("HEAD").exists();
     if !git_ok {
-        println!("{}", serde_json::json!({"ok": false, "error": "git bare origin init failed"}));
+        println!(
+            "{}",
+            serde_json::json!({"ok": false, "error": "git bare origin init failed"})
+        );
         std::process::exit(2);
     }
 
-    let rig = ctrl.add_rig(town_id, "rig-demo", &origin.to_string_lossy(), "main", serde_json::json!({}));
+    let rig = ctrl.add_rig(
+        town_id,
+        "rig-demo",
+        &origin.to_string_lossy(),
+        "main",
+        serde_json::json!({}),
+    );
     let rig_id = rig.rig_id.clone();
 
     // 3. Real Mayor decomposition of a multi-step task into a dependency DAG convoy.
     let user_request = "Add two new math functions (subtract and multiply) to src/lib.rs, plus a README.md, with unit tests. The functions must be independent; the README depends on both being present.";
     let mayor = match nai_lattice_gastown::orchestration::agent::mayor_decide(
-        &nai_lattice_gastown::orchestration::agent::ProviderConfig::from_env().unwrap_or_else(|e| {
-            println!("{}", serde_json::json!({"ok": false, "error": format!("llm config: {e}") }));
-            std::process::exit(2);
-        }),
+        &nai_lattice_gastown::orchestration::agent::ProviderConfig::from_env().unwrap_or_else(
+            |e| {
+                println!(
+                    "{}",
+                    serde_json::json!({"ok": false, "error": format!("llm config: {e}") })
+                );
+                std::process::exit(2);
+            },
+        ),
         &town,
         user_request,
     ) {
         Ok(d) => d,
         Err(e) => {
-            println!("{}", serde_json::json!({"ok": false, "error": format!("mayor: {e}")}));
+            println!(
+                "{}",
+                serde_json::json!({"ok": false, "error": format!("mayor: {e}")})
+            );
             std::process::exit(2);
         }
     };
@@ -564,21 +849,33 @@ pub(crate) fn run_live_e2e_subcommand() {
         // Diagnostic: when the reconciler produces nothing but beads are stuck
         // non-terminal, dump the durable state to surface the dead-end.
         if rep.generated == 0 {
-            let bead_states: Vec<serde_json::Value> = orch.store().list_beads().into_iter().map(|b| serde_json::json!({
-                "type": b.bead_type.as_str(), "status": b.status.as_str(), "title": b.title,
-                "assignee": b.assignee_agent_bead_id, "attempts": b.dispatch_attempts,
-                "parent": b.parent_bead_id,
-            })).collect();
+            let bead_states: Vec<serde_json::Value> = orch
+                .store()
+                .list_beads()
+                .into_iter()
+                .map(|b| {
+                    serde_json::json!({
+                        "type": b.bead_type.as_str(), "status": b.status.as_str(), "title": b.title,
+                        "assignee": b.assignee_agent_bead_id, "attempts": b.dispatch_attempts,
+                        "parent": b.parent_bead_id,
+                    })
+                })
+                .collect();
             let agent_states: Vec<serde_json::Value> = orch.store().list_agents().into_iter().map(|a| serde_json::json!({
                 "role": a.role.as_str(), "status": a.status.as_str(), "hook": a.current_hook_bead_id,
                 "attempts": a.dispatch_attempts,
             })).collect();
-            eprintln!("[e2e] tick {} generated=0 state= bead_states={} agent_states={}",
+            eprintln!(
+                "[e2e] tick {} generated=0 state= bead_states={} agent_states={}",
                 rep.tick,
                 serde_json::to_string(&bead_states).unwrap_or_default(),
-                serde_json::to_string(&agent_states).unwrap_or_default());
+                serde_json::to_string(&agent_states).unwrap_or_default()
+            );
         }
-        eprintln!("[e2e] tick {} generated={} applied={} dispatched={}", rep.tick, rep.generated, rep.applied, rep.dispatched);
+        eprintln!(
+            "[e2e] tick {} generated={} applied={} dispatched={}",
+            rep.tick, rep.generated, rep.applied, rep.dispatched
+        );
         // If nothing was generated, the reconciler is idle (e.g. a dispatch is
         // throttled by its cooldown). Sleep so wall-clock cooldowns elapse and
         // reopened beads get a fresh dispatch attempt within the run.
@@ -590,17 +887,27 @@ pub(crate) fn run_live_e2e_subcommand() {
         }
         // Every tick, re-persist a recovery manifest to the durable root.
         let manifest_path = work_root.join("gastown-e2e-manifest.json");
-        let _ = std::fs::write(&manifest_path, serde_json::to_vec_pretty(&serde_json::json!({
-            "tick": rep.tick, "town": town_id, "convoy": convoy_id,
-            "landed": landed_at, "beads": orch.store().list_beads().len(),
-            "agents": orch.store().list_agents().len(), "host_pid": std::process::id(),
-        })).unwrap_or_default());
-        if let Some(e) = &rep.error { last_error = Some(e.clone()); }
+        let _ = std::fs::write(
+            &manifest_path,
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "tick": rep.tick, "town": town_id, "convoy": convoy_id,
+                "landed": landed_at, "beads": orch.store().list_beads().len(),
+                "agents": orch.store().list_agents().len(), "host_pid": std::process::id(),
+            }))
+            .unwrap_or_default(),
+        );
+        if let Some(e) = &rep.error {
+            last_error = Some(e.clone());
+        }
         // First persistent-landed detection: convoy Closed with landed_at.
-        let convoy_closed = orch.store().get_bead(convoy_id.as_deref().unwrap_or(""))
+        let convoy_closed = orch
+            .store()
+            .get_bead(convoy_id.as_deref().unwrap_or(""))
             .map(|b| b.status == nai_lattice_gastown::orchestration::state::BeadStatus::Closed)
             .unwrap_or(false);
-        let convoy_landed = orch.store().get_convoy_metadata(convoy_id.as_deref().unwrap_or(""))
+        let convoy_landed = orch
+            .store()
+            .get_convoy_metadata(convoy_id.as_deref().unwrap_or(""))
             .map(|m| m.landed_at.is_some())
             .unwrap_or(false);
         if convoy_closed && convoy_landed {
@@ -618,10 +925,16 @@ pub(crate) fn run_live_e2e_subcommand() {
     drop(orch);
     drop(ctrl);
     drop(rt);
-    let rt2 = match LatticeRuntime::open(RuntimeConfig { root: work_root.clone(), ledger_segment_bytes: 64 * 1024 * 1024 }) {
+    let rt2 = match LatticeRuntime::open(RuntimeConfig {
+        root: work_root.clone(),
+        ledger_segment_bytes: 64 * 1024 * 1024,
+    }) {
         Ok(r) => Arc::new(r),
         Err(e) => {
-            println!("{}", serde_json::json!({"ok": false, "error": format!("reopen runtime: {e}")}));
+            println!(
+                "{}",
+                serde_json::json!({"ok": false, "error": format!("reopen runtime: {e}")})
+            );
             std::process::exit(2);
         }
     };
@@ -641,36 +954,39 @@ pub(crate) fn run_live_e2e_subcommand() {
     let survivors = convoy_after["status"].as_str() == Some("closed")
         && convoy_meta_after["landed_at"].as_str().is_some();
 
-    println!("{}", serde_json::json!({
-        "ok": true,
-        "mayor_dag": mayor,
-        "decomposed": decomposed,
-        "rig": { "id": rig_id, "git_url": origin.to_string_lossy() },
-        "ticks": ticks,
-        "tick_timings": timings,
-        "landed_at": resize,
-        "convoy_id": convoy_id,
-        "last_error": last_error,
-        "restart_survival": {
-            "pre_pid": pre_pid,
-            "pre_watermark": pre_watermark,
-            "post_restart_town": recovered_town.map(|t| t.town_id),
-            "post_restart_beads": beams2,
-            "post_restart_agents": agents2,
-            "convoy_after_restart": convoy_after,
-            "convoy_meta_after_restart": convoy_meta_after,
-            "survived_closed_landed": survivors,
-        },
-        "work_root": work_root.to_string_lossy(),
-        "gates_run": {
-            "mayor_model": "real",
-            "polecat_model": "real",
-            "refinery_model": "real",
-            "git": "real local worktrees",
-            "persistence": "SurrealKV durable hot-store",
-            "restart": "dropped + reopened runtime",
-        },
-    }));
+    println!(
+        "{}",
+        serde_json::json!({
+            "ok": true,
+            "mayor_dag": mayor,
+            "decomposed": decomposed,
+            "rig": { "id": rig_id, "git_url": origin.to_string_lossy() },
+            "ticks": ticks,
+            "tick_timings": timings,
+            "landed_at": resize,
+            "convoy_id": convoy_id,
+            "last_error": last_error,
+            "restart_survival": {
+                "pre_pid": pre_pid,
+                "pre_watermark": pre_watermark,
+                "post_restart_town": recovered_town.map(|t| t.town_id),
+                "post_restart_beads": beams2,
+                "post_restart_agents": agents2,
+                "convoy_after_restart": convoy_after,
+                "convoy_meta_after_restart": convoy_meta_after,
+                "survived_closed_landed": survivors,
+            },
+            "work_root": work_root.to_string_lossy(),
+            "gates_run": {
+                "mayor_model": "real",
+                "polecat_model": "real",
+                "refinery_model": "real",
+                "git": "real local worktrees",
+                "persistence": "SurrealKV durable hot-store",
+                "restart": "dropped + reopened runtime",
+            },
+        })
+    );
 }
 
 /// Minimal helper to run git commands without a shell.
@@ -681,7 +997,10 @@ impl CommandSeed {
         c.args(args);
         c.current_dir(dir);
         #[cfg(windows)]
-        { use std::os::windows::process::CommandExt; c.creation_flags(0x0800_0000); }
+        {
+            use std::os::windows::process::CommandExt;
+            c.creation_flags(0x0800_0000);
+        }
         let _ = c.output();
     }
 }
@@ -717,7 +1036,10 @@ pub(crate) fn dispatch_orto(
         None => Arc::new(ControlApi::new(store.as_ref().clone())),
     };
 
-    let town_id = args["town_id"].as_str().unwrap_or("town-default").to_string();
+    let town_id = args["town_id"]
+        .as_str()
+        .unwrap_or("town-default")
+        .to_string();
     match method {
         "helldesk.orto.health" => serde_json::json!({
             "ok": true,
@@ -734,8 +1056,14 @@ pub(crate) fn dispatch_orto(
         "helldesk.orto.add_workstation" => {
             let name = args["name"].as_str().unwrap_or("").to_string();
             let git_url = args["git_url"].as_str().unwrap_or("").to_string();
-            let default_branch = args["default_branch"].as_str().unwrap_or("main").to_string();
-            let config = args.get("config").cloned().unwrap_or_else(|| serde_json::json!({}));
+            let default_branch = args["default_branch"]
+                .as_str()
+                .unwrap_or("main")
+                .to_string();
+            let config = args
+                .get("config")
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!({}));
             ctrl.ensure_town(&town_id);
             let rig = ctrl.add_rig(&town_id, &name, &git_url, &default_branch, config);
             serde_json::json!({"rig_id": rig.rig_id, "name": rig.name, "git_url": rig.git_url, "ok": true})
@@ -747,14 +1075,30 @@ pub(crate) fn dispatch_orto(
             let priority = latch_priority(args["priority"].as_str());
             let labels: Vec<String> = args["labels"]
                 .as_array()
-                .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
                 .unwrap_or_default();
             let deps: Vec<String> = args["dependencies"]
                 .as_array()
-                .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
                 .unwrap_or_default();
             ctrl.ensure_town(&town_id);
-            let id = ctrl.create_bead(&town_id, rig_id, &title, body.as_deref(), priority, labels, deps);
+            let id = ctrl.create_bead(
+                &town_id,
+                rig_id,
+                &title,
+                body.as_deref(),
+                priority,
+                labels,
+                deps,
+            );
             serde_json::json!({"bead_id": id, "ok": true})
         }
         "helldesk.orto.create_batch" => {
@@ -762,14 +1106,22 @@ pub(crate) fn dispatch_orto(
             let title = args["title"].as_str().unwrap_or("").to_string();
             let project_id = args["project_id"].as_str().map(str::to_string);
             let merge_mode = match args["merge_mode"].as_str() {
-                Some("review-and-merge") => nai_lattice_gastown::orchestration::state::MergeMode::ReviewAndMerge,
+                Some("review-and-merge") => {
+                    nai_lattice_gastown::orchestration::state::MergeMode::ReviewAndMerge
+                }
                 _ => nai_lattice_gastown::orchestration::state::MergeMode::ReviewThenLand,
             };
             let staged = args["staged"].as_bool().unwrap_or(false);
             let feature_branch = args["feature_branch"].as_str().map(str::to_string);
-            let mut bead_inputs: Vec<nai_lattice_gastown::orchestration::control::ConvoyBeadInput> = Vec::new();
+            let mut bead_inputs: Vec<nai_lattice_gastown::orchestration::control::ConvoyBeadInput> =
+                Vec::new();
             let mut primary_indexes: Vec<usize> = Vec::new(); // primary beads (exclude corrective/verification)
-            for (idx, b) in args["beads"].as_array().unwrap_or(&Vec::new()).iter().enumerate() {
+            for (idx, b) in args["beads"]
+                .as_array()
+                .unwrap_or(&Vec::new())
+                .iter()
+                .enumerate()
+            {
                 let mut deps_idx = Vec::new();
                 for d in b["depends_on"].as_array().unwrap_or(&Vec::new()) {
                     if let Some(i) = d.as_u64() {
@@ -786,24 +1138,39 @@ pub(crate) fn dispatch_orto(
                     }
                     primary_indexes.push(idx);
                 }
-                bead_inputs.push(nai_lattice_gastown::orchestration::control::ConvoyBeadInput {
-                    title: b["title"].as_str().unwrap_or("task").to_string(),
-                    body: b["body"].as_str().map(str::to_string),
-                    priority: latch_priority(b["priority"].as_str()),
-                    labels: vec![],
-                    depends_on_index: deps_idx,
-                });
+                bead_inputs.push(
+                    nai_lattice_gastown::orchestration::control::ConvoyBeadInput {
+                        title: b["title"].as_str().unwrap_or("task").to_string(),
+                        body: b["body"].as_str().map(str::to_string),
+                        priority: latch_priority(b["priority"].as_str()),
+                        labels: vec![],
+                        depends_on_index: deps_idx,
+                    },
+                );
             }
             ctrl.ensure_town(&town_id);
-            let id = ctrl.create_convoy(&town_id, rig_id, &title, bead_inputs, merge_mode, staged, feature_branch.clone());
+            let id = ctrl.create_convoy(
+                &town_id,
+                rig_id,
+                &title,
+                bead_inputs,
+                merge_mode,
+                staged,
+                feature_branch.clone(),
+            );
             // Bind the convoy to the project. The serial dependency chain (each
             // primary bead depends on the previous) enforces single-active-primary:
             // only bead[0] dispatches until it closes (gates pass), then bead[1].
             if let Some(pid) = &project_id {
                 if let Some(mut p) = crate::project::load_project(store.as_ref(), pid) {
-                    if !p.convoy_ids.contains(&id) { p.convoy_ids.push(id.clone()); }
+                    if !p.convoy_ids.contains(&id) {
+                        p.convoy_ids.push(id.clone());
+                    }
                     p.updated_unix_ms = crate::now_unix_ms();
-                    let _ = store.hot_put(&format!("helldesk/project/{pid}"), &serde_json::to_string(&p).unwrap_or_default());
+                    let _ = store.hot_put(
+                        &format!("helldesk/project/{pid}"),
+                        &serde_json::to_string(&p).unwrap_or_default(),
+                    );
                 }
             }
             serde_json::json!({"convoy_id": id, "ok": true, "feature_branch": feature_branch, "project_id": project_id, "serial_gate": if project_id.is_some() { "1-active-primary-chain" } else { "none" }})
@@ -825,7 +1192,9 @@ pub(crate) fn dispatch_orto(
             };
             match ctrl.set_bead_status(bead_id, status) {
                 Ok(_) => serde_json::json!({"bead_id": bead_id, "ok": true}),
-                Err(e) => serde_json::json!({"bead_id": bead_id, "ok": false, "error": format!("{e:?}")}),
+                Err(e) => {
+                    serde_json::json!({"bead_id": bead_id, "ok": false, "error": format!("{e:?}")})
+                }
             }
         }
         "helldesk.orto.operator_request" => {
@@ -838,7 +1207,11 @@ pub(crate) fn dispatch_orto(
                 Ok(c) => c,
                 Err(e) => return serde_json::json!({"error": format!("provider: {e}")}),
             };
-            let decision = match nai_lattice_gastown::orchestration::agent::mayor_decide(&cfg, &town, &user_request) {
+            let decision = match nai_lattice_gastown::orchestration::agent::mayor_decide(
+                &cfg,
+                &town,
+                &user_request,
+            ) {
                 Ok(d) => d,
                 Err(e) => return serde_json::json!({"error": format!("mayor: {e}")}),
             };
@@ -893,7 +1266,14 @@ pub(crate) fn dispatch_orto(
             let name = args["name"].as_str().unwrap_or("").to_string();
             let repo = args["repo_path"].as_str().unwrap_or("").to_string();
             let objective = args["objective"].as_str().unwrap_or("").to_string();
-            let sessions: Vec<String> = args["session_links"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
+            let sessions: Vec<String> = args["session_links"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
             // Imported messages: accept either a textarea blob (split into turns)
             // or an explicit array {role,text}.
             let mut imported = Vec::new();
@@ -901,19 +1281,44 @@ pub(crate) fn dispatch_orto(
                 for (i, v) in arr.iter().enumerate() {
                     let role = v["role"].as_str().unwrap_or("assistant").to_string();
                     let text = v["text"].as_str().unwrap_or("").to_string();
-                    if !text.is_empty() { imported.push(crate::project::ImportedMessage::new("import:array", i as u64, &role, &text)); }
+                    if !text.is_empty() {
+                        imported.push(crate::project::ImportedMessage::new(
+                            "import:array",
+                            i as u64,
+                            &role,
+                            &text,
+                        ));
+                    }
                 }
             } else if let Some(blob) = args["context_text"].as_str() {
                 if !blob.trim().is_empty() {
-                    imported.push(crate::project::ImportedMessage::new("import:text", 0, "assistant", blob.trim()));
+                    imported.push(crate::project::ImportedMessage::new(
+                        "import:text",
+                        0,
+                        "assistant",
+                        blob.trim(),
+                    ));
                 }
             }
             match crate::project::create_project_roots(
                 store.as_ref(),
-                &name, &repo, &objective, sessions, imported,
-                &args["resource_roots"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect::<Vec<_>>()).unwrap_or_default(),
+                &name,
+                &repo,
+                &objective,
+                sessions,
+                imported,
+                &args["resource_roots"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|v| v.as_str().map(str::to_string))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default(),
             ) {
-                Ok(p) => serde_json::json!({"ok": true, "project_id": p.project_id, "name": p.name, "repo_path": p.repo_path, "resource_roots": p.resource_roots, "imported_messages": project_transcript_count(store.as_ref(), &p.project_id)}),
+                Ok(p) => {
+                    serde_json::json!({"ok": true, "project_id": p.project_id, "name": p.name, "repo_path": p.repo_path, "resource_roots": p.resource_roots, "imported_messages": project_transcript_count(store.as_ref(), &p.project_id)})
+                }
                 Err(e) => serde_json::json!({"ok": false, "error": e}),
             }
         }
@@ -925,10 +1330,18 @@ pub(crate) fn dispatch_orto(
             let id = args["project_id"].as_str().unwrap_or("");
             match crate::project::load_project(store.as_ref(), id) {
                 Some(p) => {
-                    let convoys: Vec<serde_json::Value> = p.convoy_ids.iter().map(|cid| {
-                        let beads = store.list_beads().into_iter().filter(|b| b.parent_bead_id.as_deref() == Some(cid.as_str())).count();
-                        serde_json::json!({"bead_id": cid, "bead_count": beads})
-                    }).collect();
+                    let convoys: Vec<serde_json::Value> = p
+                        .convoy_ids
+                        .iter()
+                        .map(|cid| {
+                            let beads = store
+                                .list_beads()
+                                .into_iter()
+                                .filter(|b| b.parent_bead_id.as_deref() == Some(cid.as_str()))
+                                .count();
+                            serde_json::json!({"bead_id": cid, "bead_count": beads})
+                        })
+                        .collect();
                     serde_json::json!({"ok": true, "project": p, "transcript_count": project_transcript_count(store.as_ref(), id), "convoys": convoys})
                 }
                 None => serde_json::json!({"ok": false, "error": "project not found"}),
@@ -945,21 +1358,58 @@ pub(crate) fn dispatch_orto(
                 return serde_json::json!({"ok": false, "error": "project not found"});
             };
             // Prior (last added) non-terminal primary among this project's convoys.
-            let prior = p.convoy_ids.iter().flat_map(|cid| store.list_beads().into_iter().filter(move |b| b.parent_bead_id.as_deref() == Some(cid.as_str()) && b.bead_type == nai_lattice_gastown::orchestration::state::BeadType::Issue)).filter(|b| !b.status.is_terminal()).max_by_key(|b| b.created_at.clone());
-            let rig = if args["rig_id"].as_str().unwrap_or("").is_empty() { store.list_rigs().first().map(|r| r.rig_id.clone()).unwrap_or_default() } else { args["rig_id"].as_str().unwrap_or("").to_string() };
-            let convoy_title = format!("kanban-{}", p.project_id.chars().take(8).collect::<String>());
+            let prior = p
+                .convoy_ids
+                .iter()
+                .flat_map(|cid| {
+                    store.list_beads().into_iter().filter(move |b| {
+                        b.parent_bead_id.as_deref() == Some(cid.as_str())
+                            && b.bead_type
+                                == nai_lattice_gastown::orchestration::state::BeadType::Issue
+                    })
+                })
+                .filter(|b| !b.status.is_terminal())
+                .max_by_key(|b| b.created_at.clone());
+            let rig = if args["rig_id"].as_str().unwrap_or("").is_empty() {
+                store
+                    .list_rigs()
+                    .first()
+                    .map(|r| r.rig_id.clone())
+                    .unwrap_or_default()
+            } else {
+                args["rig_id"].as_str().unwrap_or("").to_string()
+            };
+            let convoy_title = format!(
+                "kanban-{}",
+                p.project_id.chars().take(8).collect::<String>()
+            );
             // Create the new task (as a primary issue in its own project convoy).
-            let convoy_id = ctrl.create_convoy(&town_id, &rig, &convoy_title, vec![nai_lattice_gastown::orchestration::control::ConvoyBeadInput {
-                title: title.to_string(),
-                body: obj,
-                priority: None,
-                labels: vec!["gt:primary".to_string()],
-                depends_on_index: vec![],
-            }], nai_lattice_gastown::orchestration::state::MergeMode::ReviewThenLand, false, None);
-            let new_bead = store.list_beads().into_iter().find(|b| b.parent_bead_id.as_deref() == Some(convoy_id.as_str())).map(|b| b.bead_id.clone());
+            let convoy_id = ctrl.create_convoy(
+                &town_id,
+                &rig,
+                &convoy_title,
+                vec![
+                    nai_lattice_gastown::orchestration::control::ConvoyBeadInput {
+                        title: title.to_string(),
+                        body: obj,
+                        priority: None,
+                        labels: vec!["gt:primary".to_string()],
+                        depends_on_index: vec![],
+                    },
+                ],
+                nai_lattice_gastown::orchestration::state::MergeMode::ReviewThenLand,
+                false,
+                None,
+            );
+            let new_bead = store
+                .list_beads()
+                .into_iter()
+                .find(|b| b.parent_bead_id.as_deref() == Some(convoy_id.as_str()))
+                .map(|b| b.bead_id.clone());
             // P0-D: attach TASK-SPECIFIC acceptance gates (from the caller or stored
             // per bead) so the Quality Oracle scores the actual task, not infra.
-            let gates_arg: Vec<serde_json::Value> = args["gates"].as_array().cloned().unwrap_or_default();
+            let gates_arg: Vec<serde_json::Value> =
+                args["gates"].as_array().cloned().unwrap_or_default();
             if let Some(nb) = &new_bead {
                 if let Some(mut b) = store.get_bead(nb) {
                     b.metadata["bt_gates"] = if !gates_arg.is_empty() {
@@ -980,12 +1430,27 @@ pub(crate) fn dispatch_orto(
             }
             // Serial gate across convoys: blocks on the prior primary.
             if let (Some(nb), Some(prior_id)) = (&new_bead, prior.map(|b| b.bead_id.clone())) {
-                let _ = store.put_dependency_if_valid(&nai_lattice_gastown::orchestration::state::Dependency { bead_id: nb.clone(), depends_on_bead_id: prior_id.clone(), kind: nai_lattice_gastown::orchestration::state::DependencyKind::Blocks });
+                let _ = store.put_dependency_if_valid(
+                    &nai_lattice_gastown::orchestration::state::Dependency {
+                        bead_id: nb.clone(),
+                        depends_on_bead_id: prior_id.clone(),
+                        kind: nai_lattice_gastown::orchestration::state::DependencyKind::Blocks,
+                    },
+                );
             }
-            if !p.convoy_ids.contains(&convoy_id) { p.convoy_ids.push(convoy_id.clone()); }
-            if p.active_bead_id.is_none() { if let Some(nb) = &new_bead { p.active_bead_id = Some(nb.clone()); } }
+            if !p.convoy_ids.contains(&convoy_id) {
+                p.convoy_ids.push(convoy_id.clone());
+            }
+            if p.active_bead_id.is_none() {
+                if let Some(nb) = &new_bead {
+                    p.active_bead_id = Some(nb.clone());
+                }
+            }
             p.updated_unix_ms = crate::now_unix_ms();
-            let _ = store.hot_put(&format!("helldesk/project/{pid}"), &serde_json::to_string(&p).unwrap_or_default());
+            let _ = store.hot_put(
+                &format!("helldesk/project/{pid}"),
+                &serde_json::to_string(&p).unwrap_or_default(),
+            );
             serde_json::json!({"ok": true, "bead_id": new_bead.unwrap_or_default(), "convoy_id": convoy_id})
         }
         "gt.project.dispatch_corrective" => {
@@ -1000,8 +1465,20 @@ pub(crate) fn dispatch_orto(
                 return serde_json::json!({"ok": false, "error": "project not found"});
             };
             // Primary = the active bead (walk to the primary Issue under a convoy).
-            let primary_id = p.active_bead_id.clone()
-                .or_else(|| p.convoy_ids.iter().find_map(|cid| store.as_ref().list_beads().into_iter().find(|b| b.parent_bead_id.as_deref() == Some(cid.as_str()) && b.bead_type == nai_lattice_gastown::orchestration::state::BeadType::Issue).map(|b| b.bead_id.clone())));
+            let primary_id = p.active_bead_id.clone().or_else(|| {
+                p.convoy_ids.iter().find_map(|cid| {
+                    store
+                        .as_ref()
+                        .list_beads()
+                        .into_iter()
+                        .find(|b| {
+                            b.parent_bead_id.as_deref() == Some(cid.as_str())
+                                && b.bead_type
+                                    == nai_lattice_gastown::orchestration::state::BeadType::Issue
+                        })
+                        .map(|b| b.bead_id.clone())
+                })
+            });
             let Some(primary_id) = primary_id else {
                 return serde_json::json!({"ok": false, "error": "no active primary bead"});
             };
@@ -1021,9 +1498,20 @@ pub(crate) fn dispatch_orto(
                     ]
                 });
             // Real rig: explicit, else the project's, else the primary's, else first.
-            let rig = if !args["rig_id"].as_str().unwrap_or("").is_empty() { args["rig_id"].as_str().unwrap_or("").to_string() }
-                else if let Some(pr) = p.rig_ids.first() { pr.clone() }
-                else { primary.rig_id.clone().unwrap_or_else(|| store.as_ref().list_rigs().first().map(|r| r.rig_id.clone()).unwrap_or_default()) };
+            let rig = if !args["rig_id"].as_str().unwrap_or("").is_empty() {
+                args["rig_id"].as_str().unwrap_or("").to_string()
+            } else if let Some(pr) = p.rig_ids.first() {
+                pr.clone()
+            } else {
+                primary.rig_id.clone().unwrap_or_else(|| {
+                    store
+                        .as_ref()
+                        .list_rigs()
+                        .first()
+                        .map(|r| r.rig_id.clone())
+                        .unwrap_or_default()
+                })
+            };
             let instruct = args["instructions"].as_str().map(str::to_string)
                 .unwrap_or_else(|| primary.body.clone().unwrap_or_else(|| "Recover the primary's objective with executed evidence; no fabrication.".to_string()));
             let plan_body = serde_json::json!({
@@ -1048,7 +1536,10 @@ pub(crate) fn dispatch_orto(
             let cid = cb.bead_id.clone();
             store.as_ref().put_bead(&cb);
             p.updated_unix_ms = crate::now_unix_ms();
-            let _ = store.as_ref().hot_put(&format!("helldesk/project/{pid}"), &serde_json::to_string(&p).unwrap_or_default());
+            let _ = store.as_ref().hot_put(
+                &format!("helldesk/project/{pid}"),
+                &serde_json::to_string(&p).unwrap_or_default(),
+            );
             // Dispatch immediately through the reconciler (Mayor â†’ DeepSeek/Codex).
             if let Some(o) = ORCH.get() {
                 let _ = o.tick(&HostAgentRunner);
@@ -1062,7 +1553,8 @@ pub(crate) fn dispatch_orto(
         }
         "gt.project.set_bead_gates" => {
             let bead = args["bead_id"].as_str().unwrap_or("");
-            let gates: Vec<serde_json::Value> = args["gates"].as_array().cloned().unwrap_or_default();
+            let gates: Vec<serde_json::Value> =
+                args["gates"].as_array().cloned().unwrap_or_default();
             if let Some(mut b) = store.get_bead(bead) {
                 b.metadata["bt_gates"] = serde_json::Value::Array(gates.clone());
                 store.put_bead(&b);
@@ -1084,15 +1576,30 @@ pub(crate) fn dispatch_orto(
             let reviewer = args["reviewer"].as_bool();
             let agents = args["agents"].as_bool();
             let review_mode = args["review_mode"].as_str().map(str::to_string);
-            if inquisitor.is_none() && reviewer.is_none() && agents.is_none() && review_mode.is_none() {
+            if inquisitor.is_none()
+                && reviewer.is_none()
+                && agents.is_none()
+                && review_mode.is_none()
+            {
                 return serde_json::json!({"ok": false, "error": "at least one of {inquisitor, reviewer, agents, review_mode} is required"});
             }
             if let Some(mut b) = store.get_bead(bead) {
-                let mut c = b.metadata["hive_controls"].as_object().cloned().unwrap_or_default();
-                if let Some(v) = inquisitor { c.insert("inquisitor".into(), serde_json::json!(v)); }
-                if let Some(v) = reviewer { c.insert("reviewer".into(), serde_json::json!(v)); }
-                if let Some(v) = agents { c.insert("agents".into(), serde_json::json!(v)); }
-                if let Some(v) = review_mode { c.insert("review_mode".into(), serde_json::json!(v)); }
+                let mut c = b.metadata["hive_controls"]
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default();
+                if let Some(v) = inquisitor {
+                    c.insert("inquisitor".into(), serde_json::json!(v));
+                }
+                if let Some(v) = reviewer {
+                    c.insert("reviewer".into(), serde_json::json!(v));
+                }
+                if let Some(v) = agents {
+                    c.insert("agents".into(), serde_json::json!(v));
+                }
+                if let Some(v) = review_mode {
+                    c.insert("review_mode".into(), serde_json::json!(v));
+                }
                 b.metadata["hive_controls"] = serde_json::Value::Object(c);
                 store.put_bead(&b);
                 serde_json::json!({"ok": true, "bead_id": bead, "hive_controls": b.metadata["hive_controls"]})
@@ -1108,18 +1615,30 @@ pub(crate) fn dispatch_orto(
             // whether a linked session / artifact belongs to this project.
             let id = args["project_id"].as_str().unwrap_or("");
             if let Some(mut p) = crate::project::load_project(store.as_ref(), id) {
-                let roots: Vec<String> = args["resource_roots"].as_array()
-                    .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+                let roots: Vec<String> = args["resource_roots"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|v| v.as_str().map(str::to_string))
+                            .collect()
+                    })
                     .unwrap_or_default();
                 if roots.is_empty() {
                     return serde_json::json!({"ok": false, "error": "resource_roots must be a non-empty array"});
                 }
                 // Always include the primary repo path.
                 let mut merged: Vec<String> = vec![p.repo_path.clone()];
-                for r in &roots { if !merged.contains(r) { merged.push(r.clone()); } }
+                for r in &roots {
+                    if !merged.contains(r) {
+                        merged.push(r.clone());
+                    }
+                }
                 p.resource_roots = merged.clone();
                 p.updated_unix_ms = crate::now_unix_ms();
-                let _ = store.as_ref().hot_put(&format!("helldesk/project/{id}"), &serde_json::to_string(&p).unwrap_or_default());
+                let _ = store.as_ref().hot_put(
+                    &format!("helldesk/project/{id}"),
+                    &serde_json::to_string(&p).unwrap_or_default(),
+                );
                 serde_json::json!({"ok": true, "project_id": id, "resource_roots": merged})
             } else {
                 serde_json::json!({"ok": false, "error": "project not found"})
@@ -1141,20 +1660,31 @@ pub(crate) fn dispatch_orto(
                     let _ = cur;
                 }
                 // Strict: only set as active if no un-finished active bead exists.
-                let current_finished = p.active_bead_id.as_ref()
+                let current_finished = p
+                    .active_bead_id
+                    .as_ref()
                     .and_then(|bid| store.get_bead(bid))
-                    .map(|b| b.status == nai_lattice_gastown::orchestration::state::BeadStatus::Closed)
+                    .map(|b| {
+                        b.status == nai_lattice_gastown::orchestration::state::BeadStatus::Closed
+                    })
                     .unwrap_or(true);
                 let now_active = p.completed_primary_beads.is_empty() || !current_finished;
                 if !now_active {
                     return serde_json::json!({"ok": false, "error": "a primary bead is active and unverified; serial gate blocks next (10/10 required)"});
                 }
                 if current_finished && p.active_bead_id.is_some() {
-                    if let Some(bid) = p.active_bead_id.clone() { if !p.completed_primary_beads.contains(&bid) { p.completed_primary_beads.push(bid); } }
+                    if let Some(bid) = p.active_bead_id.clone() {
+                        if !p.completed_primary_beads.contains(&bid) {
+                            p.completed_primary_beads.push(bid);
+                        }
+                    }
                 }
                 p.active_bead_id = Some(bead.to_string());
                 p.updated_unix_ms = crate::now_unix_ms();
-                let _ = store.hot_put(&format!("helldesk/project/{id}"), &serde_json::to_string(&p).unwrap_or_default());
+                let _ = store.hot_put(
+                    &format!("helldesk/project/{id}"),
+                    &serde_json::to_string(&p).unwrap_or_default(),
+                );
                 serde_json::json!({"ok": true, "active_bead_id": bead, "project_id": id, "serial_gate": "1-active-primary"})
             } else {
                 serde_json::json!({"ok": false, "error": "project not found"})
@@ -1168,12 +1698,20 @@ pub(crate) fn dispatch_orto(
             // sessions (e.g. the Gas Town dev repo) are dropped here.
             let id = args["project_id"].as_str().unwrap_or("");
             if let Some(mut p) = crate::project::load_project(store.as_ref(), id) {
-                let links: Vec<String> = args["session_links"].as_array()
-                    .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+                let links: Vec<String> = args["session_links"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|v| v.as_str().map(str::to_string))
+                            .collect()
+                    })
                     .unwrap_or_default();
                 p.session_links = links.clone();
                 p.updated_unix_ms = crate::now_unix_ms();
-                let _ = store.as_ref().hot_put(&format!("helldesk/project/{id}"), &serde_json::to_string(&p).unwrap_or_default());
+                let _ = store.as_ref().hot_put(
+                    &format!("helldesk/project/{id}"),
+                    &serde_json::to_string(&p).unwrap_or_default(),
+                );
                 serde_json::json!({"ok": true, "project_id": id, "session_links": links})
             } else {
                 serde_json::json!({"ok": false, "error": "project not found"})
@@ -1192,7 +1730,12 @@ pub(crate) fn dispatch_orto(
             }
             if let Some(p) = crate::project::load_project(store.as_ref(), id) {
                 let seq = crate::project::project_transcript(store.as_ref(), id).len() as u64;
-                let m = crate::project::ImportedMessage::new(&format!("file:{name}"), seq, "assistant", text.trim());
+                let m = crate::project::ImportedMessage::new(
+                    &format!("file:{name}"),
+                    seq,
+                    "assistant",
+                    text.trim(),
+                );
                 crate::project::append_transcript(store.as_ref(), id, &m);
                 serde_json::json!({"ok": true, "project_id": id, "imported": name, "source": m.source_session, "seq": seq})
             } else {
@@ -1206,10 +1749,16 @@ pub(crate) fn dispatch_orto(
             let id = args["project_id"].as_str().unwrap_or("");
             match crate::project::load_project(store.as_ref(), id) {
                 Some(p) => {
-                    let session_msgs: Vec<String> = p.session_links.iter()
+                    let session_msgs: Vec<String> = p
+                        .session_links
+                        .iter()
                         .filter_map(|sid| recall_session_top(store.as_ref(), sid))
                         .collect();
-                    let active = p.active_bead_id.as_ref().and_then(|bid| store.get_bead(bid)).map(|b| serde_json_to_value(b));
+                    let active = p
+                        .active_bead_id
+                        .as_ref()
+                        .and_then(|bid| store.get_bead(bid))
+                        .map(|b| serde_json_to_value(b));
                     serde_json::json!({"ok": true, "bootstrap": crate::project::project_context_bootstrap(store.as_ref(), &p, session_msgs, active)})
                 }
                 None => serde_json::json!({"ok": false, "error": "project not found"}),
@@ -1219,7 +1768,9 @@ pub(crate) fn dispatch_orto(
             let pid = args["project_id"].as_str().unwrap_or("");
             let shader = args["shader_id"].as_str().unwrap_or("");
             match crate::project::quarantine_gpu(store.as_ref(), pid, shader) {
-                Some(p) => serde_json::json!({"ok": true, "project_id": pid, "gpu_quarantine": p.gpu_quarantine, "quarantined": shader, "never_auto_retry": true}),
+                Some(p) => {
+                    serde_json::json!({"ok": true, "project_id": pid, "gpu_quarantine": p.gpu_quarantine, "quarantined": shader, "never_auto_retry": true})
+                }
                 None => serde_json::json!({"ok": false, "error": "project not found"}),
             }
         }
@@ -1234,7 +1785,8 @@ pub(crate) fn dispatch_orto(
                     let deps = store.list_dependencies();
                     let mut convoys: Vec<serde_json::Value> = Vec::new();
                     for cid in &p.convoy_ids {
-                        let members: Vec<serde_json::Value> = beads.iter()
+                        let members: Vec<serde_json::Value> = beads
+                            .iter()
                             .filter(|b| b.parent_bead_id.as_deref() == Some(cid.as_str()))
                             .map(|b| serde_json_to_value(b.clone()))
                             .collect();
@@ -1264,7 +1816,8 @@ pub(crate) fn dispatch_orto(
                 let mut convoys: Vec<serde_json::Value> = Vec::new();
                 let mut project_primaries: Vec<serde_json::Value> = Vec::new();
                 for cid in &p.convoy_ids {
-                    let members: Vec<serde_json::Value> = beads.iter()
+                    let members: Vec<serde_json::Value> = beads
+                        .iter()
                         .filter(|b| b.parent_bead_id.as_deref() == Some(cid.as_str()))
                         .map(|b| serde_json_to_value(b.clone()))
                         .collect();
@@ -1273,17 +1826,29 @@ pub(crate) fn dispatch_orto(
                         .map(|d| serde_json::json!({"bead": d.bead_id, "awaits": d.depends_on_bead_id, "kind": "blocks"}))
                         .collect();
                     // Flatten primaries (issue beads in this convoy) into the universal list.
-                    for m in members.iter().filter(|m| m["bead_type"] == serde_json::json!("issue")) {
+                    for m in members
+                        .iter()
+                        .filter(|m| m["bead_type"] == serde_json::json!("issue"))
+                    {
                         project_primaries.push(m.clone());
                     }
                     convoys.push(serde_json::json!({"convoy_id": cid, "beads": members, "blocks_edges": blocks}));
                 }
                 // Gate progress for the active primary (the honest "how done" signal).
-                let active_gates = beads.iter()
+                let active_gates = beads
+                    .iter()
                     .find(|b| Some(b.bead_id.as_str()) == p.active_bead_id.as_deref())
-                    .and_then(|b| b.metadata.get("bt_gates").and_then(|g| g.as_array()).cloned())
+                    .and_then(|b| {
+                        b.metadata
+                            .get("bt_gates")
+                            .and_then(|g| g.as_array())
+                            .cloned()
+                    })
                     .unwrap_or_default();
-                let passed = active_gates.iter().filter(|g| g.get("status").and_then(|s| s.as_str()) == Some("PASS")).count();
+                let passed = active_gates
+                    .iter()
+                    .filter(|g| g.get("status").and_then(|s| s.as_str()) == Some("PASS"))
+                    .count();
                 out_projects.push(serde_json::json!({
                     "project_id": p.project_id, "name": p.name, "repo_path": p.repo_path,
                     "objective": p.objective, "active_bead_id": p.active_bead_id,
@@ -1303,7 +1868,9 @@ pub(crate) fn dispatch_orto(
     }
 }
 
-fn latch_priority(s: Option<&str>) -> Option<nai_lattice_gastown::orchestration::state::BeadPriority> {
+fn latch_priority(
+    s: Option<&str>,
+) -> Option<nai_lattice_gastown::orchestration::state::BeadPriority> {
     Some(nai_lattice_gastown::orchestration::state::BeadPriority::parse(s))
 }
 
@@ -1331,7 +1898,13 @@ pub(crate) fn run_live_adversarial_demo() {
 
     let cfg = match ProviderConfig::from_env() {
         Ok(c) => c,
-        Err(e) => { println!("{}", serde_json::json!({"ok":false,"error":format!("provider: {e}")})); return; }
+        Err(e) => {
+            println!(
+                "{}",
+                serde_json::json!({"ok":false,"error":format!("provider: {e}")})
+            );
+            return;
+        }
     };
     // 1. Create a real temp repo with an INTENTIONALLY BROKEN Rust function: it
     //    uses the length after emptying a vec (classic logic bug) and writes
@@ -1351,12 +1924,24 @@ pub(crate) fn run_live_adversarial_demo() {
     // Two line numbers we know exist (>=1..=len).
     let snapshot = build_snapshot(&dir);
     let stock_key = "src/stock.rs";
-    let file_ok = snapshot.files.get(stock_key).map(|f| f.line_count).unwrap_or(0);
+    let file_ok = snapshot
+        .files
+        .get(stock_key)
+        .map(|f| f.line_count)
+        .unwrap_or(0);
     if file_ok == 0 {
-        println!("{}", serde_json::json!({"ok":false,"error":"snapshot missed broken file"})); return;
+        println!(
+            "{}",
+            serde_json::json!({"ok":false,"error":"snapshot missed broken file"})
+        );
+        return;
     }
     let src_text = std::fs::read_to_string(dir.join("src").join("stock.rs")).unwrap();
-    let line_of_bug = src_text.lines().position(|l| l.contains("rust.iter().sum() + rust[0]")).unwrap_or(2) + 1;
+    let line_of_bug = src_text
+        .lines()
+        .position(|l| l.contains("rust.iter().sum() + rust[0]"))
+        .unwrap_or(2)
+        + 1;
 
     // 2. Reviewer A (REAL model) inspects and returns findings as JSON.
     let sys = REVIEWER_A_SYSTEM_PROMPT;
@@ -1366,10 +1951,19 @@ pub(crate) fn run_live_adversarial_demo() {
     );
     let raw = match real_completion(&cfg, sys, &user, 800) {
         Ok(r) => r,
-        Err(e) => { println!("{}", serde_json::json!({"ok":false,"error":format!("reviewer call: {e}")})); return; }
+        Err(e) => {
+            println!(
+                "{}",
+                serde_json::json!({"ok":false,"error":format!("reviewer call: {e}")})
+            );
+            return;
+        }
     };
     let parsed = parse_review_json(&raw);
-    let decision = parsed.get("decision").and_then(|d| d.as_str()).unwrap_or("approved");
+    let decision = parsed
+        .get("decision")
+        .and_then(|d| d.as_str())
+        .unwrap_or("approved");
     let findings: Vec<nai_lattice_gastown::orchestration::state::Finding> = parsed
         .get("findings")
         .and_then(|f| f.as_array())
@@ -1383,8 +1977,12 @@ pub(crate) fn run_live_adversarial_demo() {
         let v = verify_finding(&snapshot, f, &[]);
         serde_json::json!({"message": f.message, "severity": f.severity, "evidence": f.evidence, "verdict": v.as_str()})
     }).collect();
-    let machine_confirmed = findings.iter().any(|f| verify_finding(&snapshot, f, &[]) == EvidenceVerdict::Verified);
-    let machine_concern = findings.iter().any(|f| verify_finding(&snapshot, f, &[]) != EvidenceVerdict::Hallucinated);
+    let machine_confirmed = findings
+        .iter()
+        .any(|f| verify_finding(&snapshot, f, &[]) == EvidenceVerdict::Verified);
+    let machine_concern = findings
+        .iter()
+        .any(|f| verify_finding(&snapshot, f, &[]) != EvidenceVerdict::Hallucinated);
     // Every finding's evidence is machine-checked for nonexistent file / bad range /
     // truncated JSON (a truncated or unparseable reply yields no findings â†’ not confirmed).
 
@@ -1399,7 +1997,11 @@ pub(crate) fn run_live_adversarial_demo() {
         src = src_fixed,
     );
     let raw2 = real_completion(&cfg, sys, &user2, 500).unwrap_or_default();
-    let d2 = parse_review_json(&raw2).get("decision").and_then(|d| d.as_str()).unwrap_or("changes_requested").to_string();
+    let d2 = parse_review_json(&raw2)
+        .get("decision")
+        .and_then(|d| d.as_str())
+        .unwrap_or("changes_requested")
+        .to_string();
 
     // The policy is correct when: the model DID flag the real broken file, and the
     // conservative evidence gate did NOT auto-rewrite on UNVERIFIED evidence
@@ -1407,22 +2009,25 @@ pub(crate) fn run_live_adversarial_demo() {
     // finding was machine-CONFIRMED (Verified), an auto-rewrite WOULD be allowed â€”
     // but with a slightly-off model range it stays a conservative block. Either
     // way `no_fake_pass` = the unverified concern was never treated as a defect.
-    println!("{}", serde_json::json!({
-        "ok": machine_concern && d2 == "approved",
-        "reviewer_broken": {
-            "decision": decision,
-            "findings_count": findings.len(),
-            "adjudicated": adjudicated,
-        },
-        "snapshot_broken_lines": snapshot.files.get(stock_key).map(|f| f.line_count),
-        "line_of_bug": line_of_bug,
-        "machine_confirmed_verified": machine_confirmed,
-        "machine_concern_unverified": machine_concern,
-        "evidence_semantics": "UNVERIFIED must NOT be auto-rewritten as a confirmed defect; machine_confirmed(false) => conservative block only",
-        "after_repair_decision": d2,
-        "gate": format!("REAL inference via {} model={}", cfg.endpoint, cfg.model),
-        "no_fake_pass": d2 == "approved", // the BROKEN file is never auto-accepted; acceptance only after the repair's real review
-    }));
+    println!(
+        "{}",
+        serde_json::json!({
+            "ok": machine_concern && d2 == "approved",
+            "reviewer_broken": {
+                "decision": decision,
+                "findings_count": findings.len(),
+                "adjudicated": adjudicated,
+            },
+            "snapshot_broken_lines": snapshot.files.get(stock_key).map(|f| f.line_count),
+            "line_of_bug": line_of_bug,
+            "machine_confirmed_verified": machine_confirmed,
+            "machine_concern_unverified": machine_concern,
+            "evidence_semantics": "UNVERIFIED must NOT be auto-rewritten as a confirmed defect; machine_confirmed(false) => conservative block only",
+            "after_repair_decision": d2,
+            "gate": format!("REAL inference via {} model={}", cfg.endpoint, cfg.model),
+            "no_fake_pass": d2 == "approved", // the BROKEN file is never auto-accepted; acceptance only after the repair's real review
+        })
+    );
     let _ = snapshot2;
 }
 
@@ -1444,7 +2049,13 @@ pub(crate) fn run_live_4role_demo() {
     use nai_lattice_gastown::orchestration::agent::real_completion;
     use nai_lattice_gastown::review_evidence::EvidenceVerdict;
 
-    let cfg = match ProviderConfig::from_env() { Ok(c) => c, Err(e) => { println!("{}", serde_json::json!({"ok":false,"error":e})); return; } };
+    let cfg = match ProviderConfig::from_env() {
+        Ok(c) => c,
+        Err(e) => {
+            println!("{}", serde_json::json!({"ok":false,"error":e}));
+            return;
+        }
+    };
     let dir = std::env::temp_dir().join(format!("gastown-4role-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("src")).unwrap();
@@ -1473,10 +2084,19 @@ pub(crate) fn run_live_4role_demo() {
         let user = format!("Review this Rust file `src/fees.rs` ({} lines):\n```rust\n{src}\n```\nOUTPUT ONLY JSON: {{\"decision\":\"approved\"|\"changes_requested\",\"findings\":[{{\"severity\":\"critical\"|\"major\"|\"minor\",\"message\":\"<why>\",\"evidence\":{{\"path\":\"src/fees.rs\",\"lines\":[<lo>,<hi>],\"snippet\":\"<exact substring from the file>\"}}}}]}}.", src.lines().count());
         let raw = real_completion(&cfg, system, &user, 800).unwrap_or_default();
         let parsed = parse_review_json(&raw);
-        let decision = parsed.get("decision").and_then(|d| d.as_str()).unwrap_or("unparseable").to_string();
+        let decision = parsed
+            .get("decision")
+            .and_then(|d| d.as_str())
+            .unwrap_or("unparseable")
+            .to_string();
         let findings: Vec<nai_lattice_gastown::orchestration::state::Finding> = parsed
-            .get("findings").and_then(|f| f.as_array()).cloned().unwrap_or_default()
-            .iter().filter_map(nai_lattice_gastown::orchestration::adversarial::finding_from_json).collect();
+            .get("findings")
+            .and_then(|f| f.as_array())
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(nai_lattice_gastown::orchestration::adversarial::finding_from_json)
+            .collect();
         let verdicts: Vec<serde_json::Value> = findings.iter().map(|f| {
             let v = verify_finding(&snapshot, f, &[]);
             serde_json::json!({"message":f.message, "severity":f.severity, "lines":f.evidence.as_ref().and_then(|e|e.lines), "verdict": v.as_str()})
@@ -1491,36 +2111,66 @@ pub(crate) fn run_live_4role_demo() {
         }));
     }
 
-    let any_confirmed = roles.iter().any(|r| r["verdicts"].as_array().map(|a| a.iter().any(|v| v["verdict"]=="verified")).unwrap_or(false));
-    let any_concern = roles.iter().any(|r| r["verdicts"].as_array().map(|a| a.iter().any(|v| v["verdict"]!="hallucinated")).unwrap_or(false));
-    println!("{}", serde_json::json!({
-        "ok": any_confirmed || any_concern,
-        "roles_run": 4,
-        "distinct_roles": true,
-        "model": cfg.model,
-        "roles": roles,
-        "evidence_semantics": "only verdict=verified is a confirmed defect; unverified concerns never auto-rewrite",
-        "summary": "4 distinct real-model review roles (A, B, Adversarial, Adjudicator) on a real underflow defect",
-    }));
+    let any_confirmed = roles.iter().any(|r| {
+        r["verdicts"]
+            .as_array()
+            .map(|a| a.iter().any(|v| v["verdict"] == "verified"))
+            .unwrap_or(false)
+    });
+    let any_concern = roles.iter().any(|r| {
+        r["verdicts"]
+            .as_array()
+            .map(|a| a.iter().any(|v| v["verdict"] != "hallucinated"))
+            .unwrap_or(false)
+    });
+    println!(
+        "{}",
+        serde_json::json!({
+            "ok": any_confirmed || any_concern,
+            "roles_run": 4,
+            "distinct_roles": true,
+            "model": cfg.model,
+            "roles": roles,
+            "evidence_semantics": "only verdict=verified is a confirmed defect; unverified concerns never auto-rewrite",
+            "summary": "4 distinct real-model review roles (A, B, Adversarial, Adjudicator) on a real underflow defect",
+        })
+    );
 }
 
 /// Collapse a prompt to its first line (distinctness marker).
 fn enters(s: &str) -> String {
     let first = s.lines().next().unwrap_or("").trim();
-    if first.len() > 70 { first[..70].to_string() } else { first.to_string() }
+    if first.len() > 70 {
+        first[..70].to_string()
+    } else {
+        first.to_string()
+    }
 }
 
 /// Tolerantly parse a reviewer model's JSON (strips markdown fences / trailing).
 fn parse_review_json(raw: &str) -> serde_json::Value {
     let t = raw.trim();
-    let t = t.strip_prefix("```json").or_else(|| t.strip_prefix("```")).unwrap_or(t);
+    let t = t
+        .strip_prefix("```json")
+        .or_else(|| t.strip_prefix("```"))
+        .unwrap_or(t);
     let t = t.strip_suffix("```").unwrap_or(t).trim();
     // Recover a balanced top-level object.
     let (start, _) = t.find('{').map(|i| (i, 0)).unwrap_or((0, 0));
     let mut depth = 0i32;
     let mut end = t.len();
     for (idx, c) in t[start..].char_indices() {
-        match c { '{' => depth += 1, '}' => { depth -= 1; if depth == 0 { end = start + idx + 1; break; } } _ => {} }
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    end = start + idx + 1;
+                    break;
+                }
+            }
+            _ => {}
+        }
     }
     serde_json::from_str(&t[start..end]).unwrap_or_else(|_| serde_json::json!({}))
 }
@@ -1539,7 +2189,8 @@ impl HostAgentRunner {
     /// review prompt and return its text output (best-effort; the JSON decision
     /// is parsed downstream).
     pub(crate) fn codex_review(model: &str, system: &str, user: &str) -> String {
-        let codex = std::env::var_os("CODEX_CLI").map(std::path::PathBuf::from)
+        let codex = std::env::var_os("CODEX_CLI")
+            .map(std::path::PathBuf::from)
             .unwrap_or_else(|| std::path::PathBuf::from("codex"));
         let prompt = format!("{system}\n\n{user}");
         // On Windows npm shims codex as `codex.ps1`/`codex.cmd`; `Command::new("codex")`
@@ -1566,16 +2217,31 @@ impl HostAgentRunner {
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped());
             #[cfg(windows)]
-            { use std::os::windows::process::CommandExt; cmd.creation_flags(0x0800_0000); }
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x0800_0000);
+            }
             match cmd.spawn() {
                 Ok(mut child) => {
                     use std::io::Write as _;
-                    let _ = child.stdin.as_mut().map(|s| { let _ = s.write_all(prompt.as_bytes()); let _ = s.flush(); });
+                    let _ = child.stdin.as_mut().map(|s| {
+                        let _ = s.write_all(prompt.as_bytes());
+                        let _ = s.flush();
+                    });
                     match child.wait_with_output() {
                         Ok(o) => {
                             let s = String::from_utf8_lossy(&o.stdout).into_owned();
-                            if !s.trim().is_empty() { return s; }
-                            last_err = format!("{} -> empty stdout (stderr={})", cand.display(), String::from_utf8_lossy(&o.stderr).chars().take(240).collect::<String>());
+                            if !s.trim().is_empty() {
+                                return s;
+                            }
+                            last_err = format!(
+                                "{} -> empty stdout (stderr={})",
+                                cand.display(),
+                                String::from_utf8_lossy(&o.stderr)
+                                    .chars()
+                                    .take(240)
+                                    .collect::<String>()
+                            );
                         }
                         Err(e) => last_err = format!("{} wait: {e}", cand.display()),
                     }
@@ -1597,15 +2263,33 @@ impl AgentRunner for HostAgentRunner {
         let hive_controls = ctx.bead.metadata.get("hive_controls");
         // Reviewer toggle: skip a REVIEW-PASS dispatch when reviewer=false.
         if ctx.review_role.is_some() {
-            if hive_controls.and_then(|c| c.get("reviewer")).and_then(|v| v.as_bool()) == Some(false) {
-                return Ok(DispatchResult { done: false, pr_url: None, summary: Some("review pass skipped (hive_controls.reviewer=false)".into()), review: None });
+            if hive_controls
+                .and_then(|c| c.get("reviewer"))
+                .and_then(|v| v.as_bool())
+                == Some(false)
+            {
+                return Ok(DispatchResult {
+                    done: false,
+                    pr_url: None,
+                    summary: Some("review pass skipped (hive_controls.reviewer=false)".into()),
+                    review: None,
+                });
             }
         }
         // Town-agent toggle: skip a non-review agent dispatch (polecat/refinery/
         // mayor) when agents=false.
         if ctx.review_role.is_none() {
-            if hive_controls.and_then(|c| c.get("agents")).and_then(|v| v.as_bool()) == Some(false) {
-                return Ok(DispatchResult { done: false, pr_url: None, summary: Some("agent dispatch skipped (hive_controls.agents=false)".into()), review: None });
+            if hive_controls
+                .and_then(|c| c.get("agents"))
+                .and_then(|v| v.as_bool())
+                == Some(false)
+            {
+                return Ok(DispatchResult {
+                    done: false,
+                    pr_url: None,
+                    summary: Some("agent dispatch skipped (hive_controls.agents=false)".into()),
+                    review: None,
+                });
             }
         }
         use nai_lattice_supervisor::{ProcessSpec, WorkerLimits};
@@ -1614,19 +2298,30 @@ impl AgentRunner for HostAgentRunner {
         // findings. This is how Reviewer A/B/Adversarial/Adjudicator are run by
         // the live scheduler against the real model endpoint.
         if let Some(role) = ctx.review_role {
-            use nai_lattice_gastown::orchestration::agent::{ProviderConfig, real_completion};
             use nai_lattice_gastown::orchestration::adversarial::finding_from_json;
+            use nai_lattice_gastown::orchestration::agent::{real_completion, ProviderConfig};
             use nai_lattice_gastown::orchestration::state::ReviewDecision;
             let cfg = ProviderConfig::from_env().map_err(|e| format!("provider: {e}"))?;
             // The resolved per-role model overrides the default endpoint model.
             let _ = role;
-            let model = ctx.review_model.clone().unwrap_or_else(|| cfg.model.clone());
+            let model = ctx
+                .review_model
+                .clone()
+                .unwrap_or_else(|| cfg.model.clone());
             let role_label = match ctx.review_role {
                 Some(rr) => match rr {
-                    nai_lattice_gastown::orchestration::state::ReviewPassRole::ReviewerA => "Reviewer A",
-                    nai_lattice_gastown::orchestration::state::ReviewPassRole::ReviewerB => "Reviewer B (adversarial second opinion)",
-                    nai_lattice_gastown::orchestration::state::ReviewPassRole::Adversarial => "Adversarial (breaking)",
-                    nai_lattice_gastown::orchestration::state::ReviewPassRole::Adjudicator => "Adjudicator (evidence validation)",
+                    nai_lattice_gastown::orchestration::state::ReviewPassRole::ReviewerA => {
+                        "Reviewer A"
+                    }
+                    nai_lattice_gastown::orchestration::state::ReviewPassRole::ReviewerB => {
+                        "Reviewer B (adversarial second opinion)"
+                    }
+                    nai_lattice_gastown::orchestration::state::ReviewPassRole::Adversarial => {
+                        "Adversarial (breaking)"
+                    }
+                    nai_lattice_gastown::orchestration::state::ReviewPassRole::Adjudicator => {
+                        "Adjudicator (evidence validation)"
+                    }
                 },
                 None => "reviewer",
             };
@@ -1637,10 +2332,19 @@ impl AgentRunner for HostAgentRunner {
                     let p = e.path();
                     if p.is_file() {
                         if let Ok(content) = std::fs::read_to_string(&p) {
-                            let rel = p.strip_prefix(&ctx.worktree_root).map(|r| r.to_string_lossy().into_owned()).unwrap_or_else(|_| p.to_string_lossy().into_owned());
+                            let rel = p
+                                .strip_prefix(&ctx.worktree_root)
+                                .map(|r| r.to_string_lossy().into_owned())
+                                .unwrap_or_else(|_| p.to_string_lossy().into_owned());
                             let count = content.lines().count();
-                            let snippet: String = content.lines().take(200).map(|l| l.to_string() + "\n").collect();
-                            ctx_text.push_str(&format!("### {rel} ({count} lines)\n```\n{snippet}```\n"));
+                            let snippet: String = content
+                                .lines()
+                                .take(200)
+                                .map(|l| l.to_string() + "\n")
+                                .collect();
+                            ctx_text.push_str(&format!(
+                                "### {rel} ({count} lines)\n```\n{snippet}```\n"
+                            ));
                             break; // one file is enough for the demo/worker
                         }
                     }
@@ -1661,18 +2365,31 @@ impl AgentRunner for HostAgentRunner {
                 real_completion(&cfg, &sys, &user, 900).unwrap_or_default()
             };
             let parsed = parse_review_json(&raw);
-            let decision = parsed.get("decision").and_then(|d| d.as_str()).unwrap_or("changes_requested");
+            let decision = parsed
+                .get("decision")
+                .and_then(|d| d.as_str())
+                .unwrap_or("changes_requested");
             let findings: Vec<nai_lattice_gastown::orchestration::state::Finding> = parsed
-                .get("findings").and_then(|f| f.as_array()).cloned().unwrap_or_default()
-                .iter().filter_map(finding_from_json).collect();
+                .get("findings")
+                .and_then(|f| f.as_array())
+                .cloned()
+                .unwrap_or_default()
+                .iter()
+                .filter_map(finding_from_json)
+                .collect();
             return Ok(DispatchResult {
                 done: false,
                 pr_url: None,
                 summary: Some(format!("review pass ({role_label})")),
-                review: Some(nai_lattice_gastown::orchestration::scheduler::ReviewerOutcome {
-                    decision: match decision { "approved" => ReviewDecision::Approved, _ => ReviewDecision::ChangesRequested },
-                    findings,
-                }),
+                review: Some(
+                    nai_lattice_gastown::orchestration::scheduler::ReviewerOutcome {
+                        decision: match decision {
+                            "approved" => ReviewDecision::Approved,
+                            _ => ReviewDecision::ChangesRequested,
+                        },
+                        findings,
+                    },
+                ),
             });
         }
         // 1. Resolve the rig's truth root. Filesystem-first rigs (P0: attach an
@@ -1688,7 +2405,9 @@ impl AgentRunner for HostAgentRunner {
                 std::env::var_os("LOCALAPPDATA")
                     .map(PathBuf::from)
                     .unwrap_or_else(|| PathBuf::from("."))
-                    .join("NAI").join("Helldesk").join("repos")
+                    .join("NAI")
+                    .join("Helldesk")
+                    .join("repos")
             });
         let truth_root: PathBuf = if is_attached {
             // Attach mode: reuse the existing checkout. No clone, no fetch of a
@@ -1699,20 +2418,27 @@ impl AgentRunner for HostAgentRunner {
             let t = base.join(&ctx.rig_id);
             std::fs::create_dir_all(&t).map_err(|e| e.to_string())?;
             let clone_spec = nai_lattice_gastown::orchestration::git::CloneSpec {
-                git_url: rig.as_ref().map(|r| r.git_url.clone()).unwrap_or_else(|| ".".to_string()),
+                git_url: rig
+                    .as_ref()
+                    .map(|r| r.git_url.clone())
+                    .unwrap_or_else(|| ".".to_string()),
                 destination: t.clone(),
                 branch: ctx.default_branch.clone(),
                 depth: None,
                 token_env: None,
             };
-            let clone = nai_lattice_gastown::orchestration::git::clone_rig(&clone_spec).map_err(|e| e.to_string())?;
+            let clone = nai_lattice_gastown::orchestration::git::clone_rig(&clone_spec)
+                .map_err(|e| e.to_string())?;
             if !clone.exit_ok {
                 return Err(format!("rig clone failed: {}", clone.stderr));
             }
             t
         };
         if !truth_root.is_dir() || !truth_root.join(".git").exists() {
-            return Err(format!("rig truth root is not a git repo: {}", truth_root.display()));
+            return Err(format!(
+                "rig truth root is not a git repo: {}",
+                truth_root.display()
+            ));
         }
 
         // 2. Create (or reuse) the isolated worktree for this bead's branch. The
@@ -1728,7 +2454,12 @@ impl AgentRunner for HostAgentRunner {
             truth_root.clone()
         } else {
             let w = truth_root.join(&ctx.branch);
-            let wtrep = nai_lattice_gastown::orchestration::git::worktree(&truth_root, &w, &ctx.branch, &ctx.default_branch);
+            let wtrep = nai_lattice_gastown::orchestration::git::worktree(
+                &truth_root,
+                &w,
+                &ctx.branch,
+                &ctx.default_branch,
+            );
             let _ = wtrep;
             // Apply sparse-checkout when the rig config requests it (large repos):
             // restrict materialization to the configured pathspec so a polecat's
@@ -1769,30 +2500,63 @@ impl AgentRunner for HostAgentRunner {
                 _ => None,
             },
         });
-        let tmp = std::env::temp_dir().join(format!("naf-ga-{}-{}.json", std::process::id(), super::rand_u64()));
-        std::fs::write(&tmp, serde_json::to_vec(&req).unwrap_or_default()).map_err(|e| e.to_string())?;
+        let tmp = std::env::temp_dir().join(format!(
+            "naf-ga-{}-{}.json",
+            std::process::id(),
+            super::rand_u64()
+        ));
+        std::fs::write(&tmp, serde_json::to_vec(&req).unwrap_or_default())
+            .map_err(|e| e.to_string())?;
         let program = std::env::current_exe().unwrap_or_else(|_| "nai-fabric-host.exe".into());
-        let limits = WorkerLimits { timeout: std::time::Duration::from_secs(600), idle_timeout: None, ..Default::default() };
+        let limits = WorkerLimits {
+            timeout: std::time::Duration::from_secs(600),
+            idle_timeout: None,
+            ..Default::default()
+        };
         let spec = ProcessSpec {
             program,
-            args: vec!["helldesk-agent".to_string(), tmp.to_string_lossy().into_owned()],
+            args: vec![
+                "helldesk-agent".to_string(),
+                tmp.to_string_lossy().into_owned(),
+            ],
             cwd: Some(truth_root.clone()),
             env: std::collections::BTreeMap::new(),
             no_console: true,
             no_capture: false, // structured decision is read from stdout
         };
-        let outcome = nai_lattice_supervisor::child::run(&spec, &limits).map_err(|e| e.to_string())?;
+        let outcome =
+            nai_lattice_supervisor::child::run(&spec, &limits).map_err(|e| e.to_string())?;
         let _ = std::fs::remove_file(&tmp);
-        if matches!(outcome.exit_status, nai_lattice_supervisor::ExitStatus::TimedOut) {
-            return Err(format!("helldesk-agent {role} worker timed out ({:?}ms)", outcome.wall_ms));
+        if matches!(
+            outcome.exit_status,
+            nai_lattice_supervisor::ExitStatus::TimedOut
+        ) {
+            return Err(format!(
+                "helldesk-agent {role} worker timed out ({:?}ms)",
+                outcome.wall_ms
+            ));
         }
-        if !matches!(outcome.exit_status, nai_lattice_supervisor::ExitStatus::Success) {
-            return Err(format!("helldesk-agent {role} worker failed: {:?}: {}", outcome.exit_status, outcome.stderr));
+        if !matches!(
+            outcome.exit_status,
+            nai_lattice_supervisor::ExitStatus::Success
+        ) {
+            return Err(format!(
+                "helldesk-agent {role} worker failed: {:?}: {}",
+                outcome.exit_status, outcome.stderr
+            ));
         }
-        let envelope: serde_json::Value =
-            serde_json::from_str(outcome.stdout.trim()).map_err(|e| format!("bad worker output: {e}"))?;
-        if !envelope.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
-            return Err(envelope.get("error").and_then(|v| v.as_str()).unwrap_or("agent worker error").to_string());
+        let envelope: serde_json::Value = serde_json::from_str(outcome.stdout.trim())
+            .map_err(|e| format!("bad worker output: {e}"))?;
+        if !envelope
+            .get("ok")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+        {
+            return Err(envelope
+                .get("error")
+                .and_then(|v| v.as_str())
+                .unwrap_or("agent worker error")
+                .to_string());
         }
         let decision: nai_lattice_gastown::orchestration::agent::AgentDecision =
             serde_json::from_value(envelope.get("decision").cloned().unwrap_or_default())
@@ -1824,9 +2588,16 @@ pub(crate) fn start_scheduler_thread() {
             // the event watermark â†’ the Inquisitor never recursively re-triggers
             // without NEW events (idempotency + no self-retrigger). The brain is
             // the OpenAI `gpt-6-luna` Codex path (federated).
-            if std::env::var("NAI_INQUISITOR_ENABLED").map(|v| v == "1" || v.eq_ignore_ascii_case("true")).unwrap_or(true) {
+            if std::env::var("NAI_INQUISITOR_ENABLED")
+                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                .unwrap_or(true)
+            {
                 if let Some(town) = orch.town() {
-                    let _ = crate::inquisitor::governor::process_hook_events(orch.store(), &town.town_id, "codex");
+                    let _ = crate::inquisitor::governor::process_hook_events(
+                        orch.store(),
+                        &town.town_id,
+                        "codex",
+                    );
                 }
             }
             std::thread::sleep(std::time::Duration::from_secs(11));
@@ -1843,11 +2614,14 @@ const MAX_CTRL_HTTP: usize = 64;
 struct HttpLease;
 impl HttpLease {
     fn acquire() -> Option<Self> {
-        ACTIVE_CTRL_HTTP.fetch_update(
-            std::sync::atomic::Ordering::AcqRel,
-            std::sync::atomic::Ordering::Acquire,
-            |n| (n < MAX_CTRL_HTTP).then_some(n + 1),
-        ).ok().map(|_| Self)
+        ACTIVE_CTRL_HTTP
+            .fetch_update(
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+                |n| (n < MAX_CTRL_HTTP).then_some(n + 1),
+            )
+            .ok()
+            .map(|_| Self)
     }
 }
 impl Drop for HttpLease {
@@ -1862,7 +2636,10 @@ pub(crate) fn start_control_server() {
     // Ensure the control token exists (persisted, user-scoped) BEFORE the server
     // starts so the operator has a stable secret across restarts and reads.
     let _ = control_auth_token();
-    let port = std::env::var("HELLDESK_CTRL_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(8787);
+    let port = std::env::var("HELLDESK_CTRL_PORT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(8787);
     std::thread::Builder::new()
         .name("gastown-ctrl-http".into())
         .spawn(move || {
@@ -1873,6 +2650,12 @@ pub(crate) fn start_control_server() {
                     return;
                 }
             };
+            // The extension CSP origin is trusted configuration, never the
+            // incoming Host header. Production uses the bound loopback port;
+            // a reverse proxy/QA host opts in with NAI_LATTICE_PUBLIC_ORIGIN.
+            let extension_origins = std::sync::Arc::new(
+                crate::lattice_extensions::trusted_extension_origins(port),
+            );
             tracing::info!(port, "Gas Town control server listening on http://127.0.0.1:{port}/dashboard");
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { continue };
@@ -1880,6 +2663,7 @@ pub(crate) fn start_control_server() {
                     let _ = write_resp_status(&mut stream, 503, &serde_json::json!({"error":"local control server saturated"}));
                     continue;
                 };
+                let extension_origins = std::sync::Arc::clone(&extension_origins);
                 std::thread::spawn(move || {
                     let _lease = lease;
                     use std::io::{Read as _, Write as _};
@@ -1899,16 +2683,60 @@ pub(crate) fn start_control_server() {
                     let mut auth_header: Option<String> = None;
                     let mut host_header: Option<String> = None;
                     let mut origin_header: Option<String> = None;
+                    let mut content_length: Option<usize> = None;
+                    let mut duplicate_host = false;
                     let headers_and_body = req.split_once("\r\n\r\n");
                     if let Some((hdr, b)) = headers_and_body {
                         body = b.trim().to_string();
                         for line in hdr.split("\r\n").skip(1) {
-                            if let Some(v) = line.strip_prefix("Authorization:") {
-                                auth_header = Some(v.trim().to_string());
-                            } else if let Some(v) = line.strip_prefix("Host:") {
-                                host_header = Some(v.trim().to_string());
-                            } else if let Some(v) = line.strip_prefix("Origin:") {
-                                origin_header = Some(v.trim().to_string());
+                            // HTTP field names are case-insensitive. The old
+                            // `strip_prefix("Host:")` form silently ignored a
+                            // lowercase `host:` header, bypassing the loopback
+                            // authority guard and the extension CSP origin.
+                            let Some((name, value)) = split_header_line(line) else {
+                                continue;
+                            };
+                            if name.eq_ignore_ascii_case("authorization") {
+                                auth_header = Some(value.to_string());
+                            } else if name.eq_ignore_ascii_case("host") {
+                                if host_header.is_some() {
+                                    duplicate_host = true;
+                                } else {
+                                    host_header = Some(value.to_string());
+                                }
+                            } else if name.eq_ignore_ascii_case("origin") {
+                                origin_header = Some(value.to_string());
+                            } else if name.eq_ignore_ascii_case("content-length") {
+                                content_length = value.parse::<usize>().ok();
+                            }
+                        }
+                    }
+                    if duplicate_host {
+                        return write_resp_status(
+                            &mut stream,
+                            400,
+                            &serde_json::json!({
+                                "error": "bad_request",
+                                "reason": "duplicate Host header"
+                            }),
+                        );
+                    }
+                    // The control server's first read is 8 KiB. A SIGNAL evidence
+                    // pin is JSON and may legitimately be larger. Read the declared
+                    // remainder only for this route, with a hard 1 MiB+1 ceiling so
+                    // the adapter can return its own 413 instead of a truncated 400.
+                    if method == "POST"
+                        && path.split('?').next() == Some("/lattice/api/signal/pin")
+                    {
+                        if let Some(declared) = content_length {
+                            let cap = 1_048_577usize;
+                            let want = declared.min(cap);
+                            let already = body.len();
+                            if want > already {
+                                let mut rest = vec![0u8; want - already];
+                                if stream.read_exact(&mut rest).is_ok() {
+                                    body.push_str(&String::from_utf8_lossy(&rest));
+                                }
                             }
                         }
                     }
@@ -1927,10 +2755,25 @@ pub(crate) fn start_control_server() {
                         None => true, // no browser â†’ allowed (curl/tests)
                         Some(origin) => loopback_origin(origin),
                     };
-                    if (!host_ok || !origin_ok) && path != "/health" {
-                        let reason = if !host_ok { "non-loopback Host (DNS rebinding guard)" } else { "non-loopback Origin (browser cross-origin guard)" };
-                        if !std::env::var("GT_ALLOW_EXTERNAL_HOST").is_ok() {
-                            tracing::warn!(host = %host_header.unwrap_or_default(), origin = %origin_header.unwrap_or_default(), "blocked non-loopback control-plane request: {}", reason);
+                    // The browser must not be able to use a loopback Host with a
+                    // different Origin (or vice versa) to reach the control plane.
+                    let authority_ok =
+                        authority_agrees(host_header.as_deref(), origin_header.as_deref());
+                    if (!host_ok || !origin_ok || !authority_ok) && path != "/health" {
+                        let reason = if !host_ok {
+                            "non-loopback or missing Host (DNS rebinding guard)"
+                        } else if !origin_ok {
+                            "non-loopback Origin (browser cross-origin guard)"
+                        } else {
+                            "Host/Origin authority mismatch"
+                        };
+                        // Extension assets are never served to a non-loopback
+                        // authority, even when the developer override is set.
+                        let extension_asset = path.starts_with("/lattice/extensions/");
+                        let allow_external = std::env::var("GT_ALLOW_EXTERNAL_HOST").is_ok()
+                            && !extension_asset;
+                        if !allow_external {
+                            tracing::warn!(host = %host_header.unwrap_or_default(), origin = %origin_header.unwrap_or_default(), "blocked control-plane request: {}", reason);
                             return write_resp_status(&mut stream, 403, &serde_json::json!({"error":"forbidden", "reason": reason}));
                         }
                     }
@@ -2050,6 +2893,39 @@ pub(crate) fn start_control_server() {
                         // product installer / NAI OS, never to the dashboard.
                         write_lattice_json(&mut stream, &crate::lattice_extensions::catalog());
                         return;
+                    } else if path.starts_with("/lattice/api/signal")
+                        || path == "/vendor/three.module.js"
+                        || path == "/vendor/RoundedBoxGeometry.js"
+                        || path.starts_with("/vendor/three.module.js?")
+                        || path.starts_with("/vendor/RoundedBoxGeometry.js?")
+                    {
+                        // NAI SIGNAL remote adapter + the exact, SHA-256-pinned
+                        // Three.js modules imported by the released peer-mesh
+                        // renderer. The adapter owns its own strict allowlist;
+                        // this dispatch is only the namespace boundary.
+                        crate::lattice_signal::serve(
+                            &mut stream,
+                            &method,
+                            &path,
+                            body.as_bytes(),
+                        );
+                        return;
+                    } else if path.split('?').next() == Some(crate::lattice_interop::DIRECTORY_ROUTE)
+                        || path.split('?').next() == Some(crate::lattice_interop::POLICY_ROUTE)
+                        || path.split('?').next() == Some(crate::lattice_interop::EVIDENCE_ROUTE)
+                    {
+                        // Same-origin FINOS directory gateway, approved-origin
+                        // policy and canonical interop evidence intake. The
+                        // module uses a fixed upstream, bounded cache, redirect
+                        // rejection and redacted evidence validation; this
+                        // dispatch never accepts a user-supplied upstream URL.
+                        crate::lattice_interop::serve(
+                            &mut stream,
+                            &method,
+                            &path,
+                            body.as_bytes(),
+                        );
+                        return;
                     } else if path.starts_with("/lattice/extensions/") {
                         // Integrity-verified, manifest-allowlisted extension
                         // assets. The response carries an extension CSP that
@@ -2057,13 +2933,21 @@ pub(crate) fn start_control_server() {
                         crate::lattice_extensions::serve(
                             &mut stream,
                             &path,
-                            host_header.as_deref(),
+                            extension_origins.as_slice(),
                         );
                         return;
                     } else if path.split('?').next() == Some("/lattice/api/query") {
                         // Server-side historical query (DASHBOARD_API §2).
                         let opts = crate::lattice_query::parse_query_opts(&path);
                         write_lattice_json(&mut stream, &crate::lattice_query::query(&opts));
+                        return;
+                    } else if path.split('?').next() == Some("/lattice/api/aggregate") {
+                        // Exact bucketed aggregation over the materialized
+                        // multi-dimensional index. The caller owns the display
+                        // resolution; raw events are never transported for
+                        // chart aggregation.
+                        let opts = crate::lattice_query::parse_aggregate_opts(&path);
+                        write_lattice_json(&mut stream, &crate::lattice_query::aggregate(&opts));
                         return;
                     } else if path.split('?').next() == Some("/lattice/api/traces") {
                         // Real request→response correlation (DASHBOARD_API §3).
@@ -2083,10 +2967,57 @@ pub(crate) fn start_control_server() {
                         // Execution-chain graph (gap audit §2.4): a CONSUMER of
                         // explicit span records only. Legacy point events never
                         // become nodes or edges.
+                        let opts = crate::lattice_trace_graph::parse_graph_opts(&path);
                         write_lattice_json(
                             &mut stream,
-                            &crate::lattice_trace_graph::graph(&trace_id),
+                            &crate::lattice_trace_graph::graph_with_opts(&trace_id, &opts),
                         );
+                        return;
+                    } else if path.split('?').next() == Some("/lattice/api/v2/memory/graph") {
+                        let (user_id, scope) = parse_user_scope_opts(&path);
+                        let out = match RUNTIME.get() {
+                            Some(rt) => rt.memory_graph.graph_view(user_id.as_deref(), scope.as_deref()),
+                            None => serde_json::json!({
+                                "schema": "lattice.memory-graph/v1",
+                                "nodes": [],
+                                "edges": [],
+                                "stats": { "record_count": 0, "node_count": 0, "edge_count": 0 }
+                            }),
+                        };
+                        write_lattice_json(&mut stream, &out);
+                        return;
+                    } else if path.split('?').next() == Some("/lattice/api/v2/memory/records") {
+                        let (user_id, scope, kind, limit) = parse_memory_records_opts(&path);
+                        let out = match RUNTIME.get() {
+                            Some(rt) => serde_json::json!({
+                                "schema": "lattice.memory-records/v1",
+                                "records": rt.memory_graph.list_records(
+                                    user_id.as_deref(),
+                                    scope.as_deref(),
+                                    kind.as_deref(),
+                                    limit
+                                )
+                            }),
+                            None => serde_json::json!({
+                                "schema": "lattice.memory-records/v1",
+                                "records": []
+                            }),
+                        };
+                        write_lattice_json(&mut stream, &out);
+                        return;
+                    } else if path.split('?').next() == Some("/lattice/api/v2/memory/export") {
+                        let (user_id, scope) = parse_user_scope_opts(&path);
+                        let out = match RUNTIME.get() {
+                            Some(rt) => rt.memory_graph.export(user_id.as_deref(), scope.as_deref()),
+                            None => serde_json::json!({
+                                "schema": "lattice.memory-export/v1",
+                                "user_id": user_id,
+                                "scope": scope,
+                                "count": 0,
+                                "records": []
+                            }),
+                        };
+                        write_lattice_json(&mut stream, &out);
                         return;
                     } else if path.split('?').next() == Some("/lattice/api/host-metrics") {
                         // Host telemetry (DASHBOARD_API §8): real CPU/memory/GPU
@@ -2391,7 +3322,7 @@ let corrective_rig = if let Some(pr) = p.rig_ids.first() { pr.clone() }
 fn write_html<W: std::io::Write>(w: &mut W, html: &str) {
     use std::io::Write as _;
     let resp = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n{}",
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-cache\r\nContent-Security-Policy: frame-ancestors 'none'\r\nConnection: close\r\n\r\n{}",
         html.len(),
         html
     );
@@ -2417,55 +3348,110 @@ fn derive_transition(
     // Project + convoy + primary correlation (resolved once per event).
     let owner = crate::inquisitor::governor::resolve_owner_primary(store, ev.bead_id.as_deref());
     let primary_id = owner.as_ref().map(|b| b.bead_id.clone());
-    let convoy_id = owner.as_ref().and_then(|b| b.parent_bead_id.clone())
-        .filter(|p| store.get_bead(p).map(|b| b.bead_type == nai_lattice_gastown::orchestration::state::BeadType::Convoy).unwrap_or(false));
-    let proj = proj_id.map(str::to_string)
-        .or_else(|| crate::project::find_project_for_bead(store, primary_id.as_deref().unwrap_or_default()).map(|p| p.project_id));
+    let convoy_id = owner
+        .as_ref()
+        .and_then(|b| b.parent_bead_id.clone())
+        .filter(|p| {
+            store
+                .get_bead(p)
+                .map(|b| b.bead_type == nai_lattice_gastown::orchestration::state::BeadType::Convoy)
+                .unwrap_or(false)
+        });
+    let proj = proj_id.map(str::to_string).or_else(|| {
+        crate::project::find_project_for_bead(store, primary_id.as_deref().unwrap_or_default())
+            .map(|p| p.project_id)
+    });
     // Execution bead = the bead the worker was running (the event's bead, or its
     // assignee if this is an agent event).
     let exec_id = ev.bead_id.clone().or_else(|| ev.agent_id.clone());
     // Attempt identity: the execution bead's dispatch counter (immutable history).
-    let attempt_id = store.get_bead(ev.bead_id.as_deref().unwrap_or_default())
-        .map(|b| b.dispatch_attempts).unwrap_or_default();
-    let rig = store.get_bead(ev.bead_id.as_deref().unwrap_or_default())
-        .and_then(|b| b.rig_id).or_else(|| ev.rig_id.clone());
+    let attempt_id = store
+        .get_bead(ev.bead_id.as_deref().unwrap_or_default())
+        .map(|b| b.dispatch_attempts)
+        .unwrap_or_default();
+    let rig = store
+        .get_bead(ev.bead_id.as_deref().unwrap_or_default())
+        .and_then(|b| b.rig_id)
+        .or_else(|| ev.rig_id.clone());
     // Map the raw event / status into a typed transition. Order matters: a
     // status_changed to failed/closed is an execution terminal, a dispatch is a
     // MAYOR_DISPATCHED, an inquisitor label is an INQUISITOR event, etc. Falls
     // back to a generic EXECUTION_* so nothing is dropped, but nothing is faked.
     let e = ev.event.to_ascii_lowercase();
-    let to = ev.data.get("to").and_then(|v| v.as_str()).unwrap_or_default();
-    let actor = ev.data.get("actor").and_then(|v| v.as_str()).unwrap_or_default();
-    let status = if to.eq_ignore_ascii_case("closed") { "complete" }
-        else if to.eq_ignore_ascii_case("failed") { "failed" }
-        else if to.eq_ignore_ascii_case("in_progress") || to.eq_ignore_ascii_case("in_review") { "in_progress" }
-        else if to.eq_ignore_ascii_case("open") { "retry" }
-        else if e.contains("blocked") { "blocked" }
-        else { "pending" };
+    let to = ev
+        .data
+        .get("to")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    let actor = ev
+        .data
+        .get("actor")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    let status = if to.eq_ignore_ascii_case("closed") {
+        "complete"
+    } else if to.eq_ignore_ascii_case("failed") {
+        "failed"
+    } else if to.eq_ignore_ascii_case("in_progress") || to.eq_ignore_ascii_case("in_review") {
+        "in_progress"
+    } else if to.eq_ignore_ascii_case("open") {
+        "retry"
+    } else if e.contains("blocked") {
+        "blocked"
+    } else {
+        "pending"
+    };
     // Typed transition derived from the durable event â€” never fabricated.
-    let kind = if e.contains("dispatch") || e.contains("mayor") { "MAYOR_DISPATCHED" }
-        else if e.contains("inquisitor") || e.contains("review") && (actor.eq_ignore_ascii_case("inquisitor") || e.contains("verdict")) { "INQUISITOR_REVIEWED" }
-        else if e.contains("corrective") || actor.eq_ignore_ascii_case("inquisitor") { "CORRECTION_CREATED" }
-        else if e.contains("convoy") || e.contains("bulk_bead") { "EVIDENCE_INGESTED" }
-        else if e.contains("gate") || e.contains("quality") || e.contains("verified") { "QUALITY_GATE_UPDATED" }
-        else if to.eq_ignore_ascii_case("failed") { "EXECUTION_FAILED" }
-        else if to.eq_ignore_ascii_case("closed") { "POLECAT_COMPLETED" }
-        else if to.eq_ignore_ascii_case("in_progress") && actor.eq_ignore_ascii_case("mayor") { "MAYOR_DISPATCHED" }
-        else if to.eq_ignore_ascii_case("open") { "EXECUTION_FAILED" }
-        else if to.eq_ignore_ascii_case("in_review") { "POLECAT_TOOL_EXECUTED" }
-        else if e.contains("tool") || e.contains("file") { "POLECAT_TOOL_EXECUTED" }
-        else if e.contains("evidence") || e.contains("artifact") { "EVIDENCE_INGESTED" }
-        else if e.contains("blocked") { "EXECUTION_BLOCKED" }
-        else { "EXECUTION_STARTED" };
+    let kind = if e.contains("dispatch") || e.contains("mayor") {
+        "MAYOR_DISPATCHED"
+    } else if e.contains("inquisitor")
+        || e.contains("review")
+            && (actor.eq_ignore_ascii_case("inquisitor") || e.contains("verdict"))
+    {
+        "INQUISITOR_REVIEWED"
+    } else if e.contains("corrective") || actor.eq_ignore_ascii_case("inquisitor") {
+        "CORRECTION_CREATED"
+    } else if e.contains("convoy") || e.contains("bulk_bead") {
+        "EVIDENCE_INGESTED"
+    } else if e.contains("gate") || e.contains("quality") || e.contains("verified") {
+        "QUALITY_GATE_UPDATED"
+    } else if to.eq_ignore_ascii_case("failed") {
+        "EXECUTION_FAILED"
+    } else if to.eq_ignore_ascii_case("closed") {
+        "POLECAT_COMPLETED"
+    } else if to.eq_ignore_ascii_case("in_progress") && actor.eq_ignore_ascii_case("mayor") {
+        "MAYOR_DISPATCHED"
+    } else if to.eq_ignore_ascii_case("open") {
+        "EXECUTION_FAILED"
+    } else if to.eq_ignore_ascii_case("in_review") {
+        "POLECAT_TOOL_EXECUTED"
+    } else if e.contains("tool") || e.contains("file") {
+        "POLECAT_TOOL_EXECUTED"
+    } else if e.contains("evidence") || e.contains("artifact") {
+        "EVIDENCE_INGESTED"
+    } else if e.contains("blocked") {
+        "EXECUTION_BLOCKED"
+    } else {
+        "EXECUTION_STARTED"
+    };
     // Bounded, safe summary: the worker's recorded reason/proves, never the full
     // prompt or credentials.
-    let reason = ev.data.get("bounded_reason").and_then(|v| v.as_str())
+    let reason = ev
+        .data
+        .get("bounded_reason")
+        .and_then(|v| v.as_str())
         .or_else(|| ev.data.get("reason").and_then(|v| v.as_str()))
         .unwrap_or("");
-    let summary = if !reason.is_empty() { reason.to_string() }
-        else if let Some(body) = store.get_bead(ev.bead_id.as_deref().unwrap_or_default()).and_then(|b| b.body) {
-            body.chars().take(220).collect::<String>()
-        } else { ev.event.clone() };
+    let summary = if !reason.is_empty() {
+        reason.to_string()
+    } else if let Some(body) = store
+        .get_bead(ev.bead_id.as_deref().unwrap_or_default())
+        .and_then(|b| b.body)
+    {
+        body.chars().take(220).collect::<String>()
+    } else {
+        ev.event.clone()
+    };
     // Right after kind/reason: verify the reason is forwarded (bounded).
     serde_json::json!({
         "event_type": kind,
@@ -2490,15 +3476,25 @@ fn derive_transition(
 /// "it has stalled". Also the current wall-clock so the client can age items.
 fn sse_liveness(store: &OrchestrationStore, now_ms: i64) -> serde_json::Value {
     use nai_lattice_gastown::orchestration::state::BeadStatus;
-    let in_flight: Vec<serde_json::Value> = store.list_beads().into_iter()
-        .filter(|b| b.status == BeadStatus::Open || b.status == BeadStatus::InProgress || b.status == BeadStatus::InReview)
+    let in_flight: Vec<serde_json::Value> = store
+        .list_beads()
+        .into_iter()
+        .filter(|b| {
+            b.status == BeadStatus::Open
+                || b.status == BeadStatus::InProgress
+                || b.status == BeadStatus::InReview
+        })
         .map(|b| {
             let age_ms = now_ms.saturating_sub(parse_iso_or_now(&b.updated_at, now_ms));
             let attempts = b.dispatch_attempts;
             let status = b.status.as_str();
             let rig = b.rig_id.clone().unwrap_or_default();
             // Most recent event for this bead (bounded by the per-bead index).
-            let last_event = store.events_for_bead(&b.bead_id).pop().map(|e| e.created_at).unwrap_or_default();
+            let last_event = store
+                .events_for_bead(&b.bead_id)
+                .pop()
+                .map(|e| e.created_at)
+                .unwrap_or_default();
             serde_json::json!({
                 "bead_id": b.bead_id, "title": b.title, "status": status,
                 "attempts": attempts, "rig": rig,
@@ -2539,12 +3535,29 @@ fn notify_sse<W: std::io::Write>(w: &mut W, town_id: &str, last_event_id: &str) 
         // Heartbeat = liveness only (not engineering activity). The `id:` cursor
         // is the durable event-log count, so a reconnect replays missed events
         // idempotently and the frontend can advance a stable cursor.
-        let _ = w.write_all(format!("id: {seen}\r\nevent: sync\ndata: {}\r\n\r\n", serde_json::json!({"count": seen, "cursor": seen})).as_bytes());
+        let _ = w.write_all(
+            format!(
+                "id: {seen}\r\nevent: sync\ndata: {}\r\n\r\n",
+                serde_json::json!({"count": seen, "cursor": seen})
+            )
+            .as_bytes(),
+        );
         // Liveness envelope (P0-E observability): "is work moving or stalled?"
         // Reported on connect and refreshed periodically below.
-        let liveness = sse_liveness(&store, nai_lattice_gastown::orchestration::reconciler::parse_iso_ms(
-            &nai_lattice_gastown::orchestration::state::now()).unwrap_or(0));
-        let _ = w.write_all(format!("id: {seen}\r\nevent: liveness\ndata: {}\r\n\r\n", serde_json::to_string(&liveness).unwrap_or_default()).as_bytes());
+        let liveness = sse_liveness(
+            &store,
+            nai_lattice_gastown::orchestration::reconciler::parse_iso_ms(
+                &nai_lattice_gastown::orchestration::state::now(),
+            )
+            .unwrap_or(0),
+        );
+        let _ = w.write_all(
+            format!(
+                "id: {seen}\r\nevent: liveness\ndata: {}\r\n\r\n",
+                serde_json::to_string(&liveness).unwrap_or_default()
+            )
+            .as_bytes(),
+        );
         if from < evs.len() {
             // Replay the missed window as typed transition events (P0-E) â€” each
             // carries project/convoy/primary/execution correlation so the UI can
@@ -2552,11 +3565,15 @@ fn notify_sse<W: std::io::Write>(w: &mut W, town_id: &str, last_event_id: &str) 
             for ev in &evs[from..] {
                 let t = derive_transition(&store, ev, None);
                 let payload = serde_json::to_string(&t).unwrap_or_default();
-                let _ = w.write_all(format!("id: {seen}\r\nevent: transition\ndata: {payload}\r\n\r\n").as_bytes());
+                let _ = w.write_all(
+                    format!("id: {seen}\r\nevent: transition\ndata: {payload}\r\n\r\n").as_bytes(),
+                );
             }
             // Legacy raw batch for any client that still parses `event: events`.
             let payload = serde_json::to_string(&evs[from..]).unwrap_or_else(|_| "[]".into());
-            let _ = w.write_all(format!("id: {seen}\r\nevent: events\ndata: {}\r\n\r\n", payload).as_bytes());
+            let _ = w.write_all(
+                format!("id: {seen}\r\nevent: events\ndata: {}\r\n\r\n", payload).as_bytes(),
+            );
             let _ = w.flush();
         }
     }
@@ -2573,18 +3590,43 @@ fn notify_sse<W: std::io::Write>(w: &mut W, town_id: &str, last_event_id: &str) 
                 for ev in &evs[seen..evs.len()] {
                     let t = derive_transition(&store, ev, None);
                     let payload = serde_json::to_string(&t).unwrap_or_default();
-                    let _ = w.write_all(format!("id: {}\r\nevent: transition\ndata: {payload}\r\n\r\n", evs.len()).as_bytes());
+                    let _ = w.write_all(
+                        format!(
+                            "id: {}\r\nevent: transition\ndata: {payload}\r\n\r\n",
+                            evs.len()
+                        )
+                        .as_bytes(),
+                    );
                 }
-                let new_payload = serde_json::to_string(&evs[seen..evs.len()]).unwrap_or_else(|_| "[]".into());
-                let _ = w.write_all(format!("id: {}\r\nevent: events\ndata: {}\r\n\r\n", evs.len(), new_payload).as_bytes());
+                let new_payload =
+                    serde_json::to_string(&evs[seen..evs.len()]).unwrap_or_else(|_| "[]".into());
+                let _ = w.write_all(
+                    format!(
+                        "id: {}\r\nevent: events\ndata: {}\r\n\r\n",
+                        evs.len(),
+                        new_payload
+                    )
+                    .as_bytes(),
+                );
                 let _ = w.flush();
                 seen = evs.len();
             }
             // Periodic liveness: refresh the in-flight / stalled signal so the
             // dashboard always shows whether work is advancing or is idle.
-            let liveness = sse_liveness(&store, nai_lattice_gastown::orchestration::reconciler::parse_iso_ms(
-                &nai_lattice_gastown::orchestration::state::now()).unwrap_or(0));
-            let _ = w.write_all(format!("id: {seen}\r\nevent: liveness\ndata: {}\r\n\r\n", serde_json::to_string(&liveness).unwrap_or_default()).as_bytes());
+            let liveness = sse_liveness(
+                &store,
+                nai_lattice_gastown::orchestration::reconciler::parse_iso_ms(
+                    &nai_lattice_gastown::orchestration::state::now(),
+                )
+                .unwrap_or(0),
+            );
+            let _ = w.write_all(
+                format!(
+                    "id: {seen}\r\nevent: liveness\ndata: {}\r\n\r\n",
+                    serde_json::to_string(&liveness).unwrap_or_default()
+                )
+                .as_bytes(),
+            );
             let _ = w.flush();
         }
     }
@@ -2611,7 +3653,14 @@ fn write_resp<W: std::io::Write>(w: &mut W, value: &serde_json::Value) {
 fn write_resp_status<W: std::io::Write>(w: &mut W, status: u16, value: &serde_json::Value) {
     use std::io::Write as _;
     let body = serde_json::to_string_pretty(value).unwrap_or_default();
-    let reason = match status { 200=>"OK", 401=>"Unauthorized", 403=>"Forbidden", 400=>"Bad Request", 500=>"Internal Server Error", _=>"OK" };
+    let reason = match status {
+        200 => "OK",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        400 => "Bad Request",
+        500 => "Internal Server Error",
+        _ => "OK",
+    };
     let resp = format!(
         "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         body.len(),
@@ -2641,7 +3690,8 @@ fn write_lattice_json<W: std::io::Write>(w: &mut W, value: &serde_json::Value) {
 /// therefore require a control token. Loopback binding alone is NOT authorization.
 fn path_mutates(path: &str) -> bool {
     match path.trim_matches('/') {
-        "operator" | "batch" | "ticket" | "reconcile" | "start_batch" | "set_ticket_status" | "workstation" | "project" => true,
+        "operator" | "batch" | "ticket" | "reconcile" | "start_batch" | "set_ticket_status"
+        | "workstation" | "project" => true,
         _ => false,
     }
 }
@@ -2698,7 +3748,12 @@ fn restrict_file_acl(p: &std::path::Path) -> Result<(), String> {
     // then make it user-only. Best-effort; failure is non-fatal.
     if !user.is_empty() {
         let mut c = Command::new("icacls");
-        c.args([p.to_string_lossy().as_ref(), "/inheritance:r", &format!("{user}:F")]).creation_flags(0x0800_0000);
+        c.args([
+            p.to_string_lossy().as_ref(),
+            "/inheritance:r",
+            &format!("{user}:F"),
+        ])
+        .creation_flags(0x0800_0000);
         let _ = c.status();
     }
     Ok(())
@@ -2707,7 +3762,10 @@ fn restrict_file_acl(p: &std::path::Path) -> Result<(), String> {
 /// Stable-random salt (system time + proc id, good enough for a local token).
 fn randish_noop() -> u128 {
     use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0)
 }
 
 /// Verify an `Authorization: Bearer <token>` header against the control token.
@@ -2716,30 +3774,119 @@ fn randish_noop() -> u128 {
 fn control_token_ok(auth_header: Option<&str>) -> bool {
     let Some(ah) = auth_header else { return false };
     let token = ah.strip_prefix("Bearer ").map(str::trim);
-    token.map(|t| {
-        let want = control_auth_token();
-        let a = blake3::hash(t.as_bytes());
-        let b = blake3::hash(want.as_bytes());
-        a.as_bytes() == b.as_bytes()
-    }).unwrap_or(false)
+    token
+        .map(|t| {
+            let want = control_auth_token();
+            let a = blake3::hash(t.as_bytes());
+            let b = blake3::hash(want.as_bytes());
+            a.as_bytes() == b.as_bytes()
+        })
+        .unwrap_or(false)
 }
 
-/// DNS-rebinding guard: only loopback Hosts may reach the control plane.
+/// Split one HTTP header line without assuming a field-name case.
+///
+/// Returns `(name, value)` only for syntactically valid field lines. Empty or
+/// whitespace-containing names are rejected so a malformed request cannot
+/// masquerade as an authority header.
+fn split_header_line(line: &str) -> Option<(&str, &str)> {
+    let (name, value) = line.split_once(':')?;
+    if name.is_empty() || name.bytes().any(|b| b.is_ascii_whitespace()) {
+        return None;
+    }
+    Some((name, value.trim()))
+}
+
+/// Parse an HTTP authority (`host`, `host:port`, `[v6]`, `[v6]:port`).
+/// Rejects userinfo, paths, queries, fragments, whitespace and port 0.
+fn parse_authority(authority: &str) -> Option<(String, Option<u16>)> {
+    let authority = authority.trim();
+    if authority.is_empty()
+        || authority
+            .bytes()
+            .any(|b| b.is_ascii_whitespace() || matches!(b, b'/' | b'\\' | b'?' | b'#' | b'@'))
+    {
+        return None;
+    }
+    let (host, port) = if let Some(rest) = authority.strip_prefix('[') {
+        let (host, tail) = rest.split_once(']')?;
+        let port = match tail.strip_prefix(':') {
+            Some(value) => Some(value.parse::<u16>().ok()?),
+            None if tail.is_empty() => None,
+            None => return None,
+        };
+        (host.to_string(), port)
+    } else if let Some((host, value)) = authority.rsplit_once(':') {
+        if host.contains(':') {
+            // Unbracketed IPv6 with a port is ambiguous; treat the whole value
+            // as a host only when it parses as an address.
+            (authority.to_string(), None)
+        } else {
+            (host.to_string(), Some(value.parse::<u16>().ok()?))
+        }
+    } else {
+        (authority.to_string(), None)
+    };
+    if host.is_empty() {
+        return None;
+    }
+    if port == Some(0) {
+        return None;
+    }
+    Some((host, port))
+}
+
+fn host_is_loopback(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .map(|ip| ip.is_loopback())
+            .unwrap_or(false)
+}
+
+/// DNS-rebinding guard: only a valid loopback Host authority may reach the
+/// control plane. A missing Host is rejected (the server is HTTP/1.1).
 fn host_loopback(host: Option<&str>) -> bool {
-    let Some(h) = host else { return true }; // HTTP/1.0 or unusual â€” allow (loopback-bound anyway)
-    let h = h.trim().to_lowercase();
-    let h = h.split(':').next().unwrap_or("").trim(); // strip port
-    h == "127.0.0.1" || h == "localhost" || h == "::1" || h.starts_with("127.")
+    let Some(host) = host else { return false };
+    match parse_authority(host) {
+        Some((host, _)) => host_is_loopback(&host),
+        None => false,
+    }
 }
 
 /// Browser cross-origin guard: a foreign Origin cannot drive the control plane.
 fn loopback_origin(origin: &str) -> bool {
-    let o = origin.trim().to_lowercase();
-    if let Some(rest) = o.strip_prefix("http://") {
-        let host = rest.split(':').next().unwrap_or("");
-        return host == "127.0.0.1" || host == "localhost" || host == "::1";
+    let origin = origin.trim();
+    let rest = origin
+        .strip_prefix("http://")
+        .or_else(|| origin.strip_prefix("https://"));
+    let Some(rest) = rest else { return false };
+    let authority = rest.split('/').next().unwrap_or("");
+    match parse_authority(authority) {
+        Some((host, _)) => host_is_loopback(&host),
+        None => false,
     }
-    o.starts_with("http://127.") || o.starts_with("http://localhost") || o.starts_with("http://[::1]")
+}
+
+/// A browser request's Origin authority must match its Host authority. Both
+/// are loopback-validated separately; this prevents a loopback page on a
+/// different port (or a spoofed Host) from driving the control plane.
+fn authority_agrees(host: Option<&str>, origin: Option<&str>) -> bool {
+    let Some(origin) = origin else { return host.is_some() };
+    let Some(host) = host else { return false };
+    let host_authority = parse_authority(host);
+    let origin_authority = origin
+        .trim()
+        .strip_prefix("http://")
+        .or_else(|| origin.trim().strip_prefix("https://"))
+        .and_then(|rest| rest.split('/').next())
+        .and_then(parse_authority);
+    match (host_authority, origin_authority) {
+        (Some((host_name, host_port)), Some((origin_name, origin_port))) => {
+            host_name.eq_ignore_ascii_case(&origin_name) && host_port == origin_port
+        }
+        _ => false,
+    }
 }
 
 /// Effective hydration of the SSE reconnect contract is delegated to the client
@@ -2778,24 +3925,36 @@ pub(crate) fn rehydrate_recovered_town() {
 pub(crate) fn recover_interrupted_primary_on_startup() {
     let Some(orch) = ORCH.get() else { return };
     let store = orch.store();
-    if store.list_towns().is_empty() { return; }
+    if store.list_towns().is_empty() {
+        return;
+    }
     let now_ms = crate::now_unix_ms();
-    let lease_ms = store.hot_get("helldesk/lease_ms").and_then(|s| s.parse::<i64>().ok()).unwrap_or(120_000);
+    let lease_ms = store
+        .hot_get("helldesk/lease_ms")
+        .and_then(|s| s.parse::<i64>().ok())
+        .unwrap_or(120_000);
     // 1) Resume INTERRUPTED (not failed) in-flight primary work: in_progress whose
     //    lease expired on the dead process. Attempt history is preserved.
     let mut resumed = 0usize;
-    let in_flight: Vec<nai_lattice_gastown::orchestration::state::Bead> = store.list_beads().into_iter()
+    let in_flight: Vec<nai_lattice_gastown::orchestration::state::Bead> = store
+        .list_beads()
+        .into_iter()
         .filter(|b| b.status == nai_lattice_gastown::orchestration::state::BeadStatus::InProgress)
         .collect();
     for mut b in in_flight {
         // Only resume when we have a numeric lease watermark; otherwise leave it
         // untouched (do not guess and hand it to a second worker).
-        let last_beat = b.metadata.get("last_lease_beat").and_then(|v| v.as_str())
+        let last_beat = b
+            .metadata
+            .get("last_lease_beat")
+            .and_then(|v| v.as_str())
             .and_then(|s| s.parse::<i64>().ok());
         if let Some(beat) = last_beat {
             if now_ms - beat >= lease_ms {
                 b.status = nai_lattice_gastown::orchestration::state::BeadStatus::Open;
-                b.metadata.as_object_mut().map(|m| m.insert("resumed_at".to_string(), serde_json::json!(now_ms)));
+                b.metadata
+                    .as_object_mut()
+                    .map(|m| m.insert("resumed_at".to_string(), serde_json::json!(now_ms)));
                 store.put_bead(&b);
                 resumed += 1;
             }
@@ -2856,5 +4015,97 @@ mod auth_tests {
         assert!(!control_token_ok(None));
         // And a read-only path is never gated.
         assert!(!path_mutates("/dashboard"));
+    }
+
+    #[test]
+    fn header_names_are_case_insensitive_and_host_is_required() {
+        assert_eq!(
+            split_header_line("host: localhost:8800"),
+            Some(("host", "localhost:8800"))
+        );
+        assert_eq!(
+            split_header_line("Host: 127.0.0.1:8787"),
+            Some(("Host", "127.0.0.1:8787"))
+        );
+        assert_eq!(
+            split_header_line("HOST:[::1]:8800"),
+            Some(("HOST", "[::1]:8800"))
+        );
+        assert!(split_header_line(" bad-name: value").is_none());
+        assert!(split_header_line("no-colon").is_none());
+
+        assert!(host_loopback(Some("localhost:8800")));
+        assert!(host_loopback(Some("127.0.0.1:8787")));
+        assert!(host_loopback(Some("[::1]:8800")));
+        assert!(!host_loopback(Some("evil.example:8800")));
+        assert!(!host_loopback(Some("127.0.0.1.evil.example")));
+        assert!(!host_loopback(Some("127.0.0.1:not-a-port")));
+        assert!(!host_loopback(Some("127.0.0.1:0")));
+        assert!(!host_loopback(None));
+    }
+
+    #[test]
+    fn authority_must_agree_with_origin() {
+        assert!(loopback_origin("http://localhost:8800"));
+        assert!(loopback_origin("http://127.0.0.1:8800"));
+        assert!(loopback_origin("http://[::1]:8800"));
+        assert!(!loopback_origin("http://evil.example:8800"));
+        assert!(!loopback_origin("http://localhost.evil.example:8800"));
+
+        assert!(authority_agrees(
+            Some("localhost:8800"),
+            Some("http://localhost:8800")
+        ));
+        assert!(authority_agrees(Some("127.0.0.1:8787"), None));
+        assert!(!authority_agrees(
+            Some("localhost:8800"),
+            Some("http://127.0.0.1:8800")
+        ));
+        assert!(!authority_agrees(
+            Some("127.0.0.1:8787"),
+            Some("http://localhost:8800")
+        ));
+        assert!(!authority_agrees(None, Some("http://localhost:8800")));
+    }
+
+    #[test]
+    fn user_scope_and_memory_options_parse_correctly() {
+        let (u, s) =
+            super::parse_user_scope_opts("/lattice/api/v2/memory/graph?user_id=u123&scope=work");
+        assert_eq!(u.as_deref(), Some("u123"));
+        assert_eq!(s.as_deref(), Some("work"));
+
+        let (u2, s2) = super::parse_user_scope_opts("/lattice/api/v2/memory/graph?userId=u456");
+        assert_eq!(u2.as_deref(), Some("u456"));
+        assert_eq!(s2, None);
+
+        let (u3, s3, k, l) = super::parse_memory_records_opts(
+            "/lattice/api/v2/memory/records?user_id=u1&scope=work&kind=fact&limit=50",
+        );
+        assert_eq!(u3.as_deref(), Some("u1"));
+        assert_eq!(s3.as_deref(), Some("work"));
+        assert_eq!(k.as_deref(), Some("fact"));
+        assert_eq!(l, 50);
+    }
+}
+
+#[cfg(test)]
+mod html_csp_tests {
+    use super::write_html;
+
+    #[test]
+    fn privileged_html_is_not_frameable() {
+        let mut buf: Vec<u8> = Vec::new();
+        write_html(&mut buf, "<!doctype html><title>admin</title>");
+        let out = String::from_utf8_lossy(&buf);
+        assert!(
+            out.contains("Content-Security-Policy: frame-ancestors 'none'"),
+            "privileged HTML must not be frameable: {out}"
+        );
+        assert!(
+            !out.contains("frame-ancestors 'self'"),
+            "same-origin framing is forbidden: {out}"
+        );
+        assert!(out.contains("Content-Type: text/html; charset=utf-8"), "{out}");
     }
 }

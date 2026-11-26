@@ -49,8 +49,8 @@ impl Endpoints {
     /// fallback would collide with a real host's singleton/pipe).
     pub(crate) fn discover() -> Result<Self, String> {
         let instance = instance_from_env()?;
-        let sid = crate::win_acl::current_user_sid_string()
-            .unwrap_or_else(|| "S-1-0-0".to_string());
+        let sid =
+            crate::win_acl::current_user_sid_string().unwrap_or_else(|| "S-1-0-0".to_string());
         let user = std::env::var("USERNAME").ok();
         Ok(Self::from_identity(&sid, user.as_deref(), instance))
     }
@@ -196,13 +196,23 @@ pub(crate) fn discover_client_endpoint(cache_dir: Option<&PathBuf>) -> (String, 
         .unwrap_or_else(|| PathBuf::from("."));
     let candidates = vec![
         cache_dir.map(|p| p.join("endpoint.json")),
-        Some(local.join("NAI").join("Lattice").join("v1").join("endpoint.json")),
+        Some(
+            local
+                .join("NAI")
+                .join("Lattice")
+                .join("v1")
+                .join("endpoint.json"),
+        ),
     ];
     for cand in candidates.into_iter().flatten() {
         if let Ok(text) = std::fs::read_to_string(&cand) {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
                 if let Some(p) = v.get("canonical_pipe").and_then(|x| x.as_str()) {
-                    let alias = v.get("legacy_alias").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                    let alias = v
+                        .get("legacy_alias")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_string();
                     if !p.is_empty() {
                         return (p.to_string(), alias);
                     }
@@ -211,7 +221,9 @@ pub(crate) fn discover_client_endpoint(cache_dir: Option<&PathBuf>) -> (String, 
         }
     }
     // 2. Fallback: legacy username-derived alias (host still serves it).
-    let user = std::env::var("USERNAME").unwrap_or_else(|_| "unknown".into()).to_lowercase();
+    let user = std::env::var("USERNAME")
+        .unwrap_or_else(|_| "unknown".into())
+        .to_lowercase();
     let user_hash = blake3::hash(user.as_bytes()).to_hex().to_string();
     let alias = format!(r"\\.\pipe\NAI.AmbientFabric.NAF1.{}", &user_hash[..6]);
     (alias.clone(), alias)
@@ -269,7 +281,10 @@ mod tests {
         );
         assert_ne!(ep.legacy_alias, ep.canonical);
         assert_eq!(ep.instance, None);
-        assert_eq!(ep.names(), vec![ep.canonical.clone(), ep.legacy_alias.clone()]);
+        assert_eq!(
+            ep.names(),
+            vec![ep.canonical.clone(), ep.legacy_alias.clone()]
+        );
         assert_eq!(ep.user_sid, SID);
     }
 
@@ -313,8 +328,7 @@ mod tests {
             assert!(v.get(key).is_some(), "manifest lost required key {key}");
         }
 
-        let isolated_ep =
-            Endpoints::from_identity(SID, Some("Alice"), Some("qa-dashboard".into()));
+        let isolated_ep = Endpoints::from_identity(SID, Some("Alice"), Some("qa-dashboard".into()));
         publish_endpoint_manifest(dir.path(), &isolated_ep, "runtime-qa").expect("publish qa");
         let text = std::fs::read_to_string(dir.path().join("endpoint.json")).expect("read");
         let v: serde_json::Value = serde_json::from_str(&text).expect("json");

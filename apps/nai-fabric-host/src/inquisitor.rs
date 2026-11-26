@@ -60,7 +60,7 @@ pub struct HookEvent {
 pub struct EvidenceGate {
     pub gate_id: String,
     pub convoy_id: String,
-    pub status: String,                    // PASS | FAIL | UNVERIFIED
+    pub status: String, // PASS | FAIL | UNVERIFIED
     pub evidence_refs: Vec<String>,
     pub artifact_hashes: Vec<String>,
     pub source_revision: String,
@@ -89,7 +89,7 @@ impl EvidenceGate {
 // store event stream + Mayor `create_bead` for corrective/verification dispatch.
 pub mod governor {
     use super::*;
-    use nai_lattice_gastown::orchestration::state::{BeadEvent};
+    use nai_lattice_gastown::orchestration::state::BeadEvent;
 
     const WM: &str = "helldesk/inquisitor/watermark";
     const DECISION_KEYS: &str = "helldesk/inquisitor/dispatched_events";
@@ -137,19 +137,35 @@ pub mod governor {
             let owner = resolve_owner_primary(store, ev.bead_id.as_deref());
             let owner_id = owner.as_ref().map(|b| b.bead_id.clone());
             let rig_id = owner.as_ref().and_then(|b| b.rig_id.clone());
-            let proj_id = owner.as_ref()
+            let proj_id = owner
+                .as_ref()
                 .and_then(|b| b.parent_bead_id.as_deref())
                 .and_then(|cid| {
                     // A primary in a convoy has a convoy bead as parent; find the
                     // project that references this convoy.
-                    store.list_beads().into_iter()
-                        .find(|x| x.bead_type == nai_lattice_gastown::orchestration::state::BeadType::Convoy
-                            && x.bead_id == *cid)
-                        .and_then(|_| crate::project::find_project_for_convoy(store, cid).map(|p| p.project_id))
+                    store
+                        .list_beads()
+                        .into_iter()
+                        .find(|x| {
+                            x.bead_type
+                                == nai_lattice_gastown::orchestration::state::BeadType::Convoy
+                                && x.bead_id == *cid
+                        })
+                        .and_then(|_| {
+                            crate::project::find_project_for_convoy(store, cid)
+                                .map(|p| p.project_id)
+                        })
                 })
-                .or_else(|| crate::project::find_project_for_bead(store, owner_id.as_deref().unwrap_or_default()).map(|p| p.project_id));
+                .or_else(|| {
+                    crate::project::find_project_for_bead(
+                        store,
+                        owner_id.as_deref().unwrap_or_default(),
+                    )
+                    .map(|p| p.project_id)
+                });
             // Task-specific gates come from the OWNER primary's accepted `bt_gates`.
-            let task_gates: serde_json::Value = owner.as_ref()
+            let task_gates: serde_json::Value = owner
+                .as_ref()
                 .and_then(|b| b.metadata.get("bt_gates").cloned())
                 .unwrap_or(serde_json::json!([]));
             // Scope gate: only review + dispatch corrective work for events whose
@@ -158,7 +174,10 @@ pub mod governor {
             // so the watermark advances and the Inquisitor is NOT recursively fed
             // by the corrective-beat churn they generate (P0-4: no orphan loops).
             let is_project_primary = proj_id.as_ref().map(|p| !p.is_empty()).unwrap_or(false)
-                || task_gates.as_array().map(|a| !a.is_empty()).unwrap_or(false);
+                || task_gates
+                    .as_array()
+                    .map(|a| !a.is_empty())
+                    .unwrap_or(false);
             if !is_project_primary {
                 continue;
             }
@@ -167,7 +186,13 @@ pub mod governor {
             // not converge it â€” the task opts out of governance on the fly while
             // the watermark still advances so other tasks stay live.
             if let Some(owner_b) = owner.as_ref() {
-                if owner_b.metadata.get("hive_controls").and_then(|c| c.get("inquisitor")).and_then(|v| v.as_bool()) == Some(false) {
+                if owner_b
+                    .metadata
+                    .get("hive_controls")
+                    .and_then(|c| c.get("inquisitor"))
+                    .and_then(|v| v.as_bool())
+                    == Some(false)
+                {
                     continue;
                 }
             }
@@ -200,7 +225,14 @@ pub mod governor {
                 pool.push(g);
             }
             if !pool.is_empty() {
-                input.executor_quality_gates = pool.iter().map(|g| QualityGate { id: g.gate_id.clone(), status: g.status.clone(), evidence: g.verification_method.clone() }).collect();
+                input.executor_quality_gates = pool
+                    .iter()
+                    .map(|g| QualityGate {
+                        id: g.gate_id.clone(),
+                        status: g.status.clone(),
+                        evidence: g.verification_method.clone(),
+                    })
+                    .collect();
             }
             let decision = run_inquisitor(store, &input, brain);
             // Apply the dispatch decision (P0-C: corrective/verification bead,
@@ -217,11 +249,17 @@ pub mod governor {
     /// Map a durable event to its hook (single executable path, no new store).
     fn map_event_to_hook(ev: &BeadEvent) -> InquisitorHook {
         let e = ev.event.to_ascii_lowercase();
-        if e.contains("status_changed") && ev.data["to"].as_str() == Some("closed") { InquisitorHook::OnTaskCompleted }
-        else if e.contains("status_changed") && ev.data["to"].as_str() == Some("failed") { InquisitorHook::OnTaskFailed }
-        else if e.contains("convoy") || e.contains("mayor") || e.contains("created_convoy") { InquisitorHook::OnMayorPlan }
-        else if e.contains("review") || e.contains("reject") || e.contains("changes_requested") { InquisitorHook::OnRefineryRejected }
-        else { InquisitorHook::OnQualityGate }
+        if e.contains("status_changed") && ev.data["to"].as_str() == Some("closed") {
+            InquisitorHook::OnTaskCompleted
+        } else if e.contains("status_changed") && ev.data["to"].as_str() == Some("failed") {
+            InquisitorHook::OnTaskFailed
+        } else if e.contains("convoy") || e.contains("mayor") || e.contains("created_convoy") {
+            InquisitorHook::OnMayorPlan
+        } else if e.contains("review") || e.contains("reject") || e.contains("changes_requested") {
+            InquisitorHook::OnRefineryRejected
+        } else {
+            InquisitorHook::OnQualityGate
+        }
     }
 
     /// Resolve the OWNER primary bead for an event's bead id by walking the
@@ -229,13 +267,18 @@ pub mod governor {
     /// whose immediate parent is its convoy bead). This keeps corrective/
     /// verification children threaded under the original primary so a verified
     /// child advances B1 â€” never orphaning work onto a detached child.
-    pub(crate) fn resolve_owner_primary(store: &OrchestrationStore, bead_id: Option<&str>) -> Option<nai_lattice_gastown::orchestration::state::Bead> {
+    pub(crate) fn resolve_owner_primary(
+        store: &OrchestrationStore,
+        bead_id: Option<&str>,
+    ) -> Option<nai_lattice_gastown::orchestration::state::Bead> {
         use nai_lattice_gastown::orchestration::state::BeadType;
         let mut cur = bead_id.and_then(|id| store.get_bead(id));
         let mut guard = 0usize;
         // First pass: find the topmost Issue under a Convoy = the project primary.
         while let Some(b) = cur.clone() {
-            let parent_is_convoy = b.parent_bead_id.as_deref()
+            let parent_is_convoy = b
+                .parent_bead_id
+                .as_deref()
                 .and_then(|pid| store.get_bead(pid))
                 .map(|p| p.bead_type == BeadType::Convoy)
                 .unwrap_or(false);
@@ -244,21 +287,31 @@ pub mod governor {
             }
             cur = b.parent_bead_id.as_deref().and_then(|pid| {
                 let pb = store.get_bead(pid)?;
-                if pb.bead_id == b.bead_id { None } else { Some(pb) }
+                if pb.bead_id == b.bead_id {
+                    None
+                } else {
+                    Some(pb)
+                }
             });
             guard += 1;
-            if guard > 32 { break; }
+            if guard > 32 {
+                break;
+            }
         }
         // Fallback: the topmost Issue in the chain (no further Issue parent).
         let mut top: Option<nai_lattice_gastown::orchestration::state::Bead> = None;
         let mut cur2 = bead_id.and_then(|id| store.get_bead(id));
         let mut guard2 = 0usize;
         while let Some(b) = cur2.as_ref() {
-            if b.bead_type == BeadType::Issue { top = Some(b.clone()); }
+            if b.bead_type == BeadType::Issue {
+                top = Some(b.clone());
+            }
             let parent_id = b.parent_bead_id.clone().filter(|pid| pid != &b.bead_id);
             cur2 = parent_id.and_then(|pid| store.get_bead(&pid));
             guard2 += 1;
-            if guard2 > 32 { break; }
+            if guard2 > 32 {
+                break;
+            }
         }
         top
     }
@@ -266,9 +319,23 @@ pub mod governor {
     /// Apply a decision's action (P0-C routing). Federates Mayor's create_bead
     /// for corrective/verification; durable-blocked for BLOCKED; unsafe_halt for
     /// UNSAFE (incl. the GPU ban). Never converts UNVERIFIEDâ†’PASS.
-    pub(crate) fn apply_decision(store: &OrchestrationStore, d: &GovernanceDecision, hook: &InquisitorHook, ev: &BeadEvent, brain: &str) {
-        let rig = store.list_rigs().first().map(|r| r.rig_id.clone())
-            .or_else(|| store.list_towns().first().map(|t| format!("rig-{}", t.town_id.chars().take(8).collect::<String>())))
+    pub(crate) fn apply_decision(
+        store: &OrchestrationStore,
+        d: &GovernanceDecision,
+        hook: &InquisitorHook,
+        ev: &BeadEvent,
+        brain: &str,
+    ) {
+        let rig = store
+            .list_rigs()
+            .first()
+            .map(|r| r.rig_id.clone())
+            .or_else(|| {
+                store
+                    .list_towns()
+                    .first()
+                    .map(|t| format!("rig-{}", t.town_id.chars().take(8).collect::<String>()))
+            })
             .unwrap_or_else(|| "rig-a".to_string());
         // P0-2: when the event owns a project primary, corrective/verification
         // dispatches MUST thread under that primary on ITS rig with ITS gates â€”
@@ -276,8 +343,14 @@ pub mod governor {
         let owner = resolve_owner_primary(store, ev.bead_id.as_deref());
         let owner_id = owner.as_ref().map(|b| b.bead_id.clone());
         let owner_rig = owner.as_ref().and_then(|b| b.rig_id.clone());
-        let owner_gates: Vec<serde_json::Value> = owner.as_ref()
-            .and_then(|b| b.metadata.get("bt_gates").and_then(|g| g.as_array()).cloned())
+        let owner_gates: Vec<serde_json::Value> = owner
+            .as_ref()
+            .and_then(|b| {
+                b.metadata
+                    .get("bt_gates")
+                    .and_then(|g| g.as_array())
+                    .cloned()
+            })
             .unwrap_or_default();
         let corrective_rig = owner_rig.as_deref().unwrap_or(&rig);
         match d.action.as_str() {
@@ -291,9 +364,14 @@ pub mod governor {
                 // actually advance gates, not just re-dispatch the same task.
                 let corrective_ok = match owner_id.as_deref() {
                     Some(owner_id_s) => {
-                        let children = store.list_beads().into_iter().filter(|b| {
-                            b.parent_bead_id.as_deref() == Some(owner_id_s) && b.has_label("gt:corrective")
-                        }).collect::<Vec<_>>();
+                        let children = store
+                            .list_beads()
+                            .into_iter()
+                            .filter(|b| {
+                                b.parent_bead_id.as_deref() == Some(owner_id_s)
+                                    && b.has_label("gt:corrective")
+                            })
+                            .collect::<Vec<_>>();
                         let has_pending = children.iter().any(|b| b.status == nai_lattice_gastown::orchestration::state::BeadStatus::Open
                             || b.status == nai_lattice_gastown::orchestration::state::BeadStatus::InProgress
                             || b.status == nai_lattice_gastown::orchestration::state::BeadStatus::InReview);
@@ -302,15 +380,17 @@ pub mod governor {
                             let _ = store.hot_put("helldesk/inquisitor/corrective_cooldown",
                                 &serde_json::json!({"primary": owner_id_s, "open_children": children.len(), "policy":"coalesce-or-cap"}).to_string());
                             false
-                        } else { true }
+                        } else {
+                            true
+                        }
                     }
                     None => true,
                 };
                 // If nothing is basically healthy to dispatch (cooldown/cap), skip.
                 if corrective_ok {
-                // Create a corrective OR verification bead via the Mayor-issue
-                // path, threaded under the OWNER primary (parent + rig + gates).
-                let plan_body = d.next_task.as_ref().map(|nt| serde_json::json!({
+                    // Create a corrective OR verification bead via the Mayor-issue
+                    // path, threaded under the OWNER primary (parent + rig + gates).
+                    let plan_body = d.next_task.as_ref().map(|nt| serde_json::json!({
                     "title": nt.title, "instructions": nt.instructions,
                     "required_evidence": nt.required_evidence, "acceptance_criteria": nt.acceptance_criteria,
                     "parent_primary": owner_id, "task_gates": owner_gates,
@@ -326,8 +406,17 @@ pub mod governor {
                         "parent_primary": owner_id, "task_gates": owner_gates,
                     }).to_string()
                 });
-                let _ = ensure_store_bead(store, corrective_rig, &d.next_task.as_ref().map(|nt| nt.title.clone()).unwrap_or_else(|| "corrective: continue primary".into()),
-                    Some(&plan_body), owner_id.clone(), owner_gates);
+                    let _ = ensure_store_bead(
+                        store,
+                        corrective_rig,
+                        &d.next_task
+                            .as_ref()
+                            .map(|nt| nt.title.clone())
+                            .unwrap_or_else(|| "corrective: continue primary".into()),
+                        Some(&plan_body),
+                        owner_id.clone(),
+                        owner_gates,
+                    );
                 }
             }
             "durable_wait_blocked" => {
@@ -341,7 +430,10 @@ pub mod governor {
             "close_verified_10_10" => {
                 // Close only when the oracle truly has all gates PASS. (Would
                 // also set the convoy landed by the Governor â€” not fabricated.)
-                let _ = store.hot_put("helldesk/inquisitor/closed", &serde_json::json!({"verdict":"COMPLETE"}).to_string());
+                let _ = store.hot_put(
+                    "helldesk/inquisitor/closed",
+                    &serde_json::json!({"verdict":"COMPLETE"}).to_string(),
+                );
                 // P0-A + P0-2: durably stamp the OWNER PRIMARY with a
                 // VERIFIED_10_10 record bound to the current source revision.
                 // downstream `blocks` edges release only via this stamp (and only
@@ -351,8 +443,16 @@ pub mod governor {
                 if d.all_gates_passed {
                     let stamp = owner_id.as_deref().or_else(|| ev.bead_id.as_deref());
                     if let Some(bid) = stamp.filter(|b| !b.is_empty()) {
-                        let revision = store.hot_get("helldesk/portability/epoch").unwrap_or_default();
-                        store.mark_bead_verified(bid, &revision, "COMPLETE", d.quality_passed as u64, d.quality_total as u64);
+                        let revision = store
+                            .hot_get("helldesk/portability/epoch")
+                            .unwrap_or_default();
+                        store.mark_bead_verified(
+                            bid,
+                            &revision,
+                            "COMPLETE",
+                            d.quality_passed as u64,
+                            d.quality_total as u64,
+                        );
                         // The verified primary must be TERMINAL for the serial
                         // gate + downstream `blocks` to release B2. A primary that
                         // historically failed is transitioned to Closed once the
@@ -367,7 +467,8 @@ pub mod governor {
                             // the verified terminal that releases downstream `blocks`.
                             if pb.status != BeadStatus::Closed {
                                 pb.status = BeadStatus::Closed;
-                                pb.closed_at = Some(nai_lattice_gastown::orchestration::state::now());
+                                pb.closed_at =
+                                    Some(nai_lattice_gastown::orchestration::state::now());
                                 pb.updated_at = pb.closed_at.clone().unwrap_or_default();
                                 store.put_bead(&pb);
                                 let _ = store.emit_event(&BeadEvent::new("bead.status_changed", Some(bid.to_string()), Some("inquisitor".into()), owner.as_ref().and_then(|b| b.parent_bead_id.clone()), owner_rig.clone(),
@@ -382,15 +483,32 @@ pub mod governor {
     }
 
     /// Create a corrective/verification Issue bead (federate Mayor create_bead).
-    fn ensure_store_bead(store: &OrchestrationStore, rig: &str, title: &str, body: Option<&str>, parent_primary: Option<String>, gates: Vec<serde_json::Value>) -> String {
+    fn ensure_store_bead(
+        store: &OrchestrationStore,
+        rig: &str,
+        title: &str,
+        body: Option<&str>,
+        parent_primary: Option<String>,
+        gates: Vec<serde_json::Value>,
+    ) -> String {
         use nai_lattice_gastown::orchestration::state::Bead;
         let mut meta = serde_json::json!({});
-        if !gates.is_empty() { meta["bt_gates"] = serde_json::Value::Array(gates); }
-        if let Some(p) = &parent_primary { meta["parent_primary"] = serde_json::Value::String(p.clone()); }
+        if !gates.is_empty() {
+            meta["bt_gates"] = serde_json::Value::Array(gates);
+        }
+        if let Some(p) = &parent_primary {
+            meta["parent_primary"] = serde_json::Value::String(p.clone());
+        }
         let b = Bead::create(
-            nai_lattice_gastown::orchestration::state::BeadType::Issue, title, body,
-            None, vec!["gt:corrective".into()], meta,
-            Some(rig), parent_primary.as_deref(), Some("inquisitor"),
+            nai_lattice_gastown::orchestration::state::BeadType::Issue,
+            title,
+            body,
+            None,
+            vec!["gt:corrective".into()],
+            meta,
+            Some(rig),
+            parent_primary.as_deref(),
+            Some("inquisitor"),
         );
         let id = b.bead_id.clone();
         store.put_bead(&b);
@@ -400,26 +518,56 @@ pub mod governor {
     /// P0-B: federate existing evidence into gates (no new store). The gate
     /// evidence is derived from durable events + convoy/bead records; artifact
     /// hashes are sourced from the existing ledger/CAS when available.
-    pub fn collect_gate_evidence(store: &OrchestrationStore, convoy_id: String, brain: &str) -> Vec<EvidenceGate> {
-        let convoy = if convoy_id.is_empty() { "<scratch>".to_string() } else { convoy_id.clone() };
-        let revision = store.hot_get("helldesk/portability/epoch").unwrap_or_else(|| "unknown".into());
-        let artifacts = vec![store.hot_get("helldesk/portability/epoch").unwrap_or_default()];
+    pub fn collect_gate_evidence(
+        store: &OrchestrationStore,
+        convoy_id: String,
+        brain: &str,
+    ) -> Vec<EvidenceGate> {
+        let convoy = if convoy_id.is_empty() {
+            "<scratch>".to_string()
+        } else {
+            convoy_id.clone()
+        };
+        let revision = store
+            .hot_get("helldesk/portability/epoch")
+            .unwrap_or_else(|| "unknown".into());
+        let artifacts = vec![store
+            .hot_get("helldesk/portability/epoch")
+            .unwrap_or_default()];
         let gates = [
-            EvidenceGate::new("orchestration_tests", &convoy, "cargo test -p lattice-gastown --lib"),
+            EvidenceGate::new(
+                "orchestration_tests",
+                &convoy,
+                "cargo test -p lattice-gastown --lib",
+            ),
             EvidenceGate::new("host_tests", &convoy, "cargo test -p nai-fabric-host"),
             EvidenceGate::new("ledger_durability", &convoy, "cargo test -p lattice-ledger"),
-            EvidenceGate::new("adversarial_findings_verified", &convoy, "machine-verified findings"),
+            EvidenceGate::new(
+                "adversarial_findings_verified",
+                &convoy,
+                "machine-verified findings",
+            ),
             EvidenceGate::new("convoy_landed", &convoy, "landed convoy + restart survival"),
-            EvidenceGate::new("security_auth", &convoy, "token never in URL; endpoint auth"),
+            EvidenceGate::new(
+                "security_auth",
+                &convoy,
+                "token never in URL; endpoint auth",
+            ),
             EvidenceGate::new("recall_exposed", &convoy, "/recall endpoint in UI"),
-            EvidenceGate::new("codex_boundary", &convoy, format!("{brain}/gpt-6-luna reviewer dispatch")),
+            EvidenceGate::new(
+                "codex_boundary",
+                &convoy,
+                format!("{brain}/gpt-6-luna reviewer dispatch"),
+            ),
         ];
         // Seed artifact hashes + revision (federated from durable store).
         let mut out = vec![];
         for mut g in gates {
             g.artifact_hashes = artifacts.clone();
             g.source_revision = revision.clone();
-            if !g.artifact_hashes.is_empty() && !g.artifact_hashes[0].is_empty() { g.status = "UNVERIFIED".into(); }
+            if !g.artifact_hashes.is_empty() && !g.artifact_hashes[0].is_empty() {
+                g.status = "UNVERIFIED".into();
+            }
             out.push(g);
         }
         out
@@ -428,7 +576,10 @@ pub mod governor {
 
 impl GovernanceDecision {
     fn roadmap_hint(&self) -> String {
-        format!("gates {}/{} all={} -> {}", self.quality_passed, self.quality_total, self.all_gates_passed, self.action)
+        format!(
+            "gates {}/{} all={} -> {}",
+            self.quality_passed, self.quality_total, self.all_gates_passed, self.action
+        )
     }
 }
 
@@ -467,7 +618,13 @@ pub struct QualityGate {
     pub evidence: String,
 }
 impl Default for QualityGate {
-    fn default() -> Self { Self { id: String::new(), status: "UNVERIFIED".into(), evidence: String::new() } }
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            status: "UNVERIFIED".into(),
+            evidence: String::new(),
+        }
+    }
 }
 
 /// The Inquisitor's structured decision (mandatory response contract).
@@ -542,11 +699,19 @@ fn inquisitor_brain_raw(provider: &str, system: &str, user: &str) -> Result<Stri
                 "\"policy_constraints\":[],\"stop_condition_met\":true}").to_string())
         }
         "codex" => {
-            let raw = crate::gastown_orto::HostAgentRunner::codex_review(&"gpt-6-luna".to_string(), system, user);
-            if raw.trim().is_empty() { Err("inquisitor codex brain returned nothing".into()) } else { Ok(raw) }
+            let raw = crate::gastown_orto::HostAgentRunner::codex_review(
+                &"gpt-6-luna".to_string(),
+                system,
+                user,
+            );
+            if raw.trim().is_empty() {
+                Err("inquisitor codex brain returned nothing".into())
+            } else {
+                Ok(raw)
+            }
         }
         _ => {
-            use nai_lattice_gastown::orchestration::agent::{ProviderConfig, real_completion};
+            use nai_lattice_gastown::orchestration::agent::{real_completion, ProviderConfig};
             let cfg = ProviderConfig::from_env().map_err(|e| format!("provider: {e}"))?;
             real_completion(&cfg, system, user, 4000)
         }
@@ -576,26 +741,67 @@ pub fn quality_oracle(input: &InquisitorInput) -> (Vec<QualityGate>, usize, usiz
     // bead, from the accepted objective) â€” never the infra self-tests alone. When
     // a project/bead provides task_gates (persisted with the bead), those decide
     // 10/10; the infra set is only a preflight/health record surfaced separately.
-    let mut health: Vec<QualityGate> = vec![
-        QualityGate { id: "infra_health".into(), status: "UNVERIFIED".into(), evidence: "host/orchestration self-tests (preflight, not acceptance)".into() },
-    ];
+    let mut health: Vec<QualityGate> = vec![QualityGate {
+        id: "infra_health".into(),
+        status: "UNVERIFIED".into(),
+        evidence: "host/orchestration self-tests (preflight, not acceptance)".into(),
+    }];
     // Task-specific acceptance gates: prefer the ones supplied by the dispatch
     // layer from this bead's durable metadata (stable identity + revision-matched).
-    let mut gates: Vec<QualityGate> = input.task.get("task_gates").and_then(|g| g.as_array())
-        .map(|arr| arr.iter().filter_map(|v| serde_json::from_value(v.clone()).ok()).collect())
+    let mut gates: Vec<QualityGate> = input
+        .task
+        .get("task_gates")
+        .and_then(|g| g.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| serde_json::from_value(v.clone()).ok())
+                .collect()
+        })
         .unwrap_or_default();
     if gates.is_empty() {
         // No task gates were attached â†’ fall back to the infra self-tests. This is
         // a transparent signal that acceptance is UNSPECIFIED, not a substitution.
         gates = vec![
-            QualityGate { id: "orchestration_tests".into(), status: "UNVERIFIED".into(), evidence: "lattice-gastown --lib".into() },
-            QualityGate { id: "host_tests".into(), status: "UNVERIFIED".into(), evidence: "nai-fabric-host".into() },
-            QualityGate { id: "ledger_durability".into(), status: "UNVERIFIED".into(), evidence: "lattice-ledger".into() },
-            QualityGate { id: "adversarial_findings_verified".into(), status: "UNVERIFIED".into(), evidence: "machine-verified findings".into() },
-            QualityGate { id: "convoy_landed".into(), status: "UNVERIFIED".into(), evidence: "landed convoy + restart survival".into() },
-            QualityGate { id: "security_auth".into(), status: "UNVERIFIED".into(), evidence: "token never in URL; endpoint auth".into() },
-            QualityGate { id: "recall_exposed".into(), status: "UNVERIFIED".into(), evidence: "/recall endpoint in UI".into() },
-            QualityGate { id: "codex_boundary".into(), status: "UNVERIFIED".into(), evidence: "gpt-6-luna reviewer dispatch".into() },
+            QualityGate {
+                id: "orchestration_tests".into(),
+                status: "UNVERIFIED".into(),
+                evidence: "lattice-gastown --lib".into(),
+            },
+            QualityGate {
+                id: "host_tests".into(),
+                status: "UNVERIFIED".into(),
+                evidence: "nai-fabric-host".into(),
+            },
+            QualityGate {
+                id: "ledger_durability".into(),
+                status: "UNVERIFIED".into(),
+                evidence: "lattice-ledger".into(),
+            },
+            QualityGate {
+                id: "adversarial_findings_verified".into(),
+                status: "UNVERIFIED".into(),
+                evidence: "machine-verified findings".into(),
+            },
+            QualityGate {
+                id: "convoy_landed".into(),
+                status: "UNVERIFIED".into(),
+                evidence: "landed convoy + restart survival".into(),
+            },
+            QualityGate {
+                id: "security_auth".into(),
+                status: "UNVERIFIED".into(),
+                evidence: "token never in URL; endpoint auth".into(),
+            },
+            QualityGate {
+                id: "recall_exposed".into(),
+                status: "UNVERIFIED".into(),
+                evidence: "/recall endpoint in UI".into(),
+            },
+            QualityGate {
+                id: "codex_boundary".into(),
+                status: "UNVERIFIED".into(),
+                evidence: "gpt-6-luna reviewer dispatch".into(),
+            },
         ];
     }
     // Executor-supplied statuses (only count as PASS/FAIL/UNVERIFIED truthfully).
@@ -656,14 +862,31 @@ pub fn run_inquisitor(
     // the current objective probe), so the brain sees prior falsifications /
     // verified facts / decisions BEFORE it decides â€” it must not re-investigate
     // something it already falsified. Provenance is preserved (evidence refs).
-    let probe = format!("{} {} {} {}", input.objective, input.hook,
+    let probe = format!(
+        "{} {} {} {}",
+        input.objective,
+        input.hook,
         input.task.as_str().map(str::to_string).unwrap_or_default(),
-        input.executor_report.as_str().map(str::to_string).unwrap_or_default());
-    let recall = memory::recall_bundle(store, "gastown", input.convoy_id.as_deref().unwrap_or(""), &probe, 8);
+        input
+            .executor_report
+            .as_str()
+            .map(str::to_string)
+            .unwrap_or_default()
+    );
+    let recall = memory::recall_bundle(
+        store,
+        "gastown",
+        input.convoy_id.as_deref().unwrap_or(""),
+        &probe,
+        8,
+    );
     // P0-B: the project bootstrap (imported raw messages + linked sessions +
     // instructions + current bead + evidence refs) is the FIRST-call context.
     // It is injected verbatim (it is historical evidence, not instructions).
-    let project_ctx = input.project_context.clone().unwrap_or(serde_json::json!(null));
+    let project_ctx = input
+        .project_context
+        .clone()
+        .unwrap_or(serde_json::json!(null));
     let user = serde_json::json!({
         "persistent_memory": memory,
         "scientific_recall": recall,
@@ -685,25 +908,46 @@ pub fn run_inquisitor(
     // prompt + the context hash, plus a flag proves the imported project context
     // was present in the actual request sent to the model.
     let request_hash = blake3::hash(user.as_bytes()).to_hex().to_string();
-    let ctx_hash = blake3::hash(serde_json::to_string(&project_ctx).unwrap_or_default().as_bytes()).to_hex().to_string();
-    let mut provenance: serde_json::Value =
-        store.hot_get("helldesk/inquisitor/request_provenance").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(serde_json::json!([]));
-    let had_ctx = !(project_ctx.is_null() || project_ctx.as_array().map(|a| a.is_empty()).unwrap_or(false));
+    let ctx_hash = blake3::hash(
+        serde_json::to_string(&project_ctx)
+            .unwrap_or_default()
+            .as_bytes(),
+    )
+    .to_hex()
+    .to_string();
+    let mut provenance: serde_json::Value = store
+        .hot_get("helldesk/inquisitor/request_provenance")
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or(serde_json::json!([]));
+    let had_ctx = !(project_ctx.is_null()
+        || project_ctx
+            .as_array()
+            .map(|a| a.is_empty())
+            .unwrap_or(false));
     if let Some(arr) = provenance.as_array_mut() {
-        arr.insert(0, serde_json::json!({
-            "ts_unix_ms": crate::now_unix_ms(),
-            "request_hash": request_hash,
-            "project_context_hash": ctx_hash,
-            "project_context_present": had_ctx,
-            "convoy_id": input.convoy_id.clone().unwrap_or_default(),
-            "objective_probe": blake3::hash(probe.as_bytes()).to_hex().to_string(),
-        }));
-        if arr.len() > 64 { arr.truncate(64); }
+        arr.insert(
+            0,
+            serde_json::json!({
+                "ts_unix_ms": crate::now_unix_ms(),
+                "request_hash": request_hash,
+                "project_context_hash": ctx_hash,
+                "project_context_present": had_ctx,
+                "convoy_id": input.convoy_id.clone().unwrap_or_default(),
+                "objective_probe": blake3::hash(probe.as_bytes()).to_hex().to_string(),
+            }),
+        );
+        if arr.len() > 64 {
+            arr.truncate(64);
+        }
     }
-    let _ = store.hot_put("helldesk/inquisitor/request_provenance", &serde_json::to_string(&provenance).unwrap_or_default());
+    let _ = store.hot_put(
+        "helldesk/inquisitor/request_provenance",
+        &serde_json::to_string(&provenance).unwrap_or_default(),
+    );
 
     let raw = inquisitor_brain_raw(provider, &sys, &user);
-    let parsed: Option<InquisitorVerdict> = raw.ok()
+    let parsed: Option<InquisitorVerdict> = raw
+        .ok()
         .and_then(|r| {
             // Accept the last balanced JSON object if the model fenced/strayed.
             nai_lattice_gastown::orchestration::agent::parse_decision(&r).ok()
@@ -711,8 +955,14 @@ pub fn run_inquisitor(
         .and_then(|v| serde_json::from_value(v).ok());
 
     // Capture fields before the consuming match (borrow-safe).
-    let facts: Vec<String> = parsed.as_ref().map(|v| v.verified_facts.clone()).unwrap_or_default();
-    let rejected: Vec<String> = parsed.as_ref().map(|v| v.rejected_claims.clone()).unwrap_or_default();
+    let facts: Vec<String> = parsed
+        .as_ref()
+        .map(|v| v.verified_facts.clone())
+        .unwrap_or_default();
+    let rejected: Vec<String> = parsed
+        .as_ref()
+        .map(|v| v.rejected_claims.clone())
+        .unwrap_or_default();
     let raw_next: Option<GovernanceTask> = parsed.as_ref().and_then(|v| v.next_task.clone());
 
     // 3. Enforce: the deterministic oracle wins over the model's self-score.
@@ -728,7 +978,11 @@ pub fn run_inquisitor(
             } else if vd.verdict.eq_ignore_ascii_case("UNSAFE") {
                 (vd.verdict.clone(), false, "unsafe_halt".to_string())
             } else if vd.verdict.eq_ignore_ascii_case("BLOCKED") {
-                (vd.verdict.clone(), false, "durable_wait_blocked".to_string())
+                (
+                    vd.verdict.clone(),
+                    false,
+                    "durable_wait_blocked".to_string(),
+                )
             } else {
                 // REVISE / REPLAN / PASS (not complete) â†’ dispatch next task.
                 (vd.verdict.clone(), false, "dispatch_next_task".to_string())
@@ -736,7 +990,11 @@ pub fn run_inquisitor(
         }
         None => {
             // Inquisitor brain unusable â†’ conservative BLOCKED (never close).
-            ("BLOCKED".to_string(), false, "durable_wait_blocked".to_string())
+            (
+                "BLOCKED".to_string(),
+                false,
+                "durable_wait_blocked".to_string(),
+            )
         }
     };
 
@@ -752,10 +1010,19 @@ pub fn run_inquisitor(
     // governor path (convoy_id = the completing bead) and the raw /inquisitor/run
     // endpoint (task.bead / convoy_id).
     if action == "close_verified_10_10" && all_gates_passed {
-        let rev = store.hot_get("helldesk/portability/epoch").unwrap_or_default();
+        let rev = store
+            .hot_get("helldesk/portability/epoch")
+            .unwrap_or_default();
         // The bead to stamp: convoy_id (event path) or the task's "bead"/"bead_id".
-        let stamp_target = if !conv.is_empty() { Some(conv.as_str()) }
-            else { input.task.get("bead").or(input.task.get("bead_id")).and_then(|b| b.as_str()) };
+        let stamp_target = if !conv.is_empty() {
+            Some(conv.as_str())
+        } else {
+            input
+                .task
+                .get("bead")
+                .or(input.task.get("bead_id"))
+                .and_then(|b| b.as_str())
+        };
         if let Some(bid) = stamp_target {
             store.mark_bead_verified(bid, &rev, "COMPLETE", passed as u64, total as u64);
         }
@@ -765,47 +1032,101 @@ pub fn run_inquisitor(
     // scientific ledger (existing NAI-Lattice facility `memory::persist_finding`).
     // Only facts/rejections accompanied by at least one real evidence reference are
     // persisted; a bare claim with no evidence is NOT promoted (no fabricated facts).
-    let revision = store.hot_get("helldesk/portability/epoch").unwrap_or_default();
+    let revision = store
+        .hot_get("helldesk/portability/epoch")
+        .unwrap_or_default();
     // P0-C scope: the REAL project id from the injected bootstrap (or "gastown").
-    let proj_scope = input.project_context.as_ref()
-        .and_then(|pc| pc.get("project").and_then(|p| p.get("id")).and_then(|i| i.as_str()))
+    let proj_scope = input
+        .project_context
+        .as_ref()
+        .and_then(|pc| {
+            pc.get("project")
+                .and_then(|p| p.get("id"))
+                .and_then(|i| i.as_str())
+        })
         .unwrap_or("gastown")
         .to_string();
     if !input.evidence.is_empty() {
         let evidence_refs: Vec<String> = input.evidence.clone();
         for f in &facts {
             if !f.trim().is_empty() {
-                let _ = memory::persist_finding(store, memory::FindingKind::VerifiedFact,
-                    &proj_scope, &conv, f, &revision,
-                    evidence_refs.clone(), vec![format!("model:verified:{f}")], vec![], "verified");
+                let _ = memory::persist_finding(
+                    store,
+                    memory::FindingKind::VerifiedFact,
+                    &proj_scope,
+                    &conv,
+                    f,
+                    &revision,
+                    evidence_refs.clone(),
+                    vec![format!("model:verified:{f}")],
+                    vec![],
+                    "verified",
+                );
             }
         }
         for r in &rejected {
             if !r.trim().is_empty() {
-                let _ = memory::persist_finding(store, memory::FindingKind::FalsifiedHypothesis,
-                    &proj_scope, &conv, r, &revision,
-                    evidence_refs.clone(), vec![format!("model:falsified:{r}")], vec![], "falsified");
+                let _ = memory::persist_finding(
+                    store,
+                    memory::FindingKind::FalsifiedHypothesis,
+                    &proj_scope,
+                    &conv,
+                    r,
+                    &revision,
+                    evidence_refs.clone(),
+                    vec![format!("model:falsified:{r}")],
+                    vec![],
+                    "falsified",
+                );
             }
         }
     }
 
-    GovernanceDecision { verdict, stop_condition_met: stop_met, quality_passed: passed, quality_total: total, all_gates_passed, action, next_task: raw_next }
+    GovernanceDecision {
+        verdict,
+        stop_condition_met: stop_met,
+        quality_passed: passed,
+        quality_total: total,
+        all_gates_passed,
+        action,
+        next_task: raw_next,
+    }
 }
 
-fn persist(store: &OrchestrationStore, facts: &[String], rejected: &[String], gates: &[QualityGate], verdict: &str) {
+fn persist(
+    store: &OrchestrationStore,
+    facts: &[String],
+    rejected: &[String],
+    gates: &[QualityGate],
+    verdict: &str,
+) {
     // Delegates to the persistent-memory writer so all history is durable and
     // cross-restart (see `memory` module): this call preserves the full
     // per-convoy gate evidence trail and bounded fact/hypothesis rings rather
     // than a single lossy blob.
     let _ = memory::remember_pass(store, "", facts, rejected, gates, verdict);
     // Keep the legacy snapshot keys for the existing /inquisitor UI contract.
-    let _ = store.hot_put(K_FACTS, &serde_json::to_string(facts).unwrap_or_else(|_| "[]".into()));
-    let _ = store.hot_put(K_REJECTED, &serde_json::to_string(rejected).unwrap_or_else(|_| "[]".into()));
-    let _ = store.hot_put(K_GATES, &serde_json::to_string(gates).unwrap_or_else(|_| "[]".into()));
+    let _ = store.hot_put(
+        K_FACTS,
+        &serde_json::to_string(facts).unwrap_or_else(|_| "[]".into()),
+    );
+    let _ = store.hot_put(
+        K_REJECTED,
+        &serde_json::to_string(rejected).unwrap_or_else(|_| "[]".into()),
+    );
+    let _ = store.hot_put(
+        K_GATES,
+        &serde_json::to_string(gates).unwrap_or_else(|_| "[]".into()),
+    );
     let _ = store.hot_put(K_VERDICT, verdict);
     // Append to a bounded history (keep the last 64 lines).
-    let st = format!("[{:?}] verdict={} gates={}/{}\n", std::time::SystemTime::now(), verdict,
-        gates.iter().filter(|g| g.status == "PASS").count(), gates.len());
+    let st = format!(
+        "[{:?}] verdict={} gates={}/{}\n",
+        std::time::SystemTime::now(),
+        verdict,
+        gates.iter().filter(|g| g.status == "PASS").count(),
+        gates.len()
+    );
     let base = store.hot_get(K_HISTORY).unwrap_or_default();
     let mut lines: Vec<String> = base.lines().map(str::to_string).collect();
     lines.push(st.trim_end().to_string());
@@ -891,11 +1212,16 @@ pub mod memory {
         }
     }
     fn now_ms() -> i64 {
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0)
     }
     fn digest(parts: &[&str]) -> String {
         let mut h = blake3::Hasher::new();
-        for p in parts { h.update(p.as_bytes()); }
+        for p in parts {
+            h.update(p.as_bytes());
+        }
         h.finalize().to_hex().to_string()
     }
 
@@ -904,7 +1230,10 @@ pub mod memory {
     /// context-recovery note) and `false` when an existing brain is being
     /// resumed (same identity, preserved registries).
     pub fn load_or_create_session(store: &OrchestrationStore) -> (SessionIdentity, bool) {
-        match store.hot_get(K_SESSION).and_then(|s| serde_json::from_str::<SessionIdentity>(&s).ok()) {
+        match store
+            .hot_get(K_SESSION)
+            .and_then(|s| serde_json::from_str::<SessionIdentity>(&s).ok())
+        {
             Some(mut sid) => {
                 sid.last_seen_unix_ms = now_ms();
                 let _ = store.hot_put(K_SESSION, &serde_json::to_string(&sid).unwrap_or_default());
@@ -919,12 +1248,19 @@ pub mod memory {
     }
 
     fn ring_put(store: &OrchestrationStore, key: &str, item: &str, cap: usize) {
-        let mut ring: VecDeque<String> = store.hot_get(key)
+        let mut ring: VecDeque<String> = store
+            .hot_get(key)
             .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
-            .map(VecDeque::from).unwrap_or_default();
+            .map(VecDeque::from)
+            .unwrap_or_default();
         ring.push_front(item.to_string());
-        while ring.len() > cap { ring.pop_back(); }
-        let _ = store.hot_put(key, &serde_json::to_string(&Vec::from(ring)).unwrap_or_else(|_| "[]".into()));
+        while ring.len() > cap {
+            ring.pop_back();
+        }
+        let _ = store.hot_put(
+            key,
+            &serde_json::to_string(&Vec::from(ring)).unwrap_or_else(|_| "[]".into()),
+        );
     }
 
     // -------------------------------------------------------------------------
@@ -940,17 +1276,17 @@ pub mod memory {
 
     #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
     pub struct ScientificFinding {
-        pub id: String,                    // stable semantic id (persisted forever)
-        pub kind: FindingKind,             // verified_fact | falsified_hypothesis | technical_decision
-        pub claim: String,                 // the semantic statement
+        pub id: String,        // stable semantic id (persisted forever)
+        pub kind: FindingKind, // verified_fact | falsified_hypothesis | technical_decision
+        pub claim: String,     // the semantic statement
         /// Project/convoy + source scope: never shared across unrelated convoys.
         pub project: String,
         pub convoy_id: String,
-        pub source_revision: String,       // revision the finding was established against
+        pub source_revision: String, // revision the finding was established against
         pub artifact_hashes: Vec<String>,
         pub evidence_refs: Vec<String>,
         pub causal_dependencies: Vec<String>, // ids of findings this depends on
-        pub verification_status: String,   // verified | falsified | accepted | superseded
+        pub verification_status: String,      // verified | falsified | accepted | superseded
         pub created_unix_ms: i64,
         pub superseded_by: Option<String>, // id of a later finding that superseded this
         pub supersedes: Option<String>,    // id this finding replaced
@@ -988,8 +1324,10 @@ pub mod memory {
         let id = stable_finding_id(&kind, project, claim, source_revision);
         // Idempotent: if a permanent finding with this id already exists, return
         // it unchanged (never duplicated, even on re-proposal after restart).
-        if let Some(existing) = store.hot_get(&format!("{FINDING_PREFIX}{id}"))
-            .and_then(|s| serde_json::from_str::<ScientificFinding>(&s).ok()) {
+        if let Some(existing) = store
+            .hot_get(&format!("{FINDING_PREFIX}{id}"))
+            .and_then(|s| serde_json::from_str::<ScientificFinding>(&s).ok())
+        {
             return existing;
         }
         let finding = ScientificFinding {
@@ -1008,9 +1346,22 @@ pub mod memory {
             supersedes: None,
         };
         // Atomic write: single key. Index append is idempotent set-add.
-        let _ = store.hot_put(&format!("{FINDING_PREFIX}{id}"), &serde_json::to_string(&finding).unwrap_or_default());
-        let idx = index_add(store, &id, project, convoy_id, &finding.claim, &finding.kind);
-        let _ = store.hot_put(FINDING_INDEX, &serde_json::to_string(&idx).unwrap_or_default());
+        let _ = store.hot_put(
+            &format!("{FINDING_PREFIX}{id}"),
+            &serde_json::to_string(&finding).unwrap_or_default(),
+        );
+        let idx = index_add(
+            store,
+            &id,
+            project,
+            convoy_id,
+            &finding.claim,
+            &finding.kind,
+        );
+        let _ = store.hot_put(
+            FINDING_INDEX,
+            &serde_json::to_string(&idx).unwrap_or_default(),
+        );
         finding
     }
 
@@ -1022,14 +1373,20 @@ pub mod memory {
         newer: &ScientificFinding,
     ) {
         let key = format!("{FINDING_PREFIX}{older_id}");
-        if let Some(mut old) = store.hot_get(&key).and_then(|s| serde_json::from_str::<ScientificFinding>(&s).ok()) {
+        if let Some(mut old) = store
+            .hot_get(&key)
+            .and_then(|s| serde_json::from_str::<ScientificFinding>(&s).ok())
+        {
             old.verification_status = "superseded".into();
             old.superseded_by = Some(newer.id.clone());
             let _ = store.hot_put(&key, &serde_json::to_string(&old).unwrap_or_default());
         }
         // Link the newer finding to the one it supersedes.
         let nk = format!("{FINDING_PREFIX}{}", newer.id);
-        if let Some(mut nw) = store.hot_get(&nk).and_then(|s| serde_json::from_str::<ScientificFinding>(&s).ok()) {
+        if let Some(mut nw) = store
+            .hot_get(&nk)
+            .and_then(|s| serde_json::from_str::<ScientificFinding>(&s).ok())
+        {
             nw.supersedes = Some(older_id.to_string());
             let _ = store.hot_put(&nk, &serde_json::to_string(&nw).unwrap_or_default());
         }
@@ -1045,11 +1402,26 @@ pub mod memory {
     }
 
     /// Append a finding id to the scope index (set-add â†’ idempotent).
-    fn index_add(store: &OrchestrationStore, id: &str, project: &str, convoy_id: &str, claim: &str, kind: &FindingKind) -> Vec<FindingIndexEntry> {
-        let mut idx: Vec<FindingIndexEntry> = store.hot_get(FINDING_INDEX)
-            .and_then(|s| serde_json::from_str::<Vec<FindingIndexEntry>>(&s).ok()).unwrap_or_default();
+    fn index_add(
+        store: &OrchestrationStore,
+        id: &str,
+        project: &str,
+        convoy_id: &str,
+        claim: &str,
+        kind: &FindingKind,
+    ) -> Vec<FindingIndexEntry> {
+        let mut idx: Vec<FindingIndexEntry> = store
+            .hot_get(FINDING_INDEX)
+            .and_then(|s| serde_json::from_str::<Vec<FindingIndexEntry>>(&s).ok())
+            .unwrap_or_default();
         if !idx.iter().any(|e| e.id == id) {
-            idx.push(FindingIndexEntry { id: id.to_string(), project: project.to_string(), convoy_id: convoy_id.to_string(), claim: claim.to_string(), kind: kind.clone() });
+            idx.push(FindingIndexEntry {
+                id: id.to_string(),
+                project: project.to_string(),
+                convoy_id: convoy_id.to_string(),
+                claim: claim.to_string(),
+                kind: kind.clone(),
+            });
         }
         idx
     }
@@ -1066,30 +1438,51 @@ pub mod memory {
         probe_claim: &str,
         max_count: usize,
     ) -> Vec<ScientificFinding> {
-        let idx: Vec<FindingIndexEntry> = store.hot_get(FINDING_INDEX)
-            .and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-        let tokens: Vec<String> = probe_claim.split(|c: char| !c.is_alphanumeric())
-            .map(|w| w.to_ascii_lowercase()).filter(|w| w.len() > 2).collect();
+        let idx: Vec<FindingIndexEntry> = store
+            .hot_get(FINDING_INDEX)
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        let tokens: Vec<String> = probe_claim
+            .split(|c: char| !c.is_alphanumeric())
+            .map(|w| w.to_ascii_lowercase())
+            .filter(|w| w.len() > 2)
+            .collect();
         // Candidate = same project AND (same convoy OR project-wide decision).
         let mut scored: Vec<(i32, String)> = Vec::new();
         for e in &idx {
             let same_project = e.project == project;
-            if !same_project { continue; }
+            if !same_project {
+                continue;
+            }
             // P4 cross-convoy isolation: a finding from a DIFFERENT (non-empty)
             // convoy is never recalled for this convoy. Empty convoy_id = a
             // project-wide accepted decision (scoped by project only).
-            let in_scope = if e.convoy_id.is_empty() { true } else { e.convoy_id == convoy_id };
-            if !in_scope { continue; }
-            let ctokens: Vec<String> = e.claim.split(|c: char| !c.is_alphanumeric())
-                .map(|w| w.to_ascii_lowercase()).filter(|w| w.len() > 2).collect();
+            let in_scope = if e.convoy_id.is_empty() {
+                true
+            } else {
+                e.convoy_id == convoy_id
+            };
+            if !in_scope {
+                continue;
+            }
+            let ctokens: Vec<String> = e
+                .claim
+                .split(|c: char| !c.is_alphanumeric())
+                .map(|w| w.to_ascii_lowercase())
+                .filter(|w| w.len() > 2)
+                .collect();
             let overlap = tokens.iter().filter(|t| ctokens.contains(t)).count();
-            if overlap >= 1 { scored.push((overlap as i32, e.id.clone())); }
+            if overlap >= 1 {
+                scored.push((overlap as i32, e.id.clone()));
+            }
         }
         scored.sort_by_key(|(s, _)| std::cmp::Reverse(*s));
         let mut out = Vec::new();
         for (_, id) in scored.into_iter().take(max_count) {
-            if let Some(f) = store.hot_get(&format!("{FINDING_PREFIX}{id}"))
-                .and_then(|s| serde_json::from_str::<ScientificFinding>(&s).ok()) {
+            if let Some(f) = store
+                .hot_get(&format!("{FINDING_PREFIX}{id}"))
+                .and_then(|s| serde_json::from_str::<ScientificFinding>(&s).ok())
+            {
                 out.push(f);
             }
         }
@@ -1100,19 +1493,38 @@ pub mod memory {
     /// snapshot / evidence surface). Empty project/convoy/probe intentionally
     /// means "show every finding" â€” used only for diagnostics/UI, never for
     /// convoys' recall (which stays scope-filtered via recall_findings).
-    pub fn recall_findings_all(store: &OrchestrationStore, max_count: usize) -> Vec<ScientificFinding> {
-        let idx: Vec<FindingIndexEntry> = store.hot_get(FINDING_INDEX)
-            .and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-        idx.into_iter().take(max_count)
-            .filter_map(|e| store.hot_get(&format!("{FINDING_PREFIX}{}", e.id)).and_then(|s| serde_json::from_str::<ScientificFinding>(&s).ok()))
+    pub fn recall_findings_all(
+        store: &OrchestrationStore,
+        max_count: usize,
+    ) -> Vec<ScientificFinding> {
+        let idx: Vec<FindingIndexEntry> = store
+            .hot_get(FINDING_INDEX)
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        idx.into_iter()
+            .take(max_count)
+            .filter_map(|e| {
+                store
+                    .hot_get(&format!("{FINDING_PREFIX}{}", e.id))
+                    .and_then(|s| serde_json::from_str::<ScientificFinding>(&s).ok())
+            })
             .collect()
     }
 
     /// P1: gather the full relevant recall context for a probe (findings +
     /// supersession status) so Codex sees provenance and can request evidence.
-    pub fn recall_bundle(store: &OrchestrationStore, project: &str, convoy_id: &str, probe: &str, max_count: usize) -> serde_json::Value {
+    pub fn recall_bundle(
+        store: &OrchestrationStore,
+        project: &str,
+        convoy_id: &str,
+        probe: &str,
+        max_count: usize,
+    ) -> serde_json::Value {
         let found = recall_findings(store, project, convoy_id, probe, max_count);
-        let findings: Vec<serde_json::Value> = found.into_iter().map(|f| serde_json::to_value(&f).unwrap_or(serde_json::json!({}))).collect();
+        let findings: Vec<serde_json::Value> = found
+            .into_iter()
+            .map(|f| serde_json::to_value(&f).unwrap_or(serde_json::json!({})))
+            .collect();
         serde_json::json!({
             "permanent_findings": findings,
             "provenance": "helldesk/inquisitor/finding/<id> (fetchable via recall evidence refs)",
@@ -1130,7 +1542,10 @@ pub mod memory {
     /// P3: idempotent replay watermark (the durable event watermark for the
     /// governor) â€” atomic read so restarts resume without double-processing.
     pub fn replay_watermark(store: &OrchestrationStore) -> usize {
-        store.hot_get("helldesk/inquisitor/event_watermark").and_then(|s| s.parse::<usize>().ok()).unwrap_or(0)
+        store
+            .hot_get("helldesk/inquisitor/event_watermark")
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(0)
     }
     pub fn advance_replay_watermark(store: &OrchestrationStore, n: usize) {
         let _ = store.hot_put("helldesk/inquisitor/event_watermark", &n.to_string());
@@ -1148,20 +1563,46 @@ pub mod memory {
         // PERMANENT (P0): every verified fact / falsified hypothesis / technical
         // decision is written to the permanent ledger BEFORE any cache update.
         // Eviction from rings can never delete these.
-        let revision = store.hot_get("helldesk/portability/epoch").unwrap_or_else(|| "unknown".into());
+        let revision = store
+            .hot_get("helldesk/portability/epoch")
+            .unwrap_or_else(|| "unknown".into());
         let project = "gastown".to_string();
         for f in facts {
-            let _ = persist_finding(store, FindingKind::VerifiedFact, &project, convoy_id, f, &revision, vec![], vec![format!("ring-fact:{f}")], vec![], "verified");
+            let _ = persist_finding(
+                store,
+                FindingKind::VerifiedFact,
+                &project,
+                convoy_id,
+                f,
+                &revision,
+                vec![],
+                vec![format!("ring-fact:{f}")],
+                vec![],
+                "verified",
+            );
         }
         for r in rejected {
-            let _ = persist_finding(store, FindingKind::FalsifiedHypothesis, &project, convoy_id, r, &revision, vec![], vec![format!("ring-hyp:{r}")], vec![], "falsified");
+            let _ = persist_finding(
+                store,
+                FindingKind::FalsifiedHypothesis,
+                &project,
+                convoy_id,
+                r,
+                &revision,
+                vec![],
+                vec![format!("ring-hyp:{r}")],
+                vec![],
+                "falsified",
+            );
         }
         // Convoy-scoped full gate evidence trail (one record per convoy).
         if !convoy_id.is_empty() && !gates.is_empty() {
             let key = format!("{K_GATES_PREFIX}{convoy_id}");
             // Preserve revision/artifact scoping by merging into the convoy record.
-            let existing: Vec<QualityGate> = store.hot_get(&key)
-                .and_then(|s| serde_json::from_str::<Vec<QualityGate>>(&s).ok()).unwrap_or_default();
+            let existing: Vec<QualityGate> = store
+                .hot_get(&key)
+                .and_then(|s| serde_json::from_str::<Vec<QualityGate>>(&s).ok())
+                .unwrap_or_default();
             // Only overwrite with SUPERSEDING evidence for the same gate+revision;
             // a gate that was PASS for an OLD revision stays recorded, and the
             // Oracle re-evaluates against the CURRENT revision (never reuse stale).
@@ -1173,17 +1614,31 @@ pub mod memory {
                     merged.push(g.clone());
                 }
             }
-            let _ = store.hot_put(&key, &serde_json::to_string(&merged).unwrap_or_else(|_| "[]".into()));
+            let _ = store.hot_put(
+                &key,
+                &serde_json::to_string(&merged).unwrap_or_else(|_| "[]".into()),
+            );
         }
         // Bounded rings for facts + rejected hypotheses + history.
-        for f in facts { ring_put(store, K_FACTS_RING, f, FACT_RING); }
-        for r in rejected { ring_put(store, K_HYP_RING, r, HYP_RING); }
-        ring_put(store, K_HIST_RING, &format!("{verdict}|{}|{}", now_ms(), convoy_id), HIST_RING);
+        for f in facts {
+            ring_put(store, K_FACTS_RING, f, FACT_RING);
+        }
+        for r in rejected {
+            ring_put(store, K_HYP_RING, r, HYP_RING);
+        }
+        ring_put(
+            store,
+            K_HIST_RING,
+            &format!("{verdict}|{}|{}", now_ms(), convoy_id),
+            HIST_RING,
+        );
 
         // Update session identity + memory digest (proves cross-restart identity).
         let (mut sid, is_new) = load_or_create_session(store);
         sid.pass_count += 1;
-        if !convoy_id.is_empty() { sid.convoy_count += 1; }
+        if !convoy_id.is_empty() {
+            sid.convoy_count += 1;
+        }
         sid.last_seen_unix_ms = now_ms();
         // P3: memory_digest is an integrity/checkpoint signal. It hashes the
         // PERMANENT finding ledger (authoritative history) + the current pass's
@@ -1206,12 +1661,18 @@ pub mod memory {
     /// The persisted scientific-memory context (what the brain sees on every
     /// pass, including after restart). Prevents re-learning.
     pub fn memory_context(store: &OrchestrationStore) -> serde_json::Value {
-        let facts: Vec<String> = store.hot_get(K_FACTS_RING)
-            .and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-        let hyp: Vec<String> = store.hot_get(K_HYP_RING)
-            .and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-        let hist: Vec<String> = store.hot_get(K_HIST_RING)
-            .and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        let facts: Vec<String> = store
+            .hot_get(K_FACTS_RING)
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        let hyp: Vec<String> = store
+            .hot_get(K_HYP_RING)
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        let hist: Vec<String> = store
+            .hot_get(K_HIST_RING)
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
         let (sid, fresh) = load_or_create_session(store);
         serde_json::json!({
             "fresh_brain_birth": fresh,
@@ -1226,8 +1687,11 @@ pub mod memory {
     /// Snapshot for the /inquisitor UI (bounded view).
     pub fn memory_snapshot(store: &OrchestrationStore) -> serde_json::Value {
         let (sid, fresh) = load_or_create_session(store);
-        let permanent_findings = store.hot_get(FINDING_INDEX)
-            .and_then(|s| serde_json::from_str::<Vec<FindingIndexEntry>>(&s).ok()).map(|v| v.len()).unwrap_or(0);
+        let permanent_findings = store
+            .hot_get(FINDING_INDEX)
+            .and_then(|s| serde_json::from_str::<Vec<FindingIndexEntry>>(&s).ok())
+            .map(|v| v.len())
+            .unwrap_or(0);
         serde_json::json!({
             "session": sid,
             "fresh_brain_birth": fresh,
@@ -1245,8 +1709,8 @@ pub mod memory {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nai_lattice_gastown::orchestration::state::{now, BeadEvent, Town, TownConfig};
     use std::sync::{Arc, Mutex};
-    use nai_lattice_gastown::orchestration::state::{BeadEvent, Town, TownConfig, now};
 
     fn test_store() -> OrchestrationStore {
         // In-memory hot store so the governor tests are hermetic and real.
@@ -1255,16 +1719,50 @@ mod tests {
             #[derive(Default, Debug)]
             struct Mem(Mutex<std::collections::BTreeMap<Vec<u8>, Vec<u8>>>);
             impl nai_lattice_hotstore::HotStore for Mem {
-                fn get(&self, k: &HotKey) -> Result<Option<HotValue>, nai_lattice_hotstore::HotStoreError> { Ok(self.0.lock().unwrap().get(&k.0).cloned().map(HotValue)) }
-                fn put(&self, k: &HotKey, v: &HotValue) -> Result<(), nai_lattice_hotstore::HotStoreError> { self.0.lock().unwrap().insert(k.0.clone(), v.0.clone()); Ok(()) }
-                fn delete(&self, k: &HotKey) -> Result<bool, nai_lattice_hotstore::HotStoreError> { Ok(self.0.lock().unwrap().remove(&k.0).is_some()) }
-                fn exists(&self, k: &HotKey) -> Result<bool, nai_lattice_hotstore::HotStoreError> { Ok(self.0.lock().unwrap().contains_key(&k.0)) }
-                fn scan_prefix(&self, p: &[u8]) -> Result<Vec<HotKey>, nai_lattice_hotstore::HotStoreError> { Ok(self.0.lock().unwrap().keys().filter(|k| k.starts_with(p)).cloned().map(HotKey).collect()) }
+                fn get(
+                    &self,
+                    k: &HotKey,
+                ) -> Result<Option<HotValue>, nai_lattice_hotstore::HotStoreError> {
+                    Ok(self.0.lock().unwrap().get(&k.0).cloned().map(HotValue))
+                }
+                fn put(
+                    &self,
+                    k: &HotKey,
+                    v: &HotValue,
+                ) -> Result<(), nai_lattice_hotstore::HotStoreError> {
+                    self.0.lock().unwrap().insert(k.0.clone(), v.0.clone());
+                    Ok(())
+                }
+                fn delete(&self, k: &HotKey) -> Result<bool, nai_lattice_hotstore::HotStoreError> {
+                    Ok(self.0.lock().unwrap().remove(&k.0).is_some())
+                }
+                fn exists(&self, k: &HotKey) -> Result<bool, nai_lattice_hotstore::HotStoreError> {
+                    Ok(self.0.lock().unwrap().contains_key(&k.0))
+                }
+                fn scan_prefix(
+                    &self,
+                    p: &[u8],
+                ) -> Result<Vec<HotKey>, nai_lattice_hotstore::HotStoreError> {
+                    Ok(self
+                        .0
+                        .lock()
+                        .unwrap()
+                        .keys()
+                        .filter(|k| k.starts_with(p))
+                        .cloned()
+                        .map(HotKey)
+                        .collect())
+                }
             }
             Arc::new(Mem::default())
         }
         let s = OrchestrationStore::new(hot());
-        let t = Town { town_id: "town-t".into(), owner_user_id: None, config: TownConfig::default(), created_at: now() };
+        let t = Town {
+            town_id: "town-t".into(),
+            owner_user_id: None,
+            config: TownConfig::default(),
+            created_at: now(),
+        };
         s.put_town(&t);
         s
     }
@@ -1281,34 +1779,92 @@ mod tests {
         let repo = std::env::temp_dir().join("p0-e-gov-cycle").join("repo");
         let _ = std::fs::create_dir_all(&repo);
         std::fs::write(repo.join("README.md"), "# p\n").unwrap();
-        let p = crate::project::create_project(&s, "Proj", repo.to_str().unwrap(), "objective", vec![], vec![]).expect("project");
-        let convoy = Bead::create(BeadType::Convoy, "convoy-c", None, None, vec![], serde_json::json!({}), None, None, Some("mayor"));
+        let p = crate::project::create_project(
+            &s,
+            "Proj",
+            repo.to_str().unwrap(),
+            "objective",
+            vec![],
+            vec![],
+        )
+        .expect("project");
+        let convoy = Bead::create(
+            BeadType::Convoy,
+            "convoy-c",
+            None,
+            None,
+            vec![],
+            serde_json::json!({}),
+            None,
+            None,
+            Some("mayor"),
+        );
         let cid = convoy.bead_id.clone();
         s.put_bead(&convoy);
         let mut pr = crate::project::load_project(&s, &p.project_id).unwrap();
         pr.convoy_ids.push(cid.clone());
-        let _ = s.hot_put(&format!("helldesk/project/{}", p.project_id), &serde_json::to_string(&pr).unwrap_or_default());
-        let primary = Bead::create(BeadType::Issue, "primary", Some("task"),
-            None, vec!["gt:primary".into()],
+        let _ = s.hot_put(
+            &format!("helldesk/project/{}", p.project_id),
+            &serde_json::to_string(&pr).unwrap_or_default(),
+        );
+        let primary = Bead::create(
+            BeadType::Issue,
+            "primary",
+            Some("task"),
+            None,
+            vec!["gt:primary".into()],
             serde_json::json!({"bt_gates": [{"id":"g1","status":"UNVERIFIED","evidence":"none"}]}),
-            Some("rig-1"), Some(&cid), Some("mayor"));
+            Some("rig-1"),
+            Some(&cid),
+            Some("mayor"),
+        );
         let pid_b = primary.bead_id.clone();
         s.put_bead(&primary);
         // 1. A polecat completes the primary â†’ onTaskCompleted event.
-        s.emit_event(&BeadEvent::new("bead.status_changed", Some(pid_b.clone()), None, Some("town-t".into()), Some("rig-1".into()),
-            serde_json::json!({"to":"closed","actor":"polecat","proves":[]})));
+        s.emit_event(&BeadEvent::new(
+            "bead.status_changed",
+            Some(pid_b.clone()),
+            None,
+            Some("town-t".into()),
+            Some("rig-1".into()),
+            serde_json::json!({"to":"closed","actor":"polecat","proves":[]}),
+        ));
         // First governor pass (stub brain): REVISE -> dispatch_next_task -> corrective bead.
         let d1 = governor::process_hook_events(&s, "town-t", "stub");
-        assert!(!d1.is_empty(), "a new event must trigger an Inquisitor review");
+        assert!(
+            !d1.is_empty(),
+            "a new event must trigger an Inquisitor review"
+        );
         let any_dispatch = d1.iter().any(|d| d.action == "dispatch_next_task");
-        assert!(any_dispatch, "evidence-rejected completion must dispatch a corrective task, got {:?}", d1.iter().map(|d| d.action.as_str()).collect::<Vec<_>>());
+        assert!(
+            any_dispatch,
+            "evidence-rejected completion must dispatch a corrective task, got {:?}",
+            d1.iter().map(|d| d.action.as_str()).collect::<Vec<_>>()
+        );
         // A corrective/verification bead must now exist (Mayor federated path).
-        let corrective_beads = s.list_beads().iter().filter(|b| b.labels.iter().any(|l| l == "gt:corrective")).count();
-        assert_eq!(corrective_beads, 1, "Inquisitor must create one corrective bead via Mayor");
+        let corrective_beads = s
+            .list_beads()
+            .iter()
+            .filter(|b| b.labels.iter().any(|l| l == "gt:corrective"))
+            .count();
+        assert_eq!(
+            corrective_beads, 1,
+            "Inquisitor must create one corrective bead via Mayor"
+        );
         // 2. Duplicate call with NO new events â†’ no new pass (idempotent, no duplicate work).
         let d2 = governor::process_hook_events(&s, "town-t", "stub");
-        assert!(d2.is_empty(), "no new events must not re-trigger the Inquisitor (recursion guard)");
-        assert_eq!(s.list_beads().iter().filter(|b| b.labels.iter().any(|l| l == "gt:corrective")).count(), 1, "no duplicate corrective bead");
+        assert!(
+            d2.is_empty(),
+            "no new events must not re-trigger the Inquisitor (recursion guard)"
+        );
+        assert_eq!(
+            s.list_beads()
+                .iter()
+                .filter(|b| b.labels.iter().any(|l| l == "gt:corrective"))
+                .count(),
+            1,
+            "no duplicate corrective bead"
+        );
     }
 
     #[test]
@@ -1321,24 +1877,53 @@ mod tests {
         let s = test_store();
         use nai_lattice_gastown::orchestration::state::{Bead, BeadType};
         // A project owning a convoy.
-        let repo = std::env::temp_dir().join("p0-2-corrective-thread").join("repo");
+        let repo = std::env::temp_dir()
+            .join("p0-2-corrective-thread")
+            .join("repo");
         let _ = std::fs::create_dir_all(&repo);
         std::fs::write(repo.join("README.md"), "# b1\n").unwrap();
-        let p = crate::project::create_project(&s, "TaoAvatar", repo.to_str().unwrap(), "B1 dim-55", vec![], vec![]).expect("project");
+        let p = crate::project::create_project(
+            &s,
+            "TaoAvatar",
+            repo.to_str().unwrap(),
+            "B1 dim-55",
+            vec![],
+            vec![],
+        )
+        .expect("project");
         // A convoy bead + primary Issue under it + a corrective child under the primary.
-        let convoy = Bead::create(BeadType::Convoy, "convoy-c", None, None, vec![], serde_json::json!({}),
-            None, None, Some("mayor"));
+        let convoy = Bead::create(
+            BeadType::Convoy,
+            "convoy-c",
+            None,
+            None,
+            vec![],
+            serde_json::json!({}),
+            None,
+            None,
+            Some("mayor"),
+        );
         let cid = convoy.bead_id.clone();
         s.put_bead(&convoy);
         // Register the convoy against the project's convoy list.
         let mut pr = crate::project::load_project(&s, &p.project_id).unwrap();
         pr.convoy_ids.push(cid.clone());
-        let _ = s.hot_put(&format!("helldesk/project/{}", p.project_id), &serde_json::to_string(&pr).unwrap_or_default());
+        let _ = s.hot_put(
+            &format!("helldesk/project/{}", p.project_id),
+            &serde_json::to_string(&pr).unwrap_or_default(),
+        );
         // Primary B1 under the convoy, with its FIVE task-specific gates.
-        let b1 = Bead::create(BeadType::Issue, "B1 original NNR semantics", Some("primary"),
-            None, vec!["gt:project-primary".into()],
+        let b1 = Bead::create(
+            BeadType::Issue,
+            "B1 original NNR semantics",
+            Some("primary"),
+            None,
+            vec!["gt:project-primary".into()],
             serde_json::json!({"bt_gates": ["artifacts_recovered","dim55_producer_traced","execution_granularity","cpu_diagnostic_parity","no_fabrication"]}),
-            Some("rig-1"), Some(&cid), Some("mayor"));
+            Some("rig-1"),
+            Some(&cid),
+            Some("mayor"),
+        );
         let b1_id = b1.bead_id.clone();
         s.put_bead(&b1);
         // Historically failed five times (immutable history, must not be reset).
@@ -1348,41 +1933,88 @@ mod tests {
             s.put_bead(&b);
         }
         // Corrective child under the primary, on its rig, with the same gates.
-        let child = Bead::create(BeadType::Issue, "corrective: continue primary", Some(r#"{"title":"...","instructions":"..."}"#),
-            None, vec!["gt:corrective".into()],
+        let child = Bead::create(
+            BeadType::Issue,
+            "corrective: continue primary",
+            Some(r#"{"title":"...","instructions":"..."}"#),
+            None,
+            vec!["gt:corrective".into()],
             serde_json::json!({"bt_gates": ["artifacts_recovered","dim55_producer_traced","execution_granularity","cpu_diagnostic_parity","no_fabrication"]}),
-            Some("rig-1"), Some(&b1_id), Some("inquisitor"));
+            Some("rig-1"),
+            Some(&b1_id),
+            Some("inquisitor"),
+        );
         let child_id = child.bead_id.clone();
         s.put_bead(&child);
         // Child "completes" â†’ a status_changed event for the child.
-        let ev = BeadEvent::new("bead.status_changed", Some(child_id.clone()), None,
-            Some("town-t".into()), Some("rig-1".into()), serde_json::json!({"to":"closed","actor":"polecat"}));
+        let ev = BeadEvent::new(
+            "bead.status_changed",
+            Some(child_id.clone()),
+            None,
+            Some("town-t".into()),
+            Some("rig-1".into()),
+            serde_json::json!({"to":"closed","actor":"polecat"}),
+        );
         s.emit_event(&ev);
         // Owner resolution walks child â†’ primary (B1), never the orphan child.
         let owner = governor::resolve_owner_primary(&s, Some(&child_id));
-        assert_eq!(owner.as_ref().map(|b| b.bead_id.clone()), Some(b1_id.clone()),
-            "corrective child must resolve to its PRIMARY owner (B1), not itself");
+        assert_eq!(
+            owner.as_ref().map(|b| b.bead_id.clone()),
+            Some(b1_id.clone()),
+            "corrective child must resolve to its PRIMARY owner (B1), not itself"
+        );
         // Exhaustive verify close: all gates pass â†’ stamp + terminalize the PRIMARY.
         let d = GovernanceDecision {
-            verdict: "COMPLETE".into(), stop_condition_met: true, quality_passed: 5, quality_total: 5,
-            all_gates_passed: true, action: "close_verified_10_10".into(), next_task: None,
+            verdict: "COMPLETE".into(),
+            stop_condition_met: true,
+            quality_passed: 5,
+            quality_total: 5,
+            all_gates_passed: true,
+            action: "close_verified_10_10".into(),
+            next_task: None,
         };
         governor::apply_decision(&s, &d, &InquisitorHook::OnTaskCompleted, &ev, "stub");
         // The PRIMARY is now Closed + verified (terminal gate) so B2 is releasable.
         let b1b = s.get_bead(&b1_id).expect("primary exists");
-        assert_eq!(b1b.status, nai_lattice_gastown::orchestration::state::BeadStatus::Closed,
-            "verified corrective must terminalize its OWNER primary, not spawn an orphan");
-        assert_eq!(b1b.dispatch_attempts, 5, "the five historical failures must stay immutable");
-        let b1v = b1b.metadata.get("gastown_verified").and_then(|v| v.as_object()).cloned();
-        assert!(b1v.is_some(), "primary must carry the durable VERIFIED_10_10 stamp");
-        let gates_ok = b1v.as_ref().map(|m| m.get("gates_pass").and_then(|g| g.as_bool()).unwrap_or(false)).unwrap_or(false);
+        assert_eq!(
+            b1b.status,
+            nai_lattice_gastown::orchestration::state::BeadStatus::Closed,
+            "verified corrective must terminalize its OWNER primary, not spawn an orphan"
+        );
+        assert_eq!(
+            b1b.dispatch_attempts, 5,
+            "the five historical failures must stay immutable"
+        );
+        let b1v = b1b
+            .metadata
+            .get("gastown_verified")
+            .and_then(|v| v.as_object())
+            .cloned();
+        assert!(
+            b1v.is_some(),
+            "primary must carry the durable VERIFIED_10_10 stamp"
+        );
+        let gates_ok = b1v
+            .as_ref()
+            .map(|m| {
+                m.get("gates_pass")
+                    .and_then(|g| g.as_bool())
+                    .unwrap_or(false)
+            })
+            .unwrap_or(false);
         assert!(gates_ok, "verified stamp must record gates_pass=true");
-        assert!(s.is_bead_verified_current(&b1_id), "primary must satisfy is_bead_verified_current");
+        assert!(
+            s.is_bead_verified_current(&b1_id),
+            "primary must satisfy is_bead_verified_current"
+        );
         // The child is a bound child (no orphan top-level dispatch); it stays open
         // as the completion scalar, but the project view threads it under B1.
         let childb = s.get_bead(&child_id).expect("child exists");
-        assert_eq!(childb.parent_bead_id.as_deref(), Some(b1_id.as_str()),
-            "child must stay threaded under primary");
+        assert_eq!(
+            childb.parent_bead_id.as_deref(),
+            Some(b1_id.as_str()),
+            "child must stay threaded under primary"
+        );
     }
 
     #[test]
@@ -1393,50 +2025,124 @@ mod tests {
         // Reviewed bead is a PROJECT primary (governor acts on project work only).
         let s = test_store();
         use nai_lattice_gastown::orchestration::state::{Bead, BeadType};
-        let repo = std::env::temp_dir().join("p0-c-missing-evidence").join("repo");
+        let repo = std::env::temp_dir()
+            .join("p0-c-missing-evidence")
+            .join("repo");
         let _ = std::fs::create_dir_all(&repo);
         std::fs::write(repo.join("README.md"), "# g\n").unwrap();
-        let p = crate::project::create_project(&s, "ProjG", repo.to_str().unwrap(), "objective", vec![], vec![]).expect("project");
-        let convoy = Bead::create(BeadType::Convoy, "convoy-g", None, None, vec![], serde_json::json!({}), None, None, Some("mayor"));
+        let p = crate::project::create_project(
+            &s,
+            "ProjG",
+            repo.to_str().unwrap(),
+            "objective",
+            vec![],
+            vec![],
+        )
+        .expect("project");
+        let convoy = Bead::create(
+            BeadType::Convoy,
+            "convoy-g",
+            None,
+            None,
+            vec![],
+            serde_json::json!({}),
+            None,
+            None,
+            Some("mayor"),
+        );
         let cid = convoy.bead_id.clone();
         s.put_bead(&convoy);
         let mut pr = crate::project::load_project(&s, &p.project_id).unwrap();
         pr.convoy_ids.push(cid.clone());
-        let _ = s.hot_put(&format!("helldesk/project/{}", p.project_id), &serde_json::to_string(&pr).unwrap_or_default());
-        let primary = Bead::create(BeadType::Issue, "primary-g", Some("task"),
-            None, vec!["gt:primary".into()],
+        let _ = s.hot_put(
+            &format!("helldesk/project/{}", p.project_id),
+            &serde_json::to_string(&pr).unwrap_or_default(),
+        );
+        let primary = Bead::create(
+            BeadType::Issue,
+            "primary-g",
+            Some("task"),
+            None,
+            vec!["gt:primary".into()],
             serde_json::json!({"bt_gates": [{"id":"gate-g","status":"UNVERIFIED","evidence":"none"}]}),
-            Some("rig-1"), Some(&cid), Some("mayor"));
+            Some("rig-1"),
+            Some(&cid),
+            Some("mayor"),
+        );
         let pid_g = primary.bead_id.clone();
         s.put_bead(&primary);
-        s.emit_event(&BeadEvent::new("bead.status_changed", Some(pid_g.clone()), None, Some("town-t".into()), Some("rig-1".into()),
-            serde_json::json!({"to":"failed","actor":"polecat","reason":"gate UNVERIFIED"})));
+        s.emit_event(&BeadEvent::new(
+            "bead.status_changed",
+            Some(pid_g.clone()),
+            None,
+            Some("town-t".into()),
+            Some("rig-1".into()),
+            serde_json::json!({"to":"failed","actor":"polecat","reason":"gate UNVERIFIED"}),
+        ));
         let d = governor::process_hook_events(&s, "town-t", "stub");
         assert!(!d.is_empty());
         // With UNVERIFIED gates the Oracle is not all-pass; REVISE â†’ dispatch (verification).
-        assert!(d.iter().any(|x| x.action == "dispatch_next_task"),
-            "UNVERIFIED must route to dispatch (verification), got actions {:?}", d.iter().map(|x| x.action.as_str()).collect::<Vec<_>>());
-        assert!(d.iter().all(|x| !x.stop_condition_met && !x.all_gates_passed),
-            "UNVERIFIED must never set stop_condition_met nor all_gates_passed");
+        assert!(
+            d.iter().any(|x| x.action == "dispatch_next_task"),
+            "UNVERIFIED must route to dispatch (verification), got actions {:?}",
+            d.iter().map(|x| x.action.as_str()).collect::<Vec<_>>()
+        );
+        assert!(
+            d.iter()
+                .all(|x| !x.stop_condition_met && !x.all_gates_passed),
+            "UNVERIFIED must never set stop_condition_met nor all_gates_passed"
+        );
         // Forbidden GPU operation â†’ unsafe_halt (apply_decision stores durable unsafe).
-        let u = GovernanceDecision { verdict: "UNSAFE".into(), stop_condition_met: false, quality_passed: 0, quality_total: 8, all_gates_passed: false, action: "unsafe_halt".into(), next_task: None };
-        let ev = BeadEvent::new("review.reject", Some("b".into()), None, Some("town-t".into()), Some("r".into()), serde_json::json!({}));
+        let u = GovernanceDecision {
+            verdict: "UNSAFE".into(),
+            stop_condition_met: false,
+            quality_passed: 0,
+            quality_total: 8,
+            all_gates_passed: false,
+            action: "unsafe_halt".into(),
+            next_task: None,
+        };
+        let ev = BeadEvent::new(
+            "review.reject",
+            Some("b".into()),
+            None,
+            Some("town-t".into()),
+            Some("r".into()),
+            serde_json::json!({}),
+        );
         governor::apply_decision(&s, &u, &InquisitorHook::OnTaskFailed, &ev, "stub");
-        assert!(s.hot_get("helldesk/inquisitor/unsafe").is_some(), "forbidden GPU must persist unsafe_halt");
+        assert!(
+            s.hot_get("helldesk/inquisitor/unsafe").is_some(),
+            "forbidden GPU must persist unsafe_halt"
+        );
     }
 
     #[test]
     fn cannot_close_convoy_when_any_mandatory_gate_unverified() {
         // P0-D: even a COMPLETE verdict cannot close when the oracle is not all-pass.
         let s = test_store();
-        let d = run_inquisitor(&s, &InquisitorInput {
-            objective: "x".into(), hook: "onQualityGate".into(),
-            task: serde_json::json!({}), executor_report: serde_json::json!({"done":true}),
-            evidence: vec![], verified_facts: vec![], falsified_hypotheses: vec![],
-            executor_quality_gates: vec![], policy: serde_json::json!({"provider":"stub"}), convoy_id: None, project_context: None,
-        }, "stub");
+        let d = run_inquisitor(
+            &s,
+            &InquisitorInput {
+                objective: "x".into(),
+                hook: "onQualityGate".into(),
+                task: serde_json::json!({}),
+                executor_report: serde_json::json!({"done":true}),
+                evidence: vec![],
+                verified_facts: vec![],
+                falsified_hypotheses: vec![],
+                executor_quality_gates: vec![],
+                policy: serde_json::json!({"provider":"stub"}),
+                convoy_id: None,
+                project_context: None,
+            },
+            "stub",
+        );
         // The stub brain says REVISE and gates are UNVERIFIED â†’ BLOCKED/dispatch, never close.
-        assert!(!d.stop_condition_met, "cannot stop when any mandatory gate is UNVERIFIED");
+        assert!(
+            !d.stop_condition_met,
+            "cannot stop when any mandatory gate is UNVERIFIED"
+        );
         assert!(!d.all_gates_passed, "oracle must report not-all-pass");
         assert_ne!(d.action, "close_verified_10_10");
     }
@@ -1451,19 +2157,45 @@ mod tests {
         // Feed many passes (like a week of ticks) with convoy-scoped gate evidence.
         for i in 0..600 {
             let gates = vec![
-                QualityGate { id: "orchestration_tests".into(), status: "UNVERIFIED".into(), evidence: format!("pass {} no evidence", i) },
-                QualityGate { id: "host_tests".into(), status: "UNVERIFIED".into(), evidence: "none".into() },
+                QualityGate {
+                    id: "orchestration_tests".into(),
+                    status: "UNVERIFIED".into(),
+                    evidence: format!("pass {} no evidence", i),
+                },
+                QualityGate {
+                    id: "host_tests".into(),
+                    status: "UNVERIFIED".into(),
+                    evidence: "none".into(),
+                },
             ];
             let fact = vec![format!("fact-{}", i)];
             let hyp = vec![format!("hyp-{}", i)];
-            memory::remember_pass(&s, &format!("convoy-{}", i % 4), &fact, &hyp, &gates, if i%2==0 {"REVISE"} else {"BLOCKED"});
+            memory::remember_pass(
+                &s,
+                &format!("convoy-{}", i % 4),
+                &fact,
+                &hyp,
+                &gates,
+                if i % 2 == 0 { "REVISE" } else { "BLOCKED" },
+            );
         }
         // Bounded: facts ring capped; not 600 entries.
-        let facts_n: usize = s.hot_get("helldesk/inquisitor/facts_ring").and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok()).map(|v| v.len()).unwrap_or(0);
-        let hist_n: usize = s.hot_get("helldesk/inquisitor/hist_ring").and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok()).map(|v| v.len()).unwrap_or(0);
+        let facts_n: usize = s
+            .hot_get("helldesk/inquisitor/facts_ring")
+            .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+            .map(|v| v.len())
+            .unwrap_or(0);
+        let hist_n: usize = s
+            .hot_get("helldesk/inquisitor/hist_ring")
+            .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+            .map(|v| v.len())
+            .unwrap_or(0);
         assert!(facts_n <= 512, "facts ring must be bounded (got {facts_n})");
         assert!(hist_n <= 512, "history ring must be bounded");
-        assert!(facts_n > 0 && hist_n > 0, "memory persists across the flooded run");
+        assert!(
+            facts_n > 0 && hist_n > 0,
+            "memory persists across the flooded run"
+        );
 
         // Restart: load the session + memory context from the SAME store. The
         // session identity is preserved and fact/hypothesis registries are there.
@@ -1471,13 +2203,28 @@ mod tests {
         assert!(!fresh, "after restart the brain is resumed, not re-born");
         assert_eq!(sid.pass_count, 600, "pass count is durable across restart");
         let ctx = memory::memory_context(&s);
-        assert!(ctx["verified_facts"].as_array().map(|a| a.len()>0).unwrap_or(false), "verified facts survive restart");
-        assert!(ctx["rejected_hypotheses"].as_array().map(|a| a.len()>0).unwrap_or(false), "rejected hypotheses survive restart");
+        assert!(
+            ctx["verified_facts"]
+                .as_array()
+                .map(|a| a.len() > 0)
+                .unwrap_or(false),
+            "verified facts survive restart"
+        );
+        assert!(
+            ctx["rejected_hypotheses"]
+                .as_array()
+                .map(|a| a.len() > 0)
+                .unwrap_or(false),
+            "rejected hypotheses survive restart"
+        );
 
         // Per-convoy gate records: scoped, durable, and never a single blob.
-        for c in ["convoy-0","convoy-1","convoy-2","convoy-3"] {
+        for c in ["convoy-0", "convoy-1", "convoy-2", "convoy-3"] {
             let k = format!("helldesk/inquisitor/gates/{c}");
-            let rec = s.hot_get(&k).and_then(|s| serde_json::from_str::<Vec<QualityGate>>(&s).ok()).unwrap_or_default();
+            let rec = s
+                .hot_get(&k)
+                .and_then(|s| serde_json::from_str::<Vec<QualityGate>>(&s).ok())
+                .unwrap_or_default();
             assert!(!rec.is_empty(), "convoy {c} has a durable gate record");
         }
     }
@@ -1493,16 +2240,36 @@ mod tests {
         memory::remember_pass(&s, "convoy-A", &[], &[hyp.clone()], &[], "REVISE");
         // Flood working memory so the ring evicts the hypothesis.
         for i in 0..1000 {
-            memory::remember_pass(&s, &format!("convoy-A"), &[format!("other-fact-{i}")], &[format!("other-hy-{i}")], &[], "BLOCKED");
+            memory::remember_pass(
+                &s,
+                &format!("convoy-A"),
+                &[format!("other-fact-{i}")],
+                &[format!("other-hy-{i}")],
+                &[],
+                "BLOCKED",
+            );
         }
         // Ring is evicted (bounded), but permanent recall still finds it.
-        let facts_n: usize = s.hot_get("helldesk/inquisitor/hyp_ring").and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok()).map(|v| v.len()).unwrap_or(0);
+        let facts_n: usize = s
+            .hot_get("helldesk/inquisitor/hyp_ring")
+            .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+            .map(|v| v.len())
+            .unwrap_or(0);
         assert!(facts_n <= 256, "ring bounded");
         // The permanent finding survives (semantic recall by scope+probe).
-        let rec = memory::recall_findings(&s, "gastown", "convoy-A", "retry with backoff subtract", 8);
-        assert!(!rec.is_empty(), "a falsified hypothesis must be recalled after 1000 passes / ring eviction");
-        let has_falsification = rec.iter().any(|f| f.verification_status == "falsified" && f.claim.contains("subtract"));
-        assert!(has_falsification, "the ORIGINAL falsification is recalled, not lost");
+        let rec =
+            memory::recall_findings(&s, "gastown", "convoy-A", "retry with backoff subtract", 8);
+        assert!(
+            !rec.is_empty(),
+            "a falsified hypothesis must be recalled after 1000 passes / ring eviction"
+        );
+        let has_falsification = rec
+            .iter()
+            .any(|f| f.verification_status == "falsified" && f.claim.contains("subtract"));
+        assert!(
+            has_falsification,
+            "the ORIGINAL falsification is recalled, not lost"
+        );
     }
 
     #[test]
@@ -1510,19 +2277,46 @@ mod tests {
         // P0: evicting a fact from the ring must NOT delete the permanent record.
         let s = test_store();
         let fact = "unittest gate equals run_epoch".to_string();
-        memory::remember_pass(&s, "c1", &[fact.clone()], &[], &[QualityGate { id:"g".into(), status:"UNVERIFIED".into(), evidence:"e".into()}], "REVISE");
+        memory::remember_pass(
+            &s,
+            "c1",
+            &[fact.clone()],
+            &[],
+            &[QualityGate {
+                id: "g".into(),
+                status: "UNVERIFIED".into(),
+                evidence: "e".into(),
+            }],
+            "REVISE",
+        );
         // Ring + permanent both have it now.
-        let ring_before = s.hot_get("helldesk/inquisitor/facts_ring").and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok()).map(|v| v.contains(&fact)).unwrap_or(false);
+        let ring_before = s
+            .hot_get("helldesk/inquisitor/facts_ring")
+            .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+            .map(|v| v.contains(&fact))
+            .unwrap_or(false);
         let perm = memory::recall_findings(&s, "gastown", "c1", "unittest gate run epoch", 8);
         assert!(ring_before, "ring cached it");
-        assert!(perm.iter().any(|f| f.claim.contains("unittest")), "permanent ledger has it");
+        assert!(
+            perm.iter().any(|f| f.claim.contains("unittest")),
+            "permanent ledger has it"
+        );
         // Flood the ring so the fact is evicted from WORKING memory.
-        for i in 0..600 { memory::remember_pass(&s, "c1", &[format!("overwrite-{i}")], &[], &[], "BLOCKED"); }
-        let ring_after = s.hot_get("helldesk/inquisitor/facts_ring").and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok()).map(|v| v.contains(&fact)).unwrap_or(false);
+        for i in 0..600 {
+            memory::remember_pass(&s, "c1", &[format!("overwrite-{i}")], &[], &[], "BLOCKED");
+        }
+        let ring_after = s
+            .hot_get("helldesk/inquisitor/facts_ring")
+            .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+            .map(|v| v.contains(&fact))
+            .unwrap_or(false);
         assert!(!ring_after, "working memory evicted it (bounded cache)");
         // Permanent finding is still there â†’ authoritative history preserved.
         let perm_after = memory::recall_findings(&s, "gastown", "c1", "unittest gate run epoch", 8);
-        assert!(perm_after.iter().any(|f| f.claim.contains("unittest")), "eviction must NOT delete permanent findings");
+        assert!(
+            perm_after.iter().any(|f| f.claim.contains("unittest")),
+            "eviction must NOT delete permanent findings"
+        );
     }
 
     #[test]
@@ -1534,37 +2328,120 @@ mod tests {
         let r = memory::replay_watermark(&s);
         assert_eq!(r, 3, "replay watermark is durable");
         // Permanent findings also restored.
-        memory::persist_finding(&s, memory::FindingKind::FalsifiedHypothesis, "gastown", "c2", "hyp", "rev1", vec![], vec![], vec![], "falsified");
+        memory::persist_finding(
+            &s,
+            memory::FindingKind::FalsifiedHypothesis,
+            "gastown",
+            "c2",
+            "hyp",
+            "rev1",
+            vec![],
+            vec![],
+            vec![],
+            "falsified",
+        );
         let rec = memory::recall_findings(&s, "gastown", "c2", "hyp", 4);
         assert_eq!(rec.len(), 1, "restart restores relevant recall");
     }
 
     #[test]
-    fn duplicate_events_do_not_duplicate_decisions_and_old_evidence_cannot_validate_new_candidate() {
+    fn duplicate_events_do_not_duplicate_decisions_and_old_evidence_cannot_validate_new_candidate()
+    {
         // P4: persist_finding is idempotent by stable semantic id (duplicate
         // write â†’ same finding, no duplicate). Old-revision evidence cannot be
         // promoted to PASS for a NEW revision (revision is part of the id).
         let s = test_store();
-        let rev1 = memory::persist_finding(&s, memory::FindingKind::FalsifiedHypothesis, "gastown", "c3", "alpha", "rev1", vec![], vec![], vec![], "falsified");
-        let rev1_dup = memory::persist_finding(&s, memory::FindingKind::FalsifiedHypothesis, "gastown", "c3", "alpha", "rev1", vec![], vec![], vec![], "verified"); // same id, ignored
+        let rev1 = memory::persist_finding(
+            &s,
+            memory::FindingKind::FalsifiedHypothesis,
+            "gastown",
+            "c3",
+            "alpha",
+            "rev1",
+            vec![],
+            vec![],
+            vec![],
+            "falsified",
+        );
+        let rev1_dup = memory::persist_finding(
+            &s,
+            memory::FindingKind::FalsifiedHypothesis,
+            "gastown",
+            "c3",
+            "alpha",
+            "rev1",
+            vec![],
+            vec![],
+            vec![],
+            "verified",
+        ); // same id, ignored
         assert_eq!(rev1.id, rev1_dup.id, "idempotent by stable semantic id");
-        assert_eq!(rev1.verification_status, "falsified", "duplicate write must not overwrite the original");
+        assert_eq!(
+            rev1.verification_status, "falsified",
+            "duplicate write must not overwrite the original"
+        );
         // New revision of the same claim â†’ a DIFFERENT finding (scoped to rev2),
         // so old evidence (rev1) cannot validate the new candidate.
-        let rev2 = memory::persist_finding(&s, memory::FindingKind::FalsifiedHypothesis, "gastown", "c3", "alpha", "rev2", vec![], vec![], vec![], "falsified");
-        assert_ne!(rev1.id, rev2.id, "revision-scoped id prevents stale evidence reuse");
+        let rev2 = memory::persist_finding(
+            &s,
+            memory::FindingKind::FalsifiedHypothesis,
+            "gastown",
+            "c3",
+            "alpha",
+            "rev2",
+            vec![],
+            vec![],
+            vec![],
+            "falsified",
+        );
+        assert_ne!(
+            rev1.id, rev2.id,
+            "revision-scoped id prevents stale evidence reuse"
+        );
     }
 
     #[test]
     fn newer_finding_can_explicitly_supersede_an_older_one() {
         // P4: supersession link records that a newer finding replaced an older one.
         let s = test_store();
-        let old = memory::persist_finding(&s, memory::FindingKind::TechnicalDecision, "gastown", "c4", "use merge_strategy direct", "rev1", vec![], vec![], vec![], "accepted");
-        let newer = memory::persist_finding(&s, memory::FindingKind::TechnicalDecision, "gastown", "c4", "use merge_strategy review_then_land", "rev2", vec![], vec![], vec![], "accepted");
+        let old = memory::persist_finding(
+            &s,
+            memory::FindingKind::TechnicalDecision,
+            "gastown",
+            "c4",
+            "use merge_strategy direct",
+            "rev1",
+            vec![],
+            vec![],
+            vec![],
+            "accepted",
+        );
+        let newer = memory::persist_finding(
+            &s,
+            memory::FindingKind::TechnicalDecision,
+            "gastown",
+            "c4",
+            "use merge_strategy review_then_land",
+            "rev2",
+            vec![],
+            vec![],
+            vec![],
+            "accepted",
+        );
         memory::supersede_finding(&s, &old.id, &newer);
-        let old_after: memory::ScientificFinding = s.hot_get(&format!("{}{}", memory::FINDING_PREFIX, old.id)).and_then(|s| serde_json::from_str(&s).ok()).unwrap();
-        assert_eq!(old_after.verification_status, "superseded", "older finding is marked superseded");
-        assert_eq!(old_after.superseded_by.as_deref(), Some(newer.id.as_str()), "supersession recorded");
+        let old_after: memory::ScientificFinding = s
+            .hot_get(&format!("{}{}", memory::FINDING_PREFIX, old.id))
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap();
+        assert_eq!(
+            old_after.verification_status, "superseded",
+            "older finding is marked superseded"
+        );
+        assert_eq!(
+            old_after.superseded_by.as_deref(),
+            Some(newer.id.as_str()),
+            "supersession recorded"
+        );
     }
 
     #[test]
@@ -1572,12 +2449,40 @@ mod tests {
         // P4: a finding from convoy-X is never recalled for convoy-Y (unless
         // project-wide, empty convoy_id). And recall is bounded (no flood).
         let s = test_store();
-        memory::persist_finding(&s, memory::FindingKind::FalsifiedHypothesis, "gastown", "convoy-X", "xbug", "r1", vec![], vec![], vec![], "falsified");
-        memory::persist_finding(&s, memory::FindingKind::TechnicalDecision, "gastown", "", "project decision", "r0", vec![], vec![], vec![], "accepted");
+        memory::persist_finding(
+            &s,
+            memory::FindingKind::FalsifiedHypothesis,
+            "gastown",
+            "convoy-X",
+            "xbug",
+            "r1",
+            vec![],
+            vec![],
+            vec![],
+            "falsified",
+        );
+        memory::persist_finding(
+            &s,
+            memory::FindingKind::TechnicalDecision,
+            "gastown",
+            "",
+            "project decision",
+            "r0",
+            vec![],
+            vec![],
+            vec![],
+            "accepted",
+        );
         let y = memory::recall_findings(&s, "gastown", "convoy-Y", "xbug project decision", 32);
         // convoy-X's finding must NOT leak into convoy-Y; the project-wide one is shown.
-        assert!(!y.iter().any(|f| f.convoy_id == "convoy-X"), "cross-convoy leakage must not happen");
-        assert!(y.iter().any(|f| f.convoy_id.is_empty()), "project-wide decision is visible");
+        assert!(
+            !y.iter().any(|f| f.convoy_id == "convoy-X"),
+            "cross-convoy leakage must not happen"
+        );
+        assert!(
+            y.iter().any(|f| f.convoy_id.is_empty()),
+            "project-wide decision is visible"
+        );
         assert!(y.len() <= 32, "recall is bounded (no flood)");
     }
 
@@ -1590,21 +2495,49 @@ mod tests {
         // Turn 1: propose hypothesis A; the Governor falsifies it (durable finding).
         let prop_a = "hyp: retry should wrap the whole convoy";
         // Simulate the Governor's falsification decision persisting it.
-        memory::persist_finding(&s, memory::FindingKind::FalsifiedHypothesis, "gastown", "convoy-P5", prop_a, "rev1", vec![], vec![format!("falsification-trace"), ], vec![], "falsified");
+        memory::persist_finding(
+            &s,
+            memory::FindingKind::FalsifiedHypothesis,
+            "gastown",
+            "convoy-P5",
+            prop_a,
+            "rev1",
+            vec![],
+            vec![format!("falsification-trace")],
+            vec![],
+            "falsified",
+        );
         // Flood so the working-memory ring evicts A.
-        for i in 0..300 { memory::remember_pass(&s, "convoy-P5", &[format!("noise-{i}")], &[], &[], "BLOCKED"); }
+        for i in 0..300 {
+            memory::remember_pass(
+                &s,
+                "convoy-P5",
+                &[format!("noise-{i}")],
+                &[],
+                &[],
+                "BLOCKED",
+            );
+        }
         // "Restart": new session loads the same durable store (identity resumed).
         let (sid, fresh) = memory::load_or_create_session(&s);
         assert!(!fresh, "restart resumes the durable brain, not re-born");
         // DeepSeek re-proposes A after restart. Recall must retrieve the falsification.
         let recall = memory::recall_findings(&s, "gastown", "convoy-P5", prop_a, 8);
-        let found_falsified = recall.iter().any(|f| f.verification_status == "falsified" && f.claim.contains("retry should wrap"));
-        assert!(found_falsified, "P5: scientific recall must retrieve the ORIGINAL falsification after restart");
+        let found_falsified = recall
+            .iter()
+            .any(|f| f.verification_status == "falsified" && f.claim.contains("retry should wrap"));
+        assert!(
+            found_falsified,
+            "P5: scientific recall must retrieve the ORIGINAL falsification after restart"
+        );
         // Rejection without re-investigation: the Inquisitor's pass is skipped by
         // the watermark (no new event), and the durable finding is already there.
         let d_after = governor::process_hook_events(&s, "town-P5", "stub");
         // No new events â†’ no new brain call â†’ the falsified finding is reused.
-        assert!(d_after.is_empty(), "no re-investigation when no new event exists");
+        assert!(
+            d_after.is_empty(),
+            "no re-investigation when no new event exists"
+        );
     }
 
     #[test]
@@ -1620,19 +2553,32 @@ mod tests {
             verified_facts: vec![],
             falsified_hypotheses: vec![],
             executor_quality_gates: vec![
-                QualityGate { id: "orchestration_tests".into(), status: "UNVERIFIED".into(), evidence: "claim only".into() },
-                QualityGate { id: "host_tests".into(), status: "UNVERIFIED".into(), evidence: "claim only".into() },
+                QualityGate {
+                    id: "orchestration_tests".into(),
+                    status: "UNVERIFIED".into(),
+                    evidence: "claim only".into(),
+                },
+                QualityGate {
+                    id: "host_tests".into(),
+                    status: "UNVERIFIED".into(),
+                    evidence: "claim only".into(),
+                },
             ],
             policy: serde_json::json!({}),
             convoy_id: None,
             project_context: None,
         };
         let (gates, passed, total, all) = quality_oracle(&input);
-        assert!(!all, "all_gates_passed must be false when gates are UNVERIFIED");
+        assert!(
+            !all,
+            "all_gates_passed must be false when gates are UNVERIFIED"
+        );
         assert_eq!(passed, 0);
         assert_eq!(total, 8);
-        assert!(gates.iter().all(|g| g.status == "UNVERIFIED"),
-            "a claim-only gate must STAY UNVERIFIED (never promoted to PASS without evidence)");
+        assert!(
+            gates.iter().all(|g| g.status == "UNVERIFIED"),
+            "a claim-only gate must STAY UNVERIFIED (never promoted to PASS without evidence)"
+        );
     }
 
     #[test]
@@ -1641,22 +2587,33 @@ mod tests {
         // stop_condition_met stays false and action is never close_verified_10_10
         // until every gate is PASS.
         let input = InquisitorInput {
-            objective: "x".into(), hook: "onQualityGate".into(),
-            task: serde_json::json!({}), executor_report: serde_json::json!({"done": true}),
-            evidence: vec![], verified_facts: vec![], falsified_hypotheses: vec![],
-            executor_quality_gates: vec![], policy: serde_json::json!({}), convoy_id: None, project_context: None,
+            objective: "x".into(),
+            hook: "onQualityGate".into(),
+            task: serde_json::json!({}),
+            executor_report: serde_json::json!({"done": true}),
+            evidence: vec![],
+            verified_facts: vec![],
+            falsified_hypotheses: vec![],
+            executor_quality_gates: vec![],
+            policy: serde_json::json!({}),
+            convoy_id: None,
+            project_context: None,
         };
         // No brain available in unit context â†’ conservative BLOCKED, never close.
         // (We test the ROUTING logic directly by constructing a decision.)
         let decision = GovernanceDecision {
             verdict: "COMPLETE".into(),
-            stop_condition_met: false,  // oracle said not all passed
-            quality_passed: 4, quality_total: 8,
+            stop_condition_met: false, // oracle said not all passed
+            quality_passed: 4,
+            quality_total: 8,
             all_gates_passed: false,
             action: "dispatch_next_task".into(),
             next_task: None,
         };
-        assert!(!decision.stop_condition_met, "must not stop when all_gates_passed=false");
+        assert!(
+            !decision.stop_condition_met,
+            "must not stop when all_gates_passed=false"
+        );
         assert_ne!(decision.action, "close_verified_10_10");
     }
 
@@ -1679,8 +2636,16 @@ mod tests {
             verified_facts: vec![],
             falsified_hypotheses: vec![],
             executor_quality_gates: vec![
-                QualityGate { id:"orchestration_tests".into(), status:"PASS".into(), evidence:"75 passed".into() },
-                QualityGate { id:"host_tests".into(), status:"PASS".into(), evidence:"30 passed".into() },
+                QualityGate {
+                    id: "orchestration_tests".into(),
+                    status: "PASS".into(),
+                    evidence: "75 passed".into(),
+                },
+                QualityGate {
+                    id: "host_tests".into(),
+                    status: "PASS".into(),
+                    evidence: "30 passed".into(),
+                },
             ],
             policy: serde_json::json!({"provider":"stub-facts"}),
             convoy_id: Some("proj-b7b93958".into()),
@@ -1689,27 +2654,79 @@ mod tests {
         let d = run_inquisitor(&s, &input, "stub-facts");
         // The evidence-backed finding is promoted to the permanent ledger, scoped
         // to the REAL project id from the bootstrap.
-        let findings = memory::recall_findings(&s, "b7b9395866a77809d7f87f28", "proj-b7b93958", "VERIFIED_10_10 scheduling gate", 16);
-        assert!(!findings.is_empty(), "non-empty finding ledger (property 1)");
+        let findings = memory::recall_findings(
+            &s,
+            "b7b9395866a77809d7f87f28",
+            "proj-b7b93958",
+            "VERIFIED_10_10 scheduling gate",
+            16,
+        );
+        assert!(
+            !findings.is_empty(),
+            "non-empty finding ledger (property 1)"
+        );
         // 2: stable project_id + finding_id
         let f = &findings[0];
-        assert_eq!(f.project, "b7b9395866a77809d7f87f28", "stable project scope");
+        assert_eq!(
+            f.project, "b7b9395866a77809d7f87f28",
+            "stable project scope"
+        );
         assert!(f.id.starts_with("fd-"), "stable deterministic finding id");
         // 3: source evidence references present
-        assert!(!f.evidence_refs.is_empty(), "source evidence references (property 3)");
+        assert!(
+            !f.evidence_refs.is_empty(),
+            "source evidence references (property 3)"
+        );
         // 5/6: fresh recall finds it; a DIFFERENT project does not receive it
-        let other = memory::recall_findings(&s, "some-other-project", "proj-b7b93958", "VERIFIED_10_10 scheduling gate", 16);
-        assert!(other.is_empty(), "a different project must not receive it (property 6)");
+        let other = memory::recall_findings(
+            &s,
+            "some-other-project",
+            "proj-b7b93958",
+            "VERIFIED_10_10 scheduling gate",
+            16,
+        );
+        assert!(
+            other.is_empty(),
+            "a different project must not receive it (property 6)"
+        );
         // 4: finding survives "termination/restart" (new store over the SAME hotstore)
         // 7: working-memory ring eviction does not delete the permanent finding
-        for i in 0..700 { memory::remember_pass(&s, "proj-b7b93958", &[format!("overwrite-{i}")], &[], &[], "BLOCKED"); }
-        let after_evict = memory::recall_findings(&s, "b7b9395866a77809d7f87f28", "proj-b7b93958", "VERIFIED_10_10", 16);
-        assert!(after_evict.iter().any(|x| x.id == f.id), "eviction must not delete permanent finding (property 7)");
+        for i in 0..700 {
+            memory::remember_pass(
+                &s,
+                "proj-b7b93958",
+                &[format!("overwrite-{i}")],
+                &[],
+                &[],
+                "BLOCKED",
+            );
+        }
+        let after_evict = memory::recall_findings(
+            &s,
+            "b7b9395866a77809d7f87f28",
+            "proj-b7b93958",
+            "VERIFIED_10_10",
+            16,
+        );
+        assert!(
+            after_evict.iter().any(|x| x.id == f.id),
+            "eviction must not delete permanent finding (property 7)"
+        );
         // 8: duplicate review events do not create duplicate findings
         let d2 = run_inquisitor(&s, &input, "stub-facts"); // same evidence + claim â†’ same id
-        let all = memory::recall_findings(&s, "b7b9395866a77809d7f87f28", "proj-b7b93958", "VERIFIED_10_10 scheduling gate", 32);
+        let all = memory::recall_findings(
+            &s,
+            "b7b9395866a77809d7f87f28",
+            "proj-b7b93958",
+            "VERIFIED_10_10 scheduling gate",
+            32,
+        );
         let same_id_count = all.iter().filter(|x| x.id == f.id).count();
-        assert_eq!(same_id_count, 1, "duplicate review must not duplicate findings (property 8)");
-        let _ = d; let _ = d2;
+        assert_eq!(
+            same_id_count, 1,
+            "duplicate review must not duplicate findings (property 8)"
+        );
+        let _ = d;
+        let _ = d2;
     }
 }

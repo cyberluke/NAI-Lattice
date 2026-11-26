@@ -5,6 +5,11 @@ import vue from '@vitejs/plugin-vue';
  * Embedded preview bundle for `GET /lattice/`.
  * No external origins, no source maps, self-hosted assets only.
  */
+const processEnv =
+  (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env ?? {};
+const latticeHost = processEnv.NAI_LATTICE_QA_HOST ?? 'http://127.0.0.1:8787';
+
+
 export default defineConfig({
   base: '/lattice/',
   // The canonical logo is served by the host at runtime (`/lattice/icon`).
@@ -30,15 +35,15 @@ export default defineConfig({
     // the built bundle from the host origin, so this proxy is never bundled.
     proxy: {
       '^/lattice/(api|events)': {
-        target: 'http://127.0.0.1:8787',
+        target: latticeHost,
         changeOrigin: false,
       },
       '^/lattice/icon$': {
-        target: 'http://127.0.0.1:8787',
+        target: latticeHost,
         changeOrigin: false,
       },
       '^/lattice/extensions/': {
-        target: 'http://127.0.0.1:8787',
+        target: latticeHost,
         changeOrigin: false,
       },
     },

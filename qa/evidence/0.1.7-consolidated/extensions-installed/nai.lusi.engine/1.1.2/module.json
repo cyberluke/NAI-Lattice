@@ -1,0 +1,114 @@
+{
+  "schema": "nai.module.v1",
+  "id": "nai.lusi.engine",
+  "name": "LUSI Engine",
+  "description": "LUSI managed-worker, execution-chain and inference intelligence from real nai.lattice.fabric telemetry. Includes speech, worker, model and lease evidence; no provider probing, no cloud calls, no invented metrics.",
+  "version": "1.1.2",
+  "vendor": {
+    "id": "nanotrik",
+    "name": "NANOTRIK.AI"
+  },
+  "publisher": {
+    "vendorId": "nanotrik",
+    "keyId": "nai-lattice-release-2026-11",
+    "algorithm": "ed25519"
+  },
+  "product": "lusi-engine",
+  "minLatticeVersion": "0.1.5",
+  "entry": "index.html",
+  "integrity": {
+    "algorithm": "sha256",
+    "files": {
+      "app.css": "98adf528a0c3da480677090a5c79be7703835dbc1af95ef30f2190b913525f82",
+      "app.js": "4879eb482d8d4e59a7a4974f95a403294b11bacbe5cec5ad249211a9bdbe5a34",
+      "index.html": "c66027c86c03970441bb2e4dab29006894af3b2141447984abced57c00081abd",
+      "sdk.js": "991441f09df9578ef078d9c06ba4236b8dd7441f7350b7edcf3286fefd297e07"
+    }
+  },
+  "themeContract": "nai.theme.v1",
+  "minSize": {
+    "width": 420,
+    "height": 320
+  },
+  "capabilities": [
+    "telemetry.read",
+    "telemetry.subscribe",
+    "fdc3.broadcast",
+    "fdc3.intent",
+    "investigation.read",
+    "investigation.control",
+    "workspace.config",
+    "catalog.open",
+    "ticker.read",
+    "ticker.control"
+  ],
+  "fdc3": {
+    "contexts": {
+      "publishes": [
+        "nai.lusi.model",
+        "nai.lusi.inference",
+        "nai.lusi.provider",
+        "nai.lusi.worker"
+      ],
+      "subscribes": [
+        "nai.lattice.time-range",
+        "nai.lattice.trace"
+      ]
+    },
+    "intents": {
+      "raises": [
+        "InspectExecutionChain",
+        "ShowResourceUtilization"
+      ],
+      "handles": [
+        "InspectInference",
+        "InspectModel",
+        "InspectProvider"
+      ]
+    }
+  },
+  "dataSources": [
+    {
+      "id": "lattice.telemetry",
+      "required": true,
+      "detail": "LUSI speech, worker and inference events in observability.log.v1 where payload.source = lusi"
+    }
+  ],
+  "lifecycle": {
+    "activation": "lazy"
+  },
+  "config": {
+    "schema": {
+      "type": "object",
+      "properties": {
+        "defaultWindow": {
+          "type": "enum",
+          "title": "Live lookback",
+          "description": "Lookback used while the shared investigation window is LIVE.",
+          "values": [
+            "5m",
+            "15m",
+            "1h",
+            "4h",
+            "24h"
+          ],
+          "default": "15m"
+        },
+        "showEvents": {
+          "type": "boolean",
+          "title": "Operation table",
+          "description": "Show the recent inference operation table.",
+          "default": true
+        },
+        "providerFilter": {
+          "type": "string",
+          "title": "Provider filter",
+          "description": "Case-insensitive provider id substring; empty means all observed providers.",
+          "default": "",
+          "maxLength": 60
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

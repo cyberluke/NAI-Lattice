@@ -97,11 +97,17 @@ pub(crate) fn serve<W: Write>(w: &mut W, request_path: &str) {
         "no-cache, must-revalidate"
     };
     // The shell is same-origin only; Dockview injects inline styles, hence
-    // style-src 'unsafe-inline'. No eval, no external origins, no frames.
+    // style-src 'unsafe-inline'. No eval and no blanket external origin.
+    // frame-src is the explicit approved FDC3 application origin allowlist,
+    // sourced from the same constant as /lattice/api/interop/policy.
+    // The shell itself must never be framed: an approved external FDC3 app
+    // could otherwise navigate its iframe to this privileged origin.
+    let frame_src = crate::lattice_interop::frame_src_value();
     let head = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {len}\r\nCache-Control: {cache}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; font-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {len}\r\nCache-Control: {cache}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; font-src 'self'; frame-src {frame_src}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'\r\nConnection: close\r\n\r\n",
         ct = asset.content_type,
         len = asset.bytes.len(),
+        frame_src = frame_src,
     );
     let _ = w.write_all(head.as_bytes());
     let _ = w.write_all(asset.bytes);
@@ -184,10 +190,50 @@ mod tests {
         }
         let out = serve_to_string("/lattice/");
         assert!(out.starts_with("HTTP/1.1 200 OK"), "{out}");
-        assert!(out.contains("Content-Type: text/html; charset=utf-8"), "{out}");
-        assert!(out.contains("Cache-Control: no-cache, must-revalidate"), "{out}");
-        assert!(out.contains("Content-Security-Policy: default-src 'self'"), "{out}");
+        assert!(
+            out.contains("Content-Type: text/html; charset=utf-8"),
+            "{out}"
+        );
+        assert!(
+            out.contains("Cache-Control: no-cache, must-revalidate"),
+            "{out}"
+        );
+        assert!(
+            out.contains("Content-Security-Policy: default-src 'self'"),
+            "{out}"
+        );
+        assert!(
+            out.contains("connect-src 'self'"),
+            "the directory endpoint must stay same-origin: {out}"
+        );
+        assert!(
+            out.contains("frame-src 'self' https://fdc3.finos.org"),
+            "the approved FDC3 frame origin must be explicit: {out}"
+        );
+        assert!(
+            !out.contains("frame-src https:"),
+            "blanket frame-src https: is forbidden: {out}"
+        );
+        assert!(
+            out.contains("frame-ancestors 'none'"),
+            "the privileged shell must not be frameable: {out}"
+        );
+        assert!(
+            !out.contains("frame-ancestors 'self'"),
+            "same-origin framing of the privileged shell is forbidden: {out}"
+        );
         assert!(out.contains("X-Content-Type-Options: nosniff"), "{out}");
         assert!(!out.contains("Location:"), "index must not redirect");
+
+        // The compatibility alias must carry the same anti-framing policy.
+        let alias = serve_to_string("/lattice/next/");
+        assert!(
+            alias.contains("frame-ancestors 'none'"),
+            "the /lattice/next alias must not be frameable: {alias}"
+        );
+        assert!(
+            !alias.contains("frame-ancestors 'self'"),
+            "the /lattice/next alias must not allow same-origin framing: {alias}"
+        );
     }
 }

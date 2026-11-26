@@ -23,6 +23,7 @@ function arg(name, fallback = null) {
 const debugPort = Number(arg('port', '9229'));
 const url = arg('url');
 const targetUrl = arg('target-url');
+const targetType = arg('target-type', 'page');
 let expression = arg('expr');
 const expressionFile = arg('expr-file');
 let frameExpression = arg('frame-expr');
@@ -54,7 +55,7 @@ async function target() {
   const page = targetUrl
     ? targets.find(
         (entry) =>
-          entry.type === 'page' &&
+          entry.type === targetType &&
           typeof entry.url === 'string' &&
           entry.url.includes(targetUrl),
       )

@@ -11,7 +11,7 @@ import { computed, ref, shallowRef, type ComputedRef } from 'vue';
 import { MODULE_TITLES, MODULE_TYPES, type ModuleType } from '../workspace/schema';
 import { LATTICE_VERSION } from '../version';
 import type { DirectoryApp } from './contracts';
-import { LATTICE_INTENTS } from './contracts';
+import { LATTICE_CONTEXTS, LATTICE_INTENTS } from './contracts';
 import {
   compareSemver,
   defaultModuleConfig,
@@ -147,20 +147,61 @@ const BUILTIN_DESCRIPTIONS: Record<ModuleType, string> = {
   components: 'Per-component activity and severity distribution.',
   host: 'Host, GPU and accelerator telemetry.',
   'execution-chain': 'Explicit span graph, waterfall and call tree.',
+  'interop-directory':
+    'FINOS FDC3 App Directory discovery with explicit, sandboxed remote launch.',
+  'interop-inspector':
+    'Bounded FDC3 message, intent and trace inspector with redacted payloads.',
+  'remote-app':
+    'Display-only sandboxed web page; no FDC3 messaging or native capability.',
+  'fdc3-app':
+    'Approved FDC3 web app using standard WCP/DACP; no NAI SDK or native capability.',
+  'markets-watchlist': 'Linked instrument watchlist with explicit data provenance.',
+  'markets-chart': 'Instrument chart driven by the standard fdc3.instrument context.',
+  'markets-company': 'Company profile linked to the selected instrument.',
+  'markets-news': 'Financial news for the selected instrument.',
+  'markets-research': 'N-Pilot research handoff and authorized FDC3 intent surface.',
 };
 
 const BUILTIN_INTENTS: Partial<Record<ModuleType, string[]>> = {
   traces: [LATTICE_INTENTS.inspectTrace],
   'execution-chain': [LATTICE_INTENTS.inspectExecutionChain],
   host: [LATTICE_INTENTS.showResourceUtilization],
+  'markets-watchlist': [LATTICE_INTENTS.viewQuote],
+  'markets-chart': [LATTICE_INTENTS.viewChart],
+  'markets-company': [LATTICE_INTENTS.viewInstrument],
+  'markets-news': [LATTICE_INTENTS.viewNews],
+  'markets-research': [LATTICE_INTENTS.viewResearch, LATTICE_INTENTS.researchInstrument],
 };
 
-const BUILTIN_CONTEXT_TYPES = {
-  publishes: ['nai.lattice.trace', 'nai.lattice.component', 'nai.lattice.time-range'],
-  subscribes: ['nai.lattice.trace', 'nai.lattice.time-range'],
+const DEFAULT_CONTEXTS = {
+  publishes: [LATTICE_CONTEXTS.trace, LATTICE_CONTEXTS.component, LATTICE_CONTEXTS.timeRange],
+  subscribes: [LATTICE_CONTEXTS.trace, LATTICE_CONTEXTS.timeRange],
 };
 
-const BUILTINS: BuiltinModuleDescriptor[] = MODULE_TYPES.map((moduleType) => ({
+const BUILTIN_CONTEXTS: Partial<
+  Record<ModuleType, { publishes: string[]; subscribes: string[] }>
+> = {
+  'interop-directory': { publishes: [], subscribes: [] },
+  'interop-inspector': { publishes: [], subscribes: [] },
+  'remote-app': { publishes: [], subscribes: [] },
+  'fdc3-app': { publishes: [], subscribes: [] },
+  'markets-watchlist': {
+    publishes: ['fdc3.instrument'],
+    subscribes: ['fdc3.instrument'],
+  },
+  'markets-chart': { publishes: [], subscribes: ['fdc3.instrument'] },
+  'markets-company': { publishes: ['fdc3.organization'], subscribes: ['fdc3.instrument'] },
+  'markets-news': { publishes: [], subscribes: ['fdc3.instrument'] },
+  'markets-research': {
+    publishes: [LATTICE_CONTEXTS.npilotResearch],
+    subscribes: ['fdc3.instrument'],
+  },
+};
+
+/** Remote/approved FDC3 apps are launched from the directory, not as blank panels. */
+const BUILTINS: BuiltinModuleDescriptor[] = MODULE_TYPES.filter(
+  (moduleType) => moduleType !== 'remote-app' && moduleType !== 'fdc3-app',
+).map((moduleType) => ({
   kind: 'builtin',
   key: `builtin:${moduleType}`,
   id: `nai.lattice.${moduleType}`,
@@ -170,8 +211,43 @@ const BUILTINS: BuiltinModuleDescriptor[] = MODULE_TYPES.map((moduleType) => ({
   vendor: { id: 'nanotrik', name: 'NANOTRIK.AI' },
   moduleType,
   intents: BUILTIN_INTENTS[moduleType] ?? [],
-  contexts: BUILTIN_CONTEXT_TYPES,
+  contexts: BUILTIN_CONTEXTS[moduleType] ?? DEFAULT_CONTEXTS,
 }));
+
+/**
+ * The remote app host is a built-in app (so the directory can open a panel via
+ * the normal hub open-on-demand path) but not a catalog row: it is meaningful
+ * only with a validated remote descriptor.
+ */
+const REMOTE_APP_DIRECTORY: DirectoryApp = {
+  appId: 'nai.lattice.remote-app',
+  name: 'Remote FDC3 App',
+  title: 'Remote FDC3 App',
+  version: LATTICE_VERSION,
+  vendor: { id: 'nanotrik', name: 'NANOTRIK.AI' },
+  kind: 'builtin',
+  moduleType: 'remote-app',
+  intents: [],
+  contexts: { publishes: [LATTICE_CONTEXTS.remoteApp], subscribes: [] },
+  capabilities: [],
+  available: true,
+};
+
+/** Approved interoperable FDC3 apps are opened from the directory, never as a
+ *  blank catalog panel and never through the signed-extension profile. */
+const FDC3_WEB_APP_DIRECTORY: DirectoryApp = {
+  appId: 'nai.lattice.fdc3-app',
+  name: 'Approved FDC3 App',
+  title: 'Approved FDC3 App',
+  version: LATTICE_VERSION,
+  vendor: { id: 'nanotrik', name: 'NANOTRIK.AI' },
+  kind: 'builtin',
+  moduleType: 'fdc3-app',
+  intents: [],
+  contexts: { publishes: [LATTICE_CONTEXTS.fdc3App], subscribes: [] },
+  capabilities: [],
+  available: true,
+};
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -527,7 +603,12 @@ export class ExtensionCatalog {
           : {}),
       });
     }
-    return [...builtins, ...extensions];
+    return [
+      ...builtins,
+      REMOTE_APP_DIRECTORY,
+      FDC3_WEB_APP_DIRECTORY,
+      ...extensions,
+    ];
   }
 
   versionsFor(id: string): ExtensionModuleDescriptor[] {

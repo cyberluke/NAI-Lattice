@@ -8,6 +8,7 @@ import { ExtensionCatalog } from '../src/extensions/catalog';
 import { ExtensionTelemetryBus } from '../src/extensions/telemetry-bus';
 import { Fdc3Adapter } from '../src/interop/adapter';
 import { LatticeInteropHub } from '../src/interop/hub';
+import { SignalClient } from '../src/signal/client';
 import { QueryClient } from '../src/query/client';
 import { TracesClient } from '../src/query/traces';
 import { InvestigationStore } from '../src/state/investigation';
@@ -161,6 +162,7 @@ function makeContext(tracesPayload: unknown = emptyTraces): LatticeAppContext {
     traces: new TracesClient({ fetchImpl: fetchImpl as unknown as typeof fetch }),
     interop: new Fdc3Adapter({ agent: null }),
     interopHub: new LatticeInteropHub(),
+    signal: new SignalClient({ fetchImpl: fetchImpl as unknown as typeof fetch }),
     investigation: new InvestigationStore(),
     extensions: new ExtensionCatalog({ fetchImpl: fetchImpl as unknown as typeof fetch }),
     extensionTelemetry: new ExtensionTelemetryBus(feed),

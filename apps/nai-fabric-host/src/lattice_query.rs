@@ -159,6 +159,73 @@ pub(crate) fn parse_trace_opts(path: &str) -> TraceOpts {
     TraceOpts { window }
 }
 
+/// Parsed `/lattice/api/aggregate` parameters.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct AggregateOpts {
+    pub since_ms: Option<u64>,
+    pub until_ms: Option<u64>,
+    pub bucket_ms: Option<i64>,
+    pub component: Option<String>,
+    pub namespace: Option<String>,
+    pub event_type: Option<String>,
+    pub operation: Option<String>,
+    pub level_min: Option<String>,
+    pub group_by: Option<nai_lattice_ledger::multi_dim::Dimension>,
+}
+
+/// Parse the `/lattice/api/aggregate?...` query string.
+pub(crate) fn parse_aggregate_opts(path: &str) -> AggregateOpts {
+    let mut opts = AggregateOpts::default();
+    for (key, value) in query_pairs(path) {
+        match key.as_str() {
+            "since_ms" => opts.since_ms = value.parse::<u64>().ok(),
+            "until_ms" => opts.until_ms = value.parse::<u64>().ok(),
+            "bucket_ms" => {
+                opts.bucket_ms = value
+                    .parse::<i64>()
+                    .ok()
+                    .map(|value| value.clamp(1_000, 86_400_000))
+            }
+            "component" => opts.component = non_empty(value),
+            "namespace" => opts.namespace = non_empty(value),
+            "event_type" => opts.event_type = non_empty(value),
+            "operation" => opts.operation = non_empty(value),
+            "level" | "level_min" => {
+                let level = value.trim().to_ascii_lowercase();
+                opts.level_min = LEVEL_ORDER.contains(&level.as_str()).then_some(level);
+            }
+            "group_by" => {
+                opts.group_by = nai_lattice_ledger::multi_dim::Dimension::from_wire(&value)
+            }
+            _ => {}
+        }
+    }
+    opts
+}
+
+/// Pick a temporal resolution that keeps the response bounded by the display
+/// density rather than transporting raw events or a million buckets.
+pub(crate) fn choose_bucket_ms(from_ms: i64, until_ms: i64) -> i64 {
+    const BUCKETS_MS: [i64; 9] = [
+        1_000,
+        5_000,
+        15_000,
+        30_000,
+        60_000,
+        300_000,
+        900_000,
+        3_600_000,
+        86_400_000,
+    ];
+    let span = (until_ms.saturating_sub(from_ms)).max(1);
+    for bucket in BUCKETS_MS {
+        if span / bucket <= 240 {
+            return bucket;
+        }
+    }
+    BUCKETS_MS[BUCKETS_MS.len() - 1]
+}
+
 /// Decoded `key=value` pairs from a request path's query string.
 pub(crate) fn query_pairs(path: &str) -> Vec<(String, String)> {
     let Some((_, qs)) = path.split_once('?') else {
@@ -204,13 +271,8 @@ struct RawPage {
 }
 
 fn keep_raw_events(all: Option<&Vec<Value>>) -> Vec<Value> {
-    all.map(|a| {
-        a.iter()
-            .filter(|ev| has_sequence(ev))
-            .cloned()
-            .collect()
-    })
-    .unwrap_or_default()
+    all.map(|a| a.iter().filter(|ev| has_sequence(ev)).cloned().collect())
+        .unwrap_or_default()
 }
 
 /// Read one bounded page from ONE namespace, resuming after an exclusive cursor.
@@ -257,9 +319,7 @@ fn read_raw_tail(rt: &LatticeRuntime, ns: &str, limit: usize) -> Result<RawPage,
 }
 
 fn has_sequence(ev: &Value) -> bool {
-    ev.get("runtime_sequence")
-        .and_then(Value::as_u64)
-        .is_some()
+    ev.get("runtime_sequence").and_then(Value::as_u64).is_some()
 }
 
 pub(crate) fn seq_of(rec: &Value) -> u64 {
@@ -298,16 +358,25 @@ fn fabric_payload_to_record(
     event_type: &str,
     producer: &str,
     correlation_id: Option<&str>,
+    event_id: Option<&str>,
 ) -> Option<Value> {
-    let payload = payload.as_object()?;
-    let event = payload.get("event").and_then(Value::as_object);
+    let payload_obj = payload.as_object()?;
+    let event = payload_obj.get("event").and_then(Value::as_object);
     let event_type = if !event_type.is_empty() {
         event_type
     } else {
-        payload.get("message").and_then(Value::as_str).unwrap_or("fabric.event")
+        payload_obj
+            .get("message")
+            .and_then(Value::as_str)
+            .or_else(|| {
+                event
+                    .and_then(|e| e.get("eventType").or_else(|| e.get("event_type")))
+                    .and_then(Value::as_str)
+            })
+            .unwrap_or("fabric.event")
     };
     let error_code = event
-        .and_then(|e| e.get("errorCode"))
+        .and_then(|e| e.get("errorCode").or_else(|| e.get("error_code")))
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty());
     let level = if error_code.is_some() || event_type.ends_with(".failed") {
@@ -315,22 +384,85 @@ fn fabric_payload_to_record(
     } else if event_type.ends_with(".started") {
         "debug"
     } else {
-        "info"
+        payload_obj
+            .get("level")
+            .and_then(Value::as_str)
+            .unwrap_or("info")
     };
-    let component = payload
+    let component = payload_obj
         .get("source")
         .and_then(Value::as_str)
+        .or_else(|| payload_obj.get("component").and_then(Value::as_str))
         .or_else(|| (!producer.is_empty()).then_some(producer))
         .unwrap_or("fabric");
     let trace_id = correlation_id
         .filter(|value| !value.is_empty())
+        .or_else(|| payload_obj.get("trace_id").and_then(Value::as_str))
+        .or_else(|| {
+            event
+                .and_then(|e| e.get("traceId").or_else(|| e.get("trace_id")))
+                .and_then(Value::as_str)
+        })
         .map(|value| json!(value))
         .unwrap_or(Value::Null);
-    let extras = event
-        .and_then(|e| e.get("extras"))
-        .cloned()
-        .unwrap_or_else(|| json!({}));
-    Some(json!({
+
+    let mut extras_map = serde_json::Map::new();
+    if let Some(p_extras) = payload_obj.get("extras").and_then(Value::as_object) {
+        for (k, v) in p_extras {
+            extras_map.insert(k.clone(), v.clone());
+        }
+    }
+    if let Some(e_extras) = event.and_then(|e| e.get("extras")).and_then(Value::as_object) {
+        for (k, v) in e_extras {
+            extras_map.insert(k.clone(), v.clone());
+        }
+    }
+    if let Some(e) = event {
+        if !extras_map.contains_key("span_id") {
+            if let Some(sid) = e.get("spanId").or_else(|| e.get("span_id")).and_then(Value::as_str) {
+                if !sid.is_empty() {
+                    extras_map.insert("span_id".to_string(), json!(sid));
+                }
+            }
+        }
+        if !extras_map.contains_key("parent_span_id") {
+            if let Some(pid) = e
+                .get("parentSpanId")
+                .or_else(|| e.get("parent_span_id"))
+                .and_then(Value::as_str)
+            {
+                if !pid.is_empty() {
+                    extras_map.insert("parent_span_id".to_string(), json!(pid));
+                }
+            }
+        }
+        if !extras_map.contains_key("duration_ms") {
+            if let Some(dur) = e.get("durationMs").or_else(|| e.get("duration_ms")) {
+                extras_map.insert("duration_ms".to_string(), dur.clone());
+            }
+        }
+        if !extras_map.contains_key("operation") {
+            if let Some(op) = e
+                .get("operation")
+                .or_else(|| e.get("eventType"))
+                .or_else(|| e.get("event_type"))
+            {
+                extras_map.insert("operation".to_string(), op.clone());
+            }
+        }
+        if !extras_map.contains_key("instance_id") {
+            if let Some(inst) = e.get("instanceId").or_else(|| e.get("instance_id")) {
+                extras_map.insert("instance_id".to_string(), inst.clone());
+            }
+        }
+        if !extras_map.contains_key("span_kind") {
+            if let Some(sk) = e.get("spanKind").or_else(|| e.get("span_kind")) {
+                extras_map.insert("span_kind".to_string(), sk.clone());
+            }
+        }
+    }
+
+    let mut record = json!({
         "runtime_sequence": seq,
         "timestamp_utc_ms": ts_ms,
         "level": level,
@@ -338,10 +470,14 @@ fn fabric_payload_to_record(
         "trace_id": trace_id,
         "message": event_type,
         "caller": if producer.is_empty() { Value::Null } else { json!(producer) },
-        "extras": extras,
+        "extras": Value::Object(extras_map),
         // Domain payload is preserved for extension consumers.
         "payload": payload,
-    }))
+    });
+    if let Some(eid) = event_id {
+        record["event_id"] = json!(eid);
+    }
+    Some(record)
 }
 
 fn fabric_event_to_record(ev: &Value, seq: u64) -> Option<Value> {
@@ -349,13 +485,17 @@ fn fabric_event_to_record(ev: &Value, seq: u64) -> Option<Value> {
     let event_type = ev.get("event_type").and_then(Value::as_str).unwrap_or("");
     let producer = ev.get("producer_app").and_then(Value::as_str).unwrap_or("");
     let correlation_id = ev.get("correlation_id").and_then(Value::as_str);
+    let event_id = ev.get("event_id").and_then(Value::as_str);
     fabric_payload_to_record(
         payload,
         seq,
-        ev.get("timestamp_utc_ms").and_then(Value::as_u64).unwrap_or(0),
+        ev.get("timestamp_utc_ms")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
         event_type,
         producer,
         correlation_id,
+        event_id,
     )
 }
 
@@ -494,7 +634,7 @@ pub(crate) fn latest_logs_on(rt: &LatticeRuntime, limit: usize) -> Vec<Value> {
 }
 
 /// Frozen ledger high-water mark at request start.
-fn runtime_high_water(rt: &LatticeRuntime) -> Option<u64> {
+pub(crate) fn runtime_high_water(rt: &LatticeRuntime) -> Option<u64> {
     rt.health()
         .get("ledger_high_water_mark")
         .and_then(Value::as_u64)
@@ -595,7 +735,11 @@ pub(crate) fn query_on(rt: &LatticeRuntime, opts: &QueryOpts) -> Value {
     // the same cursor forever.
     let next_after = last_hit
         .map(Value::from)
-        .or_else(|| (budget_hit || failed).then(|| last_examined.map(Value::from)).flatten())
+        .or_else(|| {
+            (budget_hit || failed)
+                .then(|| last_examined.map(Value::from))
+                .flatten()
+        })
         .unwrap_or(Value::Null);
     let count = hits.len();
     json!({
@@ -662,16 +806,15 @@ fn query_indexed(rt: &LatticeRuntime, opts: &QueryOpts, limit: usize) -> Value {
     })
 }
 
-fn meta_to_record(rt: &LatticeRuntime, meta: &EventMeta) -> Value {
+pub(crate) fn meta_to_record(rt: &LatticeRuntime, meta: &EventMeta) -> Value {
     // Durable projection recovery keeps only compact index metadata. The
     // canonical payload is fetched from the ledger by the frozen evidence
     // identity; a live in-memory meta already carries its payload.
     let canonical = meta.record.clone().or_else(|| {
         let page = read_raw_page(rt, &meta.namespace, meta.seq.saturating_sub(1), 1).ok()?;
-        let event = page
-            .events
-            .into_iter()
-            .find(|event| event.get("runtime_sequence").and_then(Value::as_u64) == Some(meta.seq))?;
+        let event = page.events.into_iter().find(|event| {
+            event.get("runtime_sequence").and_then(Value::as_u64) == Some(meta.seq)
+        })?;
         event.get("payload").cloned()
     });
     if meta.namespace == FABRIC_NAMESPACE {
@@ -683,6 +826,7 @@ fn meta_to_record(rt: &LatticeRuntime, meta: &EventMeta) -> Value {
                 &meta.event_type,
                 &meta.producer_app,
                 meta.correlation_id.as_deref(),
+                meta.event_id.as_deref(),
             ) {
                 record["ingest_ts_ms"] = json!(meta.ingest_ts_ms);
                 record["namespace"] = json!(meta.namespace);
@@ -693,6 +837,9 @@ fn meta_to_record(rt: &LatticeRuntime, meta: &EventMeta) -> Value {
     let mut record = canonical
         .filter(Value::is_object)
         .unwrap_or_else(|| json!({}));
+    if let Some(eid) = &meta.event_id {
+        record["event_id"] = json!(eid);
+    }
     record["runtime_sequence"] = json!(meta.seq);
     record["timestamp_utc_ms"] = json!(meta.ts_ms);
     record["ingest_ts_ms"] = json!(meta.ingest_ts_ms);
@@ -923,9 +1070,16 @@ fn span_label(kind: SpanKind, message: &str, extras: &Value) -> String {
 
 fn failure_tokens(s: &str) -> bool {
     let l = s.to_ascii_lowercase();
-    ["failed", "cancelled", "canceled", "budget", "approval", "error"]
-        .iter()
-        .any(|t| l.contains(t))
+    [
+        "failed",
+        "cancelled",
+        "canceled",
+        "budget",
+        "approval",
+        "error",
+    ]
+    .iter()
+    .any(|t| l.contains(t))
 }
 
 fn duration_value(v: Option<&Value>) -> Option<Value> {
@@ -1059,10 +1213,11 @@ fn build_traces(groups: BTreeMap<String, Vec<TraceRec>>) -> Vec<Value> {
             // spans, explicit spans); absent is null, never a guessed length.
             let duration = duration_value(rec.extras.get("duration_ms"));
             max_end = max_end.max(rec.ts);
-            if let Some(ms) = duration
-                .as_ref()
-                .and_then(|value| value.as_u64().or_else(|| value.as_f64().map(|f| f.max(0.0).round() as u64)))
-            {
+            if let Some(ms) = duration.as_ref().and_then(|value| {
+                value
+                    .as_u64()
+                    .or_else(|| value.as_f64().map(|f| f.max(0.0).round() as u64))
+            }) {
                 max_end = max_end.max(rec.ts.saturating_add(ms));
             }
             if kind == SpanKind::Terminal && terminal.is_none() {
@@ -1265,6 +1420,93 @@ fn trace_rec_from_hit(hit: &Value) -> Option<TraceRec> {
 // Tests
 // ===========================================================================
 
+// ===========================================================================
+// GET /lattice/api/aggregate
+// ===========================================================================
+
+/// Production entry point for exact bucketed aggregation.
+pub(crate) fn aggregate(opts: &AggregateOpts) -> Value {
+    match crate::gastown_orto::RUNTIME.get() {
+        Some(rt) => aggregate_on(rt, opts),
+        None => json!({
+            "schema": "nai.lattice.aggregate.v1",
+            "error": "runtime not open",
+            "buckets": [],
+            "groups": [],
+            "total": 0,
+        }),
+    }
+}
+
+/// Testable core: aggregate from a specific runtime.
+pub(crate) fn aggregate_on(rt: &LatticeRuntime, opts: &AggregateOpts) -> Value {
+    let until_ms = opts
+        .until_ms
+        .map(|value| value as i64)
+        .unwrap_or_else(crate::activation::now_ms);
+    let since_ms = opts
+        .since_ms
+        .map(|value| value as i64)
+        .unwrap_or(until_ms - 15 * 60 * 1_000);
+    let bucket_ms = opts
+        .bucket_ms
+        .unwrap_or_else(|| choose_bucket_ms(since_ms, until_ms))
+        .clamp(1_000, 86_400_000);
+    let result = rt.multi_dim_index.aggregate(
+        &nai_lattice_ledger::multi_dim::AggregationQuery {
+            since_ms: Some(since_ms),
+            until_ms: Some(until_ms),
+            bucket_ms,
+            namespace: opts.namespace.clone(),
+            component: opts.component.clone(),
+            event_type: opts.event_type.clone(),
+            operation: opts.operation.clone(),
+            level_min: opts.level_min.clone(),
+            group_by: opts.group_by,
+            max_buckets: 2_000,
+            max_groups: 32,
+        },
+    );
+    let high_water = runtime_high_water(rt).unwrap_or(result.applied_sequence);
+    let state = if result.applied_sequence >= high_water {
+        "READY"
+    } else {
+        "CATCHING_UP"
+    };
+    let error_rate = if result.total == 0 {
+        0.0
+    } else {
+        result.error_count as f64 / result.total as f64
+    };
+    json!({
+        "schema": "nai.lattice.aggregate.v1",
+        "source": "multi_dim_index",
+        "window": {
+            "since_ms": since_ms,
+            "until_ms": until_ms,
+            "bucket_ms": bucket_ms,
+        },
+        "projection": {
+            "applied_sequence": result.applied_sequence,
+            "ledger_high_water": high_water,
+            "state": state,
+        },
+        "exact": result.exact,
+        "truncated": result.truncated,
+        "total": result.total,
+        "error_count": result.error_count,
+        "warn_count": result.warn_count,
+        "error_rate": error_rate,
+        "late_events": result.late_events,
+        // Null until canonical events index a duration field. No sampled or
+        // guessed percentile is shipped in its place.
+        "latency": result.latency,
+        "latency_unavailable_reason": "canonical events do not index a duration field yet",
+        "buckets": result.buckets,
+        "groups": result.groups,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1272,13 +1514,32 @@ mod tests {
 
     fn open_runtime() -> (tempfile::TempDir, LatticeRuntime) {
         let dir = tempfile::tempdir().unwrap();
-        let rt = LatticeRuntime::open(RuntimeConfig {
-            root: dir.path().to_path_buf(),
+        let rt = open_runtime_at(dir.path().to_path_buf());
+        (dir, rt)
+    }
+
+    fn open_runtime_at(root: std::path::PathBuf) -> LatticeRuntime {
+        LatticeRuntime::open(RuntimeConfig {
+            root,
             ledger_segment_bytes: 64 * 1024 * 1024,
             ..Default::default()
         })
-        .expect("open isolated runtime");
-        (dir, rt)
+        .expect("open isolated runtime")
+    }
+
+    /// Wait until the asynchronous projection has indexed `expected` events.
+    /// Projection is deliberately off the append path, so a fixture that wants
+    /// to observe the indexed state before teardown must wait for it.
+    fn wait_for_indexed_count(rt: &LatticeRuntime, opts: &QueryOpts, expected: u64) {
+        for _ in 0..200 {
+            let page = query_on(rt, opts);
+            if page["count"].as_u64() == Some(expected) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let page = query_on(rt, opts);
+        panic!("expected {expected} indexed events, got {page}");
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1425,7 +1686,16 @@ mod tests {
                 "i": i,
                 "event_type": if i % 37 == 0 { "tool.receipt" } else { "log" },
             });
-            append_log(rt, ns, level, component, trace.as_deref(), &message, ts, extras);
+            append_log(
+                rt,
+                ns,
+                level,
+                component,
+                trace.as_deref(),
+                &message,
+                ts,
+                extras,
+            );
             rows.push(FixtureRow {
                 i,
                 level,
@@ -1567,7 +1837,10 @@ mod tests {
                 .map(|r| r.expected_seq)
                 .collect();
             expected.sort_unstable();
-            assert!(!expected.is_empty(), "{name}: fixture must exercise the filter");
+            assert!(
+                !expected.is_empty(),
+                "{name}: fixture must exercise the filter"
+            );
             let out = query_on(
                 &rt,
                 &QueryOpts {
@@ -1639,7 +1912,11 @@ mod tests {
         let hwm = rt.health()["ledger_high_water_mark"]
             .as_u64()
             .expect("ledger high-water mark");
-        assert_eq!(hwm, N + 1, "10k fixture records + the boot lifecycle record");
+        assert_eq!(
+            hwm,
+            N + 1,
+            "10k fixture records + the boot lifecycle record"
+        );
 
         let mut after = 0u64;
         let mut seen: Vec<u64> = Vec::new();
@@ -1719,15 +1996,16 @@ mod tests {
                 .as_u64()
                 .expect("budget-limited scan must return a progress cursor");
         }
-        assert_eq!(
-            iterations as usize,
-            ledger_snapshot.len().div_ceil(37)
-        );
+        assert_eq!(iterations as usize, ledger_snapshot.len().div_ceil(37));
     }
 
     #[test]
     fn read_page_hint_is_sized_by_limit_not_scan_budget() {
-        assert_eq!(read_page_hint(1), 256, "floor avoids one dispatch per record");
+        assert_eq!(
+            read_page_hint(1),
+            256,
+            "floor avoids one dispatch per record"
+        );
         assert_eq!(read_page_hint(200), 256);
         assert_eq!(read_page_hint(1_000), 1_000);
         assert_eq!(read_page_hint(MAX_QUERY_LIMIT), 1_000);
@@ -1871,7 +2149,10 @@ mod tests {
         assert_eq!(t1v["state"], "closed");
         assert_eq!(t1v["terminal"], "completed");
         assert_eq!(t1v["ok"], true);
-        assert_eq!(t1v["durationMs"], 1100, "observed window spans first start to last measured end");
+        assert_eq!(
+            t1v["durationMs"], 1100,
+            "observed window spans first start to last measured end"
+        );
         let kinds: Vec<&str> = t1v["spans"]
             .as_array()
             .unwrap()
@@ -2369,4 +2650,216 @@ mod tests {
             "background panic during repeated lifecycle"
         );
     }
+
+    // -----------------------------------------------------------------------
+    // P0.1/P0.5 — deterministic teardown and durable projection reopen
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn projection_reopens_same_directory_without_loss_or_duplicates() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let base = 1_700_100_000_000u64;
+
+        for round in 0..5u64 {
+            let rt = open_runtime_at(root.clone());
+            let ts = base + round;
+            append_log(
+                &rt,
+                OBS_NAMESPACE,
+                "warn",
+                "comp-a",
+                None,
+                &format!("durable {round}"),
+                ts,
+                json!({}),
+            );
+            let opts = QueryOpts {
+                since_ms: Some(base),
+                until_ms: Some(base + 1_000),
+                limit: 20,
+                ..Default::default()
+            };
+            // The projection is asynchronous; wait until it indexed this event
+            // before tearing the runtime down.
+            wait_for_indexed_count(&rt, &opts, round + 1);
+            drop(rt);
+
+            // Same directory, immediately: the store must have released its
+            // files and the journal must restore every indexed event exactly
+            // once (seq-keyed, so replay is idempotent).
+            let reopened = open_runtime_at(root.clone());
+            let page = query_on(&reopened, &opts);
+            assert_eq!(
+                page["count"].as_u64(),
+                Some(round + 1),
+                "round {round} lost or duplicated events: {page}"
+            );
+            drop(reopened);
+        }
+    }
+
+    #[test]
+    fn runtime_concurrent_arc_release_and_cancelled_task_close_cleanly() {
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let rt = Arc::new(open_runtime_at(root.clone()));
+        let base = 1_700_200_000_000u64;
+        append_log(
+            &rt,
+            OBS_NAMESPACE,
+            "warn",
+            "comp-a",
+            None,
+            "survives concurrent release",
+            base,
+            json!({}),
+        );
+        let opts = QueryOpts {
+            since_ms: Some(base),
+            until_ms: Some(base + 1_000),
+            limit: 20,
+            ..Default::default()
+        };
+        wait_for_indexed_count(&rt, &opts, 1);
+
+        // A task on a separate executor holds an owner clone and is cancelled
+        // at an await point, the same way the host cancels background work.
+        let cancelling = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let task = {
+            let rt = Arc::clone(&rt);
+            cancelling.spawn(async move {
+                let _held = rt;
+                loop {
+                    tokio::task::yield_now().await;
+                }
+            })
+        };
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        task.abort();
+        let _ = cancelling.block_on(task);
+
+        // Concurrent readers release their owners from many threads; the last
+        // release must still take the deterministic closer path.
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let clone = Arc::clone(&rt);
+            handles.push(std::thread::spawn(move || {
+                let page = query_on(
+                    &clone,
+                    &QueryOpts {
+                        since_ms: Some(1_700_200_000_000),
+                        until_ms: Some(1_700_200_001_000),
+                        limit: 20,
+                        ..Default::default()
+                    },
+                );
+                assert_eq!(page["count"].as_u64(), Some(1), "reader saw {page}");
+                drop(clone);
+            }));
+        }
+        drop(rt);
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        drop(cancelling);
+
+        let reopened = open_runtime_at(root);
+        let page = query_on(&reopened, &opts);
+        assert_eq!(
+            page["count"].as_u64(),
+            Some(1),
+            "released runtime did not close its hot store: {page}"
+        );
+    }
+
+    #[test]
+    fn aggregate_reports_exact_buckets_and_projection_state() {
+        let (_dir, rt) = open_runtime();
+        let base = 1_700_300_000_000u64;
+        append_log(&rt, OBS_NAMESPACE, "info", "comp-a", None, "a", base, json!({}));
+        append_log(
+            &rt,
+            OBS_NAMESPACE,
+            "error",
+            "comp-a",
+            None,
+            "b",
+            base + 1_000,
+            json!({}),
+        );
+        append_log(
+            &rt,
+            OBS_NAMESPACE,
+            "warn",
+            "comp-b",
+            None,
+            "c",
+            base + 61_000,
+            json!({}),
+        );
+        let opts = QueryOpts {
+            since_ms: Some(base),
+            until_ms: Some(base + 119_999),
+            limit: 20,
+            ..Default::default()
+        };
+        wait_for_indexed_count(&rt, &opts, 3);
+
+        let value = aggregate_on(
+            &rt,
+            &AggregateOpts {
+                since_ms: Some(base),
+                until_ms: Some(base + 119_999),
+                bucket_ms: Some(60_000),
+                ..Default::default()
+            },
+        );
+        assert_eq!(value["schema"], "nai.lattice.aggregate.v1");
+        assert_eq!(value["source"], "multi_dim_index");
+        assert_eq!(value["total"].as_u64(), Some(3));
+        assert_eq!(value["error_count"].as_u64(), Some(1));
+        assert_eq!(value["warn_count"].as_u64(), Some(1));
+        assert_eq!(value["late_events"].as_u64(), Some(0));
+        assert_eq!(value["exact"].as_bool(), Some(true));
+        let buckets = value["buckets"].as_array().expect("buckets");
+        // The window is not aligned to the bucket grid, so the first and last
+        // partial buckets are represented explicitly (three buckets total).
+        assert_eq!(buckets.len(), 3, "explicit bucket range");
+        assert_eq!(buckets[0]["count"].as_u64(), Some(2));
+        assert_eq!(buckets[0]["error_count"].as_u64(), Some(1));
+        assert_eq!(buckets[1]["count"].as_u64(), Some(1));
+        assert_eq!(buckets[2]["count"].as_u64(), Some(0));
+        assert!(value["error_rate"].as_f64().unwrap() > 0.33);
+        assert!(value["latency"].is_null());
+        assert_eq!(value["projection"]["state"], "READY");
+    }
+
+    #[test]
+    fn aggregate_opts_parse_resolution_and_grouping() {
+        let opts = parse_aggregate_opts(
+            "/lattice/api/aggregate?since_ms=10&until_ms=100&bucket_ms=1000&group_by=component&level=warn&component=comp-a",
+        );
+        assert_eq!(opts.since_ms, Some(10));
+        assert_eq!(opts.until_ms, Some(100));
+        assert_eq!(opts.bucket_ms, Some(1_000));
+        assert_eq!(opts.level_min.as_deref(), Some("warn"));
+        assert_eq!(opts.component.as_deref(), Some("comp-a"));
+        assert_eq!(
+            opts.group_by,
+            Some(nai_lattice_ledger::multi_dim::Dimension::Component)
+        );
+        // The automatic resolution stays bounded by the display density.
+        assert_eq!(choose_bucket_ms(0, 60_000), 1_000);
+        assert_eq!(choose_bucket_ms(0, 24 * 60 * 60 * 1_000), 900_000);
+    }
 }
+
+
+

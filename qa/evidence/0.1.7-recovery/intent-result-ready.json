@@ -1,0 +1,6 @@
+Warning: Detected unsettled top-level await at file:///D:/_SATIN_AI/NAI-Lattice/scripts/qa/cdp.mjs:262
+      const evaluated = await cdp.send(
+                        ^
+
+
+

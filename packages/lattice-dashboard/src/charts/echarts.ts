@@ -4,7 +4,7 @@
  * emitted separately from the shell entry.
  */
 import { use, init, type ECharts, type EChartsCoreOption } from 'echarts/core';
-import { BarChart, GraphChart, LineChart } from 'echarts/charts';
+import { BarChart, CandlestickChart, GraphChart, LineChart } from 'echarts/charts';
 import {
   GridComponent,
   LegendComponent,
@@ -12,7 +12,16 @@ import {
 } from 'echarts/components';
 import { CanvasRenderer } from 'echarts/renderers';
 
-use([BarChart, GraphChart, LineChart, GridComponent, LegendComponent, TooltipComponent, CanvasRenderer]);
+use([
+  BarChart,
+  CandlestickChart,
+  GraphChart,
+  LineChart,
+  GridComponent,
+  LegendComponent,
+  TooltipComponent,
+  CanvasRenderer,
+]);
 
 export type LatticeChartInstance = ECharts;
 export type LatticeChartOption = EChartsCoreOption;

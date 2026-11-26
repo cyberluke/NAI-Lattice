@@ -27,7 +27,7 @@ describe('host panel honest states', () => {
     wrapper.unmount();
   });
 
-  it('renders gpu:null as "no NVIDIA sampler" with a neutral source none', async () => {
+  it('renders gpu:null as "no GPU sampler" with a neutral source none', async () => {
     vi.stubGlobal('fetch', async () =>
       jsonResponse({
         schema: 1,
@@ -40,7 +40,7 @@ describe('host panel honest states', () => {
     );
     const wrapper = mount(HostPanel, { attachTo: document.body });
     await flushPromises();
-    expect(wrapper.text()).toContain('no NVIDIA sampler on this host');
+    expect(wrapper.text()).toContain('no GPU sampler on this host');
     expect(wrapper.text()).toContain('source none');
     expect(wrapper.find('.source-chip').classes()).toContain('tone--muted');
     expect(wrapper.text()).toContain('GPU utilization, memory and temperature stay unknown');

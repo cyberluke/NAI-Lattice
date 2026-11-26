@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark" />
+    <title>Perspective Viewer</title>
+    <link rel="stylesheet" href="app.css" />
+    <!-- Vendor assets are staged by scripts/stage-draft.ps1 and must be listed
+         in module.json integrity before the package can be served. -->
+    <link rel="stylesheet" href="vendor/perspective/perspective-viewer.css" />
+  </head>
+  <body>
+    <section class="perspective-module" aria-label="Perspective analytical viewer">
+      <header class="module-head">
+        <div>
+          <span class="eyebrow">READ-ONLY ANALYTICAL VIEW</span>
+          <h1>Perspective</h1>
+        </div>
+        <div class="head-state">
+          <span id="source-state" class="chip">connecting</span>
+          <span class="chip">IN-MEMORY ONLY</span>
+          <span class="chip">NO NETWORK</span>
+        </div>
+      </header>
+
+      <div class="toolbar">
+        <label>
+          WINDOW
+          <select id="window">
+            <option value="15">15 min</option>
+            <option value="60">1 hour</option>
+            <option value="360">6 hours</option>
+            <option value="1440">24 hours</option>
+          </select>
+        </label>
+        <label>
+          COMPONENT
+          <input id="component" type="text" maxlength="120" placeholder="e.g. lusi" />
+        </label>
+        <label class="grow">
+          SEARCH
+          <input id="query" type="text" maxlength="240" placeholder="message substring" />
+        </label>
+        <button id="refresh" type="button">REFRESH</button>
+      </div>
+
+      <div id="notice" class="notice" role="status"></div>
+
+      <main class="viewer-wrap">
+        <div id="perspective-host" class="perspective-host"></div>
+        <table id="fallback-table" class="fallback-table" hidden>
+          <thead>
+            <tr>
+              <th>TIME</th>
+              <th>LEVEL</th>
+              <th>COMPONENT</th>
+              <th>MESSAGE</th>
+              <th>TRACE</th>
+            </tr>
+          </thead>
+          <tbody id="fallback-rows"></tbody>
+        </table>
+        <div id="empty" class="empty" hidden>
+          No bounded rows for this window. The viewer never fabricates data.
+        </div>
+      </main>
+
+      <footer class="module-foot">
+        <span id="row-summary">0 rows</span>
+        <span id="provenance">source: telemetry.query · not a durable store</span>
+      </footer>
+    </section>
+    <script src="sdk.js"></script>
+    <script src="vendor/perspective/perspective.js"></script>
+    <script src="vendor/perspective/perspective-viewer.js"></script>
+    <script src="viewer.js"></script>
+  </body>
+</html>

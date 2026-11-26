@@ -23,6 +23,7 @@ use tracing::warn;
 
 pub mod collection;
 pub mod lifecycle;
+pub mod memory;
 
 use collection::CollectionStore;
 use lifecycle::{
@@ -31,10 +32,15 @@ use lifecycle::{
 };
 // Ergonomic crate-root path for hosts: `nai_lattice_runtime::RuntimeState`.
 pub use lifecycle::RuntimeState;
+pub use memory::MemoryGraphProjection;
 
 /// Number of recent ledger events the CQRS read model retains for tail/cursor
 /// reads. Matches the SSE/dashboard live-window so the hot queue covers it.
 pub const READ_MODEL_TAIL_CAPACITY: usize = 2048;
+
+/// Canonical events read per projection catch-up page. Bounds memory during a
+/// large graph replay without changing correctness (the cursor is durable).
+const GRAPH_PAGE_LIMIT: usize = 10_000;
 
 /// The NAF/1 capability names this runtime ACTUALLY serves (kept in lockstep
 /// with the `match` in `dispatch_async`). Truthful advertisement: clients must
@@ -196,6 +202,12 @@ pub struct LatticeRuntime {
     /// scanning the whole ledger. Read-side only, own lock (bulkhead), kept fresh
     /// by the same background projection worker as `read_model`.
     pub multi_dim_index: std::sync::Arc<nai_lattice_ledger::multi_dim::MultiDimIndex>,
+    /// Durable causal relationship projection. Derived from explicit evidence
+    /// only; keyed nodes/edges plus a durable cursor survive restart without a
+    /// ledger rescan.
+    pub graph_projection: std::sync::Arc<nai_lattice_graph::DurableGraphProjection>,
+    /// Semantic user memory graph projection (isolated from execution traces).
+    pub memory_graph: std::sync::Arc<crate::memory::MemoryGraphProjection>,
     /// Lifecycle state / detail / last error (NAIOS-002). Cloning the accessor
     /// is cheap; all mutation is thread-safe and never blocks on I/O.
     lifecycle: LifecycleController,
@@ -287,6 +299,13 @@ impl LatticeRuntime {
                     "projection/observability/v1",
                 ),
             ),
+            graph_projection: std::sync::Arc::new(
+                nai_lattice_graph::DurableGraphProjection::open(
+                    hot.clone(),
+                    "projection/graph/v1",
+                ),
+            ),
+            memory_graph: std::sync::Arc::new(crate::memory::MemoryGraphProjection::new()),
             lifecycle,
             maintenance,
             opened_at,
@@ -311,6 +330,8 @@ impl LatticeRuntime {
         let ledger = self.ledger.clone();
         let read_model = self.read_model.clone();
         let multi_dim_index = self.multi_dim_index.clone();
+        let graph_projection = self.graph_projection.clone();
+        let memory_graph = self.memory_graph.clone();
         self.rt.spawn(async move {
             let mut interval = tokio::time::interval(std::time::Duration::from_millis(250));
             loop {
@@ -353,6 +374,114 @@ impl LatticeRuntime {
                         match multi_dim_index.sync(scan) {
                             Ok(()) => synced_any = true,
                             Err(e) => warn!("lattice multi-dim index sync failed: {e}"),
+                        }
+                    }
+                    // Durable causal graph: catch up in bounded pages, then
+                    // publish the cursor. Non-execution telemetry advances the
+                    // cursor without creating graph nodes.
+                    if graph_projection.applied_sequence() < hwm {
+                        graph_projection.set_state(
+                            nai_lattice_graph::durable::STATE_CATCHING_UP,
+                            None,
+                        );
+                        let mut after = graph_projection.applied_sequence();
+                        loop {
+                            let batch = match ledger.scan_events(
+                                &nai_lattice_ledger::EventScanFilter {
+                                    after: Some(after),
+                                    limit: Some(GRAPH_PAGE_LIMIT as u64),
+                                    ..Default::default()
+                                },
+                            ) {
+                                Ok(batch) => batch,
+                                Err(error) => {
+                                    warn!("lattice graph projection scan failed: {error}");
+                                    graph_projection.set_state(
+                                        nai_lattice_graph::durable::STATE_DEGRADED,
+                                        Some(error.to_string()),
+                                    );
+                                    break;
+                                }
+                            };
+                            if batch.is_empty() {
+                                break;
+                            }
+                            let last = batch
+                                .iter()
+                                .map(|event| event.runtime_sequence)
+                                .max()
+                                .unwrap_or(after);
+                            match graph_projection.sync_events(&batch) {
+                                Ok(applied) => {
+                                    if applied > 0 {
+                                        synced_any = true;
+                                    }
+                                }
+                                Err(error) => {
+                                    warn!("lattice graph projection failed: {error}");
+                                    graph_projection.set_state(
+                                        nai_lattice_graph::durable::STATE_DEGRADED,
+                                        Some(error.to_string()),
+                                    );
+                                    break;
+                                }
+                            }
+                            if last <= after || batch.len() < GRAPH_PAGE_LIMIT {
+                                break;
+                            }
+                            after = last;
+                        }
+                        if graph_projection.applied_sequence() >= hwm {
+                            match graph_projection.checkpoint() {
+                                Ok(()) => graph_projection.set_state(
+                                    nai_lattice_graph::durable::STATE_READY,
+                                    None,
+                                ),
+                                Err(error) => {
+                                    warn!("lattice graph checkpoint failed: {error}");
+                                    graph_projection.set_state(
+                                        nai_lattice_graph::durable::STATE_DEGRADED,
+                                        Some(error.to_string()),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    if memory_graph.applied_sequence() < hwm {
+                        let mut after = memory_graph.applied_sequence();
+                        loop {
+                            let batch = match ledger.scan_events(
+                                &nai_lattice_ledger::EventScanFilter {
+                                    after: Some(after),
+                                    limit: Some(1000),
+                                    namespace: Some(crate::memory::MEMORY_NAMESPACE.to_string()),
+                                    ..Default::default()
+                                },
+                            ) {
+                                Ok(batch) => batch,
+                                Err(e) => {
+                                    warn!("lattice memory sync scan failed: {e}");
+                                    break;
+                                }
+                            };
+                            if batch.is_empty() {
+                                break;
+                            }
+                            for ev in &batch {
+                                if let Ok(payload) =
+                                    serde_json::from_slice::<serde_json::Value>(&ev.payload_bytes)
+                                {
+                                    memory_graph.apply_event(
+                                        ev.runtime_sequence,
+                                        &ev.event_type,
+                                        &payload,
+                                    );
+                                }
+                                after = ev.runtime_sequence;
+                            }
+                            if batch.len() < 1000 {
+                                break;
+                            }
                         }
                     }
                     if synced_any {
@@ -944,7 +1073,22 @@ impl LatticeRuntime {
                 .unwrap());
             }
         }
+        let is_memory = event.namespace == crate::memory::MEMORY_NAMESPACE;
+        let event_type = event.event_type.clone();
+        let payload_bytes = if is_memory {
+            Some(event.payload_bytes.clone())
+        } else {
+            None
+        };
         let event_id = self.ledger.append(event, durability).await?;
+        if is_memory {
+            if let Some(bytes) = payload_bytes {
+                if let Ok(payload) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                    let seq = self.ledger.last_sequence().await;
+                    self.memory_graph.apply_event(seq, &event_type, &payload);
+                }
+            }
+        }
         if let Some(key) = idem {
             self.hot.put(
                 &HotKey(format!("idempotency/{producer}/{key}").into_bytes()),
@@ -1539,12 +1683,13 @@ impl LatticeRuntime {
             let hwm = self.ledger.last_sequence().await;
             Some(hwm.saturating_sub(n))
         } else if explicit_after.is_none() {
-            // A non-tail cursor with no explicit offset is equivalent to a tail:
-            // the caller wants the newest. Treat it as bounded so we never scan
-            // the whole ledger.
-            let n = requested_limit.unwrap_or(200);
-            let hwm = self.ledger.last_sequence().await;
-            Some(hwm.saturating_sub(n))
+            if namespace.as_deref() == Some(crate::memory::MEMORY_NAMESPACE) {
+                Some(0)
+            } else {
+                let n = requested_limit.unwrap_or(200);
+                let hwm = self.ledger.last_sequence().await;
+                Some(hwm.saturating_sub(n))
+            }
         } else {
             explicit_after
         };
@@ -2418,3 +2563,4 @@ let batch = serde_json::json!({
         let _ = std::fs::remove_dir_all(&root);
     }
 }
+

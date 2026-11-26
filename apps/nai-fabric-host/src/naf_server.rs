@@ -22,8 +22,7 @@ pub(crate) struct ServerPipe;
 
 impl ServerPipe {
     pub(crate) fn pipe_name() -> String {
-        let sid = crate::win_acl::current_user_sid_string()
-            .unwrap_or_else(|| "unknown".into());
+        let sid = crate::win_acl::current_user_sid_string().unwrap_or_else(|| "unknown".into());
         let h = blake3::hash(sid.as_bytes()).to_hex().to_string();
         format!(r"\\.\pipe\NAI.AmbientFabric.NAF1.{}", &h[..6])
     }
@@ -43,23 +42,23 @@ pub(crate) fn serve(
         for name in pipe_names.iter().cloned() {
             let rt = rt.clone();
             let gastown = gastown.clone();
-            handles.push(std::thread::spawn(move || {
-                loop {
-                    match accept_pipe_client(&name) {
-                        Ok(mut stream) => {
-                            let rt = rt.clone();
-                            let gastown = gastown.clone();
-                            std::thread::spawn(move || handle_connection(&rt, &gastown, &mut stream));
-                        }
-                        Err(e) => {
-                            tracing::warn!("pipe accept error ({name}): {e}");
-                            std::thread::sleep(std::time::Duration::from_millis(200));
-                        }
+            handles.push(std::thread::spawn(move || loop {
+                match accept_pipe_client(&name) {
+                    Ok(mut stream) => {
+                        let rt = rt.clone();
+                        let gastown = gastown.clone();
+                        std::thread::spawn(move || handle_connection(&rt, &gastown, &mut stream));
+                    }
+                    Err(e) => {
+                        tracing::warn!("pipe accept error ({name}): {e}");
+                        std::thread::sleep(std::time::Duration::from_millis(200));
                     }
                 }
             }));
         }
-        for h in handles { let _ = h.join(); }
+        for h in handles {
+            let _ = h.join();
+        }
     }
     #[cfg(not(windows))]
     {
@@ -71,12 +70,12 @@ pub(crate) fn serve(
 /// Blocks until a client connects to `pipe_name`, returning a blocking stream.
 #[cfg(windows)]
 fn accept_pipe_client(pipe_name: &str) -> std::io::Result<PipeClientStream> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
     use windows::Win32::System::Pipes::{
-    CreateNamedPipeW, ConnectNamedPipe, PIPE_TYPE_BYTE, PIPE_READMODE_BYTE, PIPE_WAIT,
-    PIPE_UNLIMITED_INSTANCES,
-};
-use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
-use windows::core::PCWSTR;
+        ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
+        PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+    };
 
     let wide: Vec<u16> = pipe_name.encode_utf16().chain(std::iter::once(0)).collect();
     // PIPE_ACCESS_DUPLEX == 0x3 (windows-rs 0.58 exposes access mode as raw).
@@ -105,7 +104,9 @@ use windows::core::PCWSTR;
         )
     };
     if !owner_sd.is_null() {
-        unsafe { crate::win_acl::free_security_descriptor(owner_sd); }
+        unsafe {
+            crate::win_acl::free_security_descriptor(owner_sd);
+        }
     }
     if handle.is_invalid() {
         return Err(std::io::Error::last_os_error());
@@ -171,7 +172,10 @@ pub(crate) fn read_naf_frame(
             let mut hdr = [0u8; 4];
             let n = stream.read(&mut hdr)?;
             if n == 0 {
-                return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "eof before frame header"));
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "eof before frame header",
+                ));
             }
             buf.extend_from_slice(&hdr[..n]);
             continue;
@@ -190,7 +194,10 @@ pub(crate) fn read_naf_frame(
             let mut chunk = vec![0u8; need]; // bounded by MAX_FRAME_BYTES check above
             let n = stream.read(&mut chunk)?;
             if n == 0 {
-                return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "eof mid-frame"));
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "eof mid-frame",
+                ));
             }
             buf.extend_from_slice(&chunk[..n]);
             continue;
@@ -202,10 +209,14 @@ pub(crate) fn read_naf_frame(
             std::io::Error::other(format!("frame rejected by canonical codec: {e:?}"))
         })?;
         if frames.is_empty() {
-            return Err(std::io::Error::other("invalid frame (no complete frame decoded)"));
+            return Err(std::io::Error::other(
+                "invalid frame (no complete frame decoded)",
+            ));
         }
         let frame = frames.remove(0);
-        return Ok(WireFrame { payload: BytesMut::from(&frame.payload[..]) });
+        return Ok(WireFrame {
+            payload: BytesMut::from(&frame.payload[..]),
+        });
     }
 }
 

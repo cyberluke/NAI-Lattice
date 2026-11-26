@@ -248,7 +248,9 @@ impl Rejection {
             Rejection::StagedDirNameMismatch => {
                 "staged_dir directory name must equal target_version".into()
             }
-            Rejection::InvalidVersionLabel(v) => format!("target_version {v:?} is not a safe label"),
+            Rejection::InvalidVersionLabel(v) => {
+                format!("target_version {v:?} is not a safe label")
+            }
             Rejection::MissingExe => "staged_dir/nai-fabric-host.exe is missing".into(),
             Rejection::InvalidSha256Label => "exe_sha256 must be 64 hex characters".into(),
             Rejection::Sha256Mismatch(which) => format!("SHA-256 mismatch ({which})"),
@@ -263,25 +265,32 @@ impl Rejection {
             Rejection::StorageSchemaUnsupported => {
                 "request storage_schema is not the supported schema (1)".into()
             }
-            Rejection::WrongAuthorization => "authorization does not match <base>/control.token".into(),
+            Rejection::WrongAuthorization => {
+                "authorization does not match <base>/control.token".into()
+            }
             Rejection::MaintenanceLocked(d) => {
                 format!("a maintenance lease is live/unreadable; refusing activation ({d})")
             }
             Rejection::NoActiveVersion => {
-                "no valid active.json and the running host is not under <base>/runtime/<version>".into()
+                "no valid active.json and the running host is not under <base>/runtime/<version>"
+                    .into()
             }
             Rejection::ActiveArtifactMissing => "the active runtime artifact is missing".into(),
             Rejection::ActiveJsonMalformed => "active.json is malformed or has no version".into(),
             Rejection::WorkerIdentityMismatch => {
                 "the running worker image is not the active runtime artifact".into()
             }
-            Rejection::EndpointMissing => "the current endpoint.json is missing or unreadable".into(),
+            Rejection::EndpointMissing => {
+                "the current endpoint.json is missing or unreadable".into()
+            }
             Rejection::EndpointDead => "the current endpoint pid is not a live host".into(),
             Rejection::RunningHostUnversioned => {
                 "the running host image is not under <base>/runtime/<version>".into()
             }
             Rejection::SameVersionNoop => "target_version equals the active version; no-op".into(),
-            Rejection::VersionNotNewer => "target_version is not strictly newer than the active version".into(),
+            Rejection::VersionNotNewer => {
+                "target_version is not strictly newer than the active version".into()
+            }
             Rejection::VersionUnparseable => {
                 "active version is not a comparable dotted version".into()
             }
@@ -408,9 +417,7 @@ fn absolute_path(path: PathBuf) -> PathBuf {
     if path.is_absolute() {
         path
     } else {
-        std::env::current_dir()
-            .unwrap_or_default()
-            .join(path)
+        std::env::current_dir().unwrap_or_default().join(path)
     }
 }
 
@@ -790,7 +797,9 @@ fn handle_request(ctx: &Arc<ActivationContext>, raw: &[u8]) {
                 Phase::Failed,
                 Some(validated.from_version.clone()),
                 Some(validated.request.target_version.clone()),
-                Some(format!("runtime is already stopping; old worker retained ({reason})")),
+                Some(format!(
+                    "runtime is already stopping; old worker retained ({reason})"
+                )),
                 Some(format!("already_stopping: {reason}")),
                 Some(endpoint_info(running.endpoint.clone())),
                 started,
@@ -864,7 +873,10 @@ fn handle_request(ctx: &Arc<ActivationContext>, raw: &[u8]) {
                     "maintenance lease was taken after the drain ({}); old worker is stopping",
                     refusal.reason()
                 )),
-                Some(format!("maintenance_locked_after_drain: {}", refusal.reason())),
+                Some(format!(
+                    "maintenance_locked_after_drain: {}",
+                    refusal.reason()
+                )),
                 Some(endpoint_info(running.endpoint.clone())),
                 started,
             );
@@ -970,7 +982,9 @@ fn request_shutdown(pipe: &str, timeout: Duration) -> Result<(), DrainError> {
             Ok(Err(nai_lattice_client::ClientError::RuntimeUnavailable(health)))
                 if health.contains("maintenance") =>
             {
-                Err(DrainError::Other(format!("runtime is in maintenance: {health}")))
+                Err(DrainError::Other(format!(
+                    "runtime is in maintenance: {health}"
+                )))
             }
             Ok(Err(nai_lattice_client::ClientError::Rpc(error))) => {
                 if error.contains("already_stopping") {
@@ -1014,8 +1028,7 @@ fn resolve_running(ctx: &ActivationContext) -> Result<RunningHost, Rejection> {
         return Err(Rejection::EndpointDead);
     }
     let exe = process_image_path(endpoint.pid).ok_or(Rejection::EndpointDead)?;
-    let version =
-        version_from_exe(&ctx.base, &exe).ok_or(Rejection::RunningHostUnversioned)?;
+    let version = version_from_exe(&ctx.base, &exe).ok_or(Rejection::RunningHostUnversioned)?;
     Ok(RunningHost {
         pid: endpoint.pid,
         exe,
@@ -1041,7 +1054,9 @@ fn validate_request(
         return Err(Rejection::EmptyOperationId);
     }
     if !is_safe_version_label(&request.target_version) {
-        return Err(Rejection::InvalidVersionLabel(request.target_version.clone()));
+        return Err(Rejection::InvalidVersionLabel(
+            request.target_version.clone(),
+        ));
     }
     if !is_sha256_label(&request.exe_sha256) {
         return Err(Rejection::InvalidSha256Label);
@@ -1185,9 +1200,7 @@ fn validate_request(
                 .get("path")
                 .and_then(Value::as_str)
                 .map(PathBuf::from)
-                .unwrap_or_else(|| {
-                    ctx.base.join(RUNTIME_DIR).join(&version).join(EXE_FILE)
-                });
+                .unwrap_or_else(|| ctx.base.join(RUNTIME_DIR).join(&version).join(EXE_FILE));
             let path = if path.is_absolute() {
                 path
             } else {
@@ -1200,8 +1213,8 @@ fn validate_request(
             (exe, version)
         }
         None => {
-            let version = version_from_exe(&ctx.base, &running.exe)
-                .ok_or(Rejection::NoActiveVersion)?;
+            let version =
+                version_from_exe(&ctx.base, &running.exe).ok_or(Rejection::NoActiveVersion)?;
             (running.exe.clone(), version)
         }
     };
@@ -1401,9 +1414,7 @@ pub(crate) fn recover_on_start(ctx: &ActivationContext) -> Result<RecoveryOutcom
             if let Some(endpoint) = endpoint {
                 if process_alive(endpoint.pid) {
                     let image = process_image_path(endpoint.pid);
-                    let stale = image
-                        .map(|image| path_eq(&image, &to_exe))
-                        .unwrap_or(false);
+                    let stale = image.map(|image| path_eq(&image, &to_exe)).unwrap_or(false);
                     if stale {
                         terminate_process(endpoint.pid);
                         wait_dead(endpoint.pid, Duration::from_secs(5));
@@ -1522,9 +1533,7 @@ pub(crate) fn supervise_adopted(
 
 #[cfg(windows)]
 fn open_query_handle(pid: u32) -> Option<windows::Win32::Foundation::HANDLE> {
-    use windows::Win32::System::Threading::{
-        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-    };
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
     unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok() }
 }
 
@@ -1974,8 +1983,9 @@ fn probe_endpoint(
         .map(|r| (r.protocol_min, r.protocol_max, r.storage_schema))
         .unwrap_or((1, 1, 1));
     runtime.block_on(async move {
-        let stream = nai_lattice_client::win_pipe::NamedPipeStream::connect(&endpoint.canonical_pipe)
-            .map_err(|e| format!("connect {}: {e}", endpoint.canonical_pipe))?;
+        let stream =
+            nai_lattice_client::win_pipe::NamedPipeStream::connect(&endpoint.canonical_pipe)
+                .map_err(|e| format!("connect {}: {e}", endpoint.canonical_pipe))?;
         let handshake = nai_lattice_protocol::handshake::client_request(
             "nai-lattice-activator",
             env!("CARGO_PKG_VERSION"),
@@ -2013,7 +2023,9 @@ fn probe_endpoint(
             .and_then(Value::as_str)
             .unwrap_or("unknown");
         if state != "healthy" {
-            return Err(format!("runtime.health state is {state:?}, not \"healthy\""));
+            return Err(format!(
+                "runtime.health state is {state:?}, not \"healthy\""
+            ));
         }
         let health_instance = health
             .get("runtime_instance_id")
@@ -2120,7 +2132,12 @@ fn verify_loop(
             if pid_changed && instance_changed && image_matches {
                 match probe_endpoint(&endpoint, journal, request) {
                     Ok(probe) => {
-                        let _ = (probe.naf_version, &probe.runtime_instance_id, &probe.health, &probe.describe);
+                        let _ = (
+                            probe.naf_version,
+                            &probe.runtime_instance_id,
+                            &probe.health,
+                            &probe.describe,
+                        );
                         let hash = match sha256_file(&to_exe) {
                             Ok(hash) => hash,
                             Err(e) => {
@@ -2278,9 +2295,7 @@ fn commit_active_json(
 ) -> Result<(), String> {
     let _guard = crate::win_acl::acquire_manager_mutex(ctx.instance.as_deref(), manager_timeout_ms)
         .ok_or_else(|| {
-            format!(
-                "the shared manager mutex was not acquired within {manager_timeout_ms} ms"
-            )
+            format!("the shared manager mutex was not acquired within {manager_timeout_ms} ms")
         })?;
     let active_path = ctx.base.join(ACTIVE_FILE);
     let current = std::fs::read(&active_path)
@@ -2289,31 +2304,26 @@ fn commit_active_json(
         .unwrap_or_default();
     if current != journal.active_json_before {
         return Err(
-            "active.json changed after validation; refusing to overwrite a newer activation"
-                .into(),
+            "active.json changed after validation; refusing to overwrite a newer activation".into(),
         );
     }
     if !journal.active_json_before.is_empty() {
-        write_atomic(&ctx.base.join(PREVIOUS_FILE), journal.active_json_before.as_bytes())?;
+        write_atomic(
+            &ctx.base.join(PREVIOUS_FILE),
+            journal.active_json_before.as_bytes(),
+        )?;
     }
     let mut value = if current.trim().is_empty() {
         Value::Object(serde_json::Map::new())
     } else {
-        serde_json::from_str(&current)
-            .map_err(|e| format!("active.json became malformed: {e}"))?
+        serde_json::from_str(&current).map_err(|e| format!("active.json became malformed: {e}"))?
     };
     let object = value
         .as_object_mut()
         .ok_or_else(|| "active.json is not a JSON object".to_string())?;
-    object.insert(
-        "version".into(),
-        Value::String(journal.to_version.clone()),
-    );
+    object.insert("version".into(), Value::String(journal.to_version.clone()));
     object.insert("sha256".into(), Value::String(hash.to_string()));
-    object.insert(
-        "path".into(),
-        Value::String(display_path(candidate_exe)),
-    );
+    object.insert("path".into(), Value::String(display_path(candidate_exe)));
     object.insert(
         "installed_at_unix_ms".into(),
         Value::Number(serde_json::Number::from(now_ms())),
@@ -2422,7 +2432,9 @@ fn force_release_own_lease(ctx: &ActivationContext, operation_id: &str) {
     }
     let ours = std::fs::read(&staged)
         .ok()
-        .and_then(|b| serde_json::from_slice::<nai_lattice_runtime::lifecycle::MaintenanceLockRecord>(&b).ok())
+        .and_then(|b| {
+            serde_json::from_slice::<nai_lattice_runtime::lifecycle::MaintenanceLockRecord>(&b).ok()
+        })
         .map(|r| r.owner == ACTIVATOR_OWNER && r.reason.contains(operation_id))
         .unwrap_or(false);
     if ours {
@@ -2558,7 +2570,11 @@ fn remove_matching_request(base: &Path, operation_id: &str) {
     };
     let ours = serde_json::from_slice::<Value>(&raw)
         .ok()
-        .and_then(|v| v.get("operation_id").and_then(Value::as_str).map(str::to_string))
+        .and_then(|v| {
+            v.get("operation_id")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
         .map(|op| op == operation_id)
         .unwrap_or(false);
     if ours {
@@ -2586,7 +2602,9 @@ fn signature_is_valid(status: Option<&str>) -> bool {
 }
 
 fn read_manifest(exe: &Path) -> Result<HostManifest, String> {
-    let staged = exe.parent().ok_or_else(|| "candidate exe has no parent".to_string())?;
+    let staged = exe
+        .parent()
+        .ok_or_else(|| "candidate exe has no parent".to_string())?;
     let bytes = std::fs::read(staged.join(MANIFEST_FILE))
         .map_err(|e| format!("read host-manifest.json: {e}"))?;
     serde_json::from_slice(&bytes).map_err(|e| format!("parse host-manifest.json: {e}"))
@@ -2653,23 +2671,21 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let parent = path
         .parent()
         .ok_or_else(|| format!("{} has no parent directory", path.display()))?;
-    std::fs::create_dir_all(parent)
-        .map_err(|e| format!("create {}: {e}", parent.display()))?;
+    std::fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
     let file_name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "file".into());
     let tmp = parent.join(format!(".{file_name}.tmp-{}", std::process::id()));
     {
-        let mut file = std::fs::File::create(&tmp)
-            .map_err(|e| format!("create {}: {e}", tmp.display()))?;
+        let mut file =
+            std::fs::File::create(&tmp).map_err(|e| format!("create {}: {e}", tmp.display()))?;
         file.write_all(bytes)
             .map_err(|e| format!("write {}: {e}", tmp.display()))?;
         file.sync_all()
             .map_err(|e| format!("sync {}: {e}", tmp.display()))?;
     }
-    std::fs::rename(&tmp, path)
-        .map_err(|e| format!("replace {}: {e}", path.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("replace {}: {e}", path.display()))?;
     Ok(())
 }
 
@@ -2694,8 +2710,8 @@ fn is_sha256_label(value: &str) -> bool {
 fn sha256_file(path: &Path) -> Result<String, String> {
     use sha2::{Digest, Sha256};
     use std::io::Read as _;
-    let mut file = std::fs::File::open(path)
-        .map_err(|e| format!("open {}: {e}", path.display()))?;
+    let mut file =
+        std::fs::File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
     loop {
@@ -2732,7 +2748,8 @@ fn version_from_exe(base: &Path, exe: &Path) -> Option<String> {
 fn path_eq(a: &Path, b: &Path) -> bool {
     let a = std::fs::canonicalize(a).unwrap_or_else(|_| a.to_path_buf());
     let b = std::fs::canonicalize(b).unwrap_or_else(|_| b.to_path_buf());
-    a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
+    a.to_string_lossy()
+        .eq_ignore_ascii_case(&b.to_string_lossy())
 }
 
 /// Human/consumer-friendly absolute path: strip the Win32 extended-length
@@ -2840,9 +2857,7 @@ pub(crate) fn compare_versions(a: &str, b: &str) -> Option<std::cmp::Ordering> {
                         Ordering::Equal => {}
                         other => return Some(other),
                     },
-                    (Some(PreId::Numeric(_)), Some(PreId::Text(_))) => {
-                        return Some(Ordering::Less)
-                    }
+                    (Some(PreId::Numeric(_)), Some(PreId::Text(_))) => return Some(Ordering::Less),
                     (Some(PreId::Text(_)), Some(PreId::Numeric(_))) => {
                         return Some(Ordering::Greater)
                     }
@@ -3078,7 +3093,10 @@ mod tests {
         serde_json::to_vec(request).unwrap()
     }
 
-    fn validate(fixture: &Fixture, request: &ActivationRequest) -> Result<ValidatedRequest, Rejection> {
+    fn validate(
+        fixture: &Fixture,
+        request: &ActivationRequest,
+    ) -> Result<ValidatedRequest, Rejection> {
         let running = running_for(fixture, &fixture.from_exe, "0.1.3");
         validate_request(&fixture.ctx, &raw(request), &running)
     }
@@ -3094,7 +3112,10 @@ mod tests {
         );
         let mut request = request_for(&fixture, "0.1.4-qa");
         request.operation_id = "  ".into();
-        assert_eq!(validate(&fixture, &request).unwrap_err(), Rejection::EmptyOperationId);
+        assert_eq!(
+            validate(&fixture, &request).unwrap_err(),
+            Rejection::EmptyOperationId
+        );
 
         let mut request = request_for(&fixture, "0.1.4-qa");
         request.target_version = "../0.1.4".into();
@@ -3140,7 +3161,10 @@ mod tests {
         let fixture = make_fixture("0.1.4-qa", true);
         let mut request = request_for(&fixture, "0.1.4-qa");
         std::fs::remove_file(&fixture.exe).unwrap();
-        assert_eq!(validate(&fixture, &request).unwrap_err(), Rejection::MissingExe);
+        assert_eq!(
+            validate(&fixture, &request).unwrap_err(),
+            Rejection::MissingExe
+        );
 
         let fixture = make_fixture("0.1.4-qa", true);
         request = request_for(&fixture, "0.1.4-qa");
@@ -3277,7 +3301,12 @@ mod tests {
         // The running image must be the active artifact.
         let fixture3 = make_fixture("0.1.4-qa", true);
         with_active(&fixture3, "0.1.3");
-        let other = fixture3.ctx.base.join(RUNTIME_DIR).join("0.1.2").join(EXE_FILE);
+        let other = fixture3
+            .ctx
+            .base
+            .join(RUNTIME_DIR)
+            .join("0.1.2")
+            .join(EXE_FILE);
         std::fs::create_dir_all(other.parent().unwrap()).unwrap();
         std::fs::write(&other, b"other").unwrap();
         let request = request_for(&fixture3, "0.1.4-qa");
@@ -3301,7 +3330,10 @@ mod tests {
     fn version_comparison_is_semver_ish() {
         use std::cmp::Ordering;
         assert_eq!(compare_versions("0.1.3", "0.1.4"), Some(Ordering::Less));
-        assert_eq!(compare_versions("0.1.4-qa", "0.1.3"), Some(Ordering::Greater));
+        assert_eq!(
+            compare_versions("0.1.4-qa", "0.1.3"),
+            Some(Ordering::Greater)
+        );
         assert_eq!(compare_versions("0.1.4-qa", "0.1.4"), Some(Ordering::Less));
         assert_eq!(compare_versions("1.0.0", "0.9.9"), Some(Ordering::Greater));
         assert_eq!(compare_versions("v1.2.3", "1.2.3"), Some(Ordering::Equal));
@@ -3331,7 +3363,12 @@ mod tests {
                 Phase::Committed | Phase::RolledBack | Phase::Failed | Phase::Busy
             )
         }
-        for phase in [Phase::Committed, Phase::RolledBack, Phase::Failed, Phase::Busy] {
+        for phase in [
+            Phase::Committed,
+            Phase::RolledBack,
+            Phase::Failed,
+            Phase::Busy,
+        ] {
             assert!(terminal(phase));
         }
         for phase in [
@@ -3482,7 +3519,10 @@ mod tests {
         assert_eq!(value["source"], "NAI-Lattice");
         assert_eq!(value["git"], "new-git");
         assert!(value["installed_at_unix_ms"].as_i64().unwrap() > 0);
-        assert_eq!(value["extra"]["nested"], true, "unknown fields are preserved");
+        assert_eq!(
+            value["extra"]["nested"], true,
+            "unknown fields are preserved"
+        );
         assert_eq!(
             std::fs::read_to_string(fixture.ctx.base.join(PREVIOUS_FILE)).unwrap(),
             before_text
@@ -3569,7 +3609,10 @@ mod tests {
     fn resolve_running_reports_missing_dead_and_unversioned_hosts() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = test_ctx(dir.path());
-        assert_eq!(resolve_running(&ctx).unwrap_err(), Rejection::EndpointMissing);
+        assert_eq!(
+            resolve_running(&ctx).unwrap_err(),
+            Rejection::EndpointMissing
+        );
 
         write_atomic(
             &ctx.runtime_root.join("endpoint.json"),
@@ -3607,10 +3650,18 @@ mod tests {
         let request = request_for(&fixture, "0.1.4-qa");
 
         std::fs::write(fixture.ctx.base.join(ACTIVE_FILE), b"{not json").unwrap();
-        assert_eq!(validate(&fixture, &request).unwrap_err(), Rejection::ActiveJsonMalformed);
+        assert_eq!(
+            validate(&fixture, &request).unwrap_err(),
+            Rejection::ActiveJsonMalformed
+        );
 
         let fixture = make_fixture("0.1.4-qa", true);
-        let missing = fixture.ctx.base.join(RUNTIME_DIR).join("0.1.3").join("missing.exe");
+        let missing = fixture
+            .ctx
+            .base
+            .join(RUNTIME_DIR)
+            .join("0.1.3")
+            .join("missing.exe");
         std::fs::write(
             fixture.ctx.base.join(ACTIVE_FILE),
             serde_json::json!({"version": "0.1.3", "path": missing})

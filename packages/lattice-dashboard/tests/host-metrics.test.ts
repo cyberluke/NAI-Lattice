@@ -60,6 +60,141 @@ describe('host metrics shaping', () => {
     expect(memoryUsedPercent(metrics.memory)).toBeCloseTo(39.86, 1);
   });
 
+  it('parses first-class Intel GPU/NPU fields and per-metric provenance', () => {
+    const metrics = parseHostMetrics({
+      schema: 1,
+      generatedAt: 1_764_000_000_000,
+      source: 'nvidia-smi+windows',
+      cpu: { utilizationPct: 10 },
+      memory: null,
+      gpu: null,
+      gpus: [
+        {
+          id: 'intel0',
+          vendor: 'intel',
+          source: 'pdh+dxgi',
+          backend: 'windows-pdh+dxgi+level-zero',
+          name: 'Intel(R) Arc(TM) A770 Graphics',
+          utilizationPct: 37.5,
+          memoryUsedBytes: 8_589_934_592,
+          memoryTotalBytes: 17_179_869_184,
+          memoryCapacityBytes: 17_179_869_184,
+          memoryCapacitySource: 'dxgi-dedicated-capacity',
+          memoryCapacityScope: 'adapter',
+          memoryUsedScope: 'system-wide',
+          memoryBudgetBytes: 15_032_385_536,
+          memoryBudgetSegment: 'local',
+          memoryBudgetSource: 'dxgi-query-video-memory-info:calling-process',
+          memoryBudgetScope: 'calling-process',
+          memoryBudgetProcessId: 32324,
+          memoryBudgetProcessName: 'nai-fabric-host.exe',
+          memoryKind: 'dedicated',
+          driverVersion: '32.0.101.8991',
+          pnpDeviceId: 'PCI\\VEN_8086&DEV_56A0&SUBSYS_00000000&REV_08\\3&11583659&0&10',
+          persistentId: 'PCI\\VEN_8086&DEV_56A0&SUBSYS_00000000&REV_08\\3&11583659&0&10',
+          architectureFamily: 'Intel Arc Alchemist',
+          architectureCode: 'DG2',
+          architectureSource: 'Intel display driver INF (oem6.inf) section DG2_IG',
+          sampledAt: 1_764_000_000_000,
+          availability: {
+            utilizationPct: { state: 'measured', source: 'pdh-gpu-engine', reason: null },
+            memory: { state: 'measured', source: 'pdh-gpu-adapter-memory+dxgi', reason: null },
+            temperature: {
+              state: 'unavailable',
+              source: 'level-zero-sysman',
+              reason: 'Level Zero Sysman exposed 0 temperature sensors for this Intel GPU',
+            },
+          },
+        },
+      ],
+      npu: {
+        id: 'npu-0',
+        vendor: 'intel',
+        name: 'Intel(R) AI Boost',
+        source: 'pnp+pdh',
+        backend: 'windows-pdh+openvino-process',
+        status: 'OK',
+        utilizationPct: 55.1,
+        memoryUsedBytes: 1_685_561_344,
+        memoryUsedScope: 'system-wide',
+        memoryTotalBytes: null,
+        memoryCapacityBytes: null,
+        memoryCapacityScope: 'unavailable',
+        memoryBudgetBytes: null,
+        memoryBudgetScope: null,
+        memoryBudgetProcessId: null,
+        memoryBudgetProcessName: null,
+        memoryKind: 'shared',
+        driverVersion: '32.0.100.5540',
+        firmwareVersion: null,
+        firmwareImages: ['npu27_firmware.bin'],
+        runtimeVersion: '2026.4.1.22982',
+        runtimePluginVersion: '2026.4.1.22982',
+        runtimeSource: 'PID 25648 loaded openvino.dll',
+        compilerVersion: '2026.4.0.1',
+        compilerLoaderVersion: '2026.4.0.1',
+        compilerSource: 'Intel NPU driver package (openvino_intel_npu_compiler.dll)',
+        installedCompilerVersion: '2026.4.0.1',
+        installedCompilerLoaderVersion: '2026.4.0.1',
+        installedCompilerSource: 'Intel NPU driver package (openvino_intel_npu_compiler.dll)',
+        loadedCompilerVersion: '2026.4.0.1',
+        loadedCompilerLoaderVersion: '2026.4.0.1',
+        loadedCompilerSource: 'PID 25648 loaded openvino_intel_npu_compiler.dll',
+        modelCompilerProvenanceOwner: 'lusi-execution-telemetry',
+        modelCompilerType: null,
+        modelCompilerVersion: null,
+        modelCompilerDriverVersion: null,
+        modelCompilerSource: null,
+        pnpDeviceId: 'PCI\\VEN_8086&DEV_AD1D&SUBSYS_88EF1043&REV_01\\3&11583659&0&58',
+        persistentId: 'PCI\\VEN_8086&DEV_AD1D&SUBSYS_88EF1043&REV_01\\3&11583659&0&58',
+        sampledAt: 1_764_000_000_000,
+        availability: {
+          compiler: { state: 'measured', source: 'intel-npu-driver-installed', reason: null },
+          compilerInstalled: { state: 'measured', source: 'intel-npu-driver', reason: null },
+          compilerLoaded: { state: 'measured', source: 'openvino-process', reason: null },
+          compilerModel: {
+            state: 'unavailable',
+            source: 'openvino-compiled-model',
+            reason: 'model-specific NPU compiler provenance is owned by LUSI execution telemetry',
+          },
+          firmware: {
+            state: 'unavailable',
+            source: 'windows-pnp',
+            reason: 'Windows PnP does not publish an NPU firmware version',
+          },
+        },
+      },
+    });
+    expect(metrics.gpus).toHaveLength(1);
+    expect(metrics.gpus[0].backend).toBe('windows-pdh+dxgi+level-zero');
+    expect(metrics.gpus[0].memoryKind).toBe('dedicated');
+    expect(metrics.gpus[0].memoryCapacityBytes).toBe(17_179_869_184);
+    expect(metrics.gpus[0].memoryCapacityScope).toBe('adapter');
+    expect(metrics.gpus[0].memoryUsedScope).toBe('system-wide');
+    expect(metrics.gpus[0].memoryBudgetBytes).toBe(15_032_385_536);
+    expect(metrics.gpus[0].memoryBudgetSegment).toBe('local');
+    expect(metrics.gpus[0].memoryBudgetScope).toBe('calling-process');
+    expect(metrics.gpus[0].memoryBudgetProcessId).toBe(32324);
+    expect(metrics.gpus[0].memoryBudgetProcessName).toBe('nai-fabric-host.exe');
+    expect(metrics.gpus[0].architectureFamily).toBe('Intel Arc Alchemist');
+    expect(metrics.gpus[0].architectureCode).toBe('DG2');
+    expect(metrics.gpus[0].persistentId).toContain('VEN_8086&DEV_56A0');
+    expect(metrics.gpus[0].driverVersion).toBe('32.0.101.8991');
+    expect(metrics.gpus[0].availability['temperature']?.state).toBe('unavailable');
+    expect(metrics.gpus[0].availability['temperature']?.reason).toContain('0 temperature sensors');
+    expect(metrics.npu?.compilerVersion).toBe('2026.4.0.1');
+    expect(metrics.npu?.modelCompilerProvenanceOwner).toBe('lusi-execution-telemetry');
+    expect(metrics.npu?.installedCompilerVersion).toBe('2026.4.0.1');
+    expect(metrics.npu?.loadedCompilerVersion).toBe('2026.4.0.1');
+    expect(metrics.npu?.modelCompilerVersion).toBeNull();
+    expect(metrics.npu?.runtimeVersion).toBe('2026.4.1.22982');
+    expect(metrics.npu?.firmwareImages).toEqual(['npu27_firmware.bin']);
+    expect(metrics.npu?.availability['compilerInstalled']?.state).toBe('measured');
+    expect(metrics.npu?.availability['compilerLoaded']?.state).toBe('measured');
+    expect(metrics.npu?.availability['compilerModel']?.state).toBe('unavailable');
+    expect(metrics.npu?.availability['firmware']?.reason).toContain('does not publish');
+  });
+
   it('renders gpu:null and source:none as unknown, never as zero', () => {
     const metrics = parseHostMetrics({
       schema: 1,

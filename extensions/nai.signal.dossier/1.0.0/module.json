@@ -1,0 +1,124 @@
+{
+  "schema": "nai.module.v1",
+  "id": "nai.signal.dossier",
+  "name": "SIGNAL Dossier",
+  "description": "Relationship and document dossier from the released SIGNAL renderer, with explicit pinned evidence retained independently of the live instrument selection.",
+  "version": "1.0.0",
+  "vendor": {
+    "id": "nanotrik",
+    "name": "NANOTRIK.AI"
+  },
+  "publisher": {
+    "vendorId": "nanotrik",
+    "keyId": "nai-lattice-release-2026-11",
+    "algorithm": "ed25519"
+  },
+  "product": "signal-dossier",
+  "minLatticeVersion": "0.1.0",
+  "sdk": {
+    "protocol": "nai.module.sdk.v1",
+    "minVersion": 1
+  },
+  "requiresHostCapabilities": [
+    "signal_api",
+    "signal_pins",
+    "signal_renderer"
+  ],
+  "entry": "index.html",
+  "integrity": {
+    "algorithm": "sha256",
+    "files": {
+      "app.css": "c217fa414293075802dcc219bf785c79171f1d2d004e29b9c36a6a0204537603",
+      "index.html": "ad1f8e9005c6bd937756ed683339437e86ec9719ebeca1ad2ac10cfabad27cc7",
+      "provenance.json": "2a4d4cbea13d2c422d4c03ce3b8185acce46d9b805a6cb94a5edc4751fe0069b",
+      "renderer.js": "83ba56f619574ca26a719ce5de8dc509ebf9650281fc5e359de553e771e28f53",
+      "sdk.js": "a3555dfc93ee7c3d4e1d4cf89433a5ba1a0b10eb76519946ee1c503cc3619bd5",
+      "signal.js": "0cd859ce95d94f11f9aa662e40ac782b00c93b0a659250dd6b0b05dcea76d114",
+      "view.js": "4660c9d0027cbc3e53973fe0c9f7670843434aaf7bf7abd5994626e2b9cf409f"
+    }
+  },
+  "themeContract": "nai.theme.v1",
+  "minSize": {
+    "width": 560,
+    "height": 540
+  },
+  "capabilities": [
+    "signal.read",
+    "workspace.config",
+    "fdc3.broadcast",
+    "fdc3.intent",
+    "catalog.open",
+    "external.open",
+    "signal.pin",
+    "signal.render"
+  ],
+  "signal": {
+    "service": "nai.signal",
+    "renderer": "peer-field/9"
+  },
+  "fdc3": {
+    "contexts": {
+      "publishes": [
+        "nai.signal.dossier"
+      ],
+      "subscribes": [
+        "fdc3.instrument",
+        "fdc3.organization",
+        "nai.signal.relationship",
+        "nai.signal.document",
+        "nai.signal.dossier"
+      ]
+    },
+    "intents": {
+      "raises": [
+        "ViewSignalResearch"
+      ],
+      "handles": [
+        "ViewSignalDossier",
+        "ViewSignalRelationship"
+      ]
+    }
+  },
+  "dataSources": [
+    {
+      "id": "signal.remote",
+      "required": true,
+      "detail": "NAI SIGNAL HTTPS API through the native Lattice host adapter; no sandbox network."
+    }
+  ],
+  "lifecycle": {
+    "activation": "lazy"
+  },
+  "config": {
+    "schema": {
+      "type": "object",
+      "properties": {
+        "language": {
+          "type": "enum",
+          "title": "Language",
+          "description": "News/research language. Translation is performed by the remote NAI SIGNAL service; Lattice does not run a second translation cascade.",
+          "values": [
+            "cs",
+            "en"
+          ],
+          "default": "en"
+        },
+        "query": {
+          "type": "string",
+          "title": "Initial query",
+          "description": "Optional query. Empty means the current FDC3 instrument is used.",
+          "default": "",
+          "maxLength": 600
+        },
+        "pinned": {
+          "type": "string",
+          "title": "Pinned investigation",
+          "description": "Internal compact reference for a user-pinned SIGNAL investigation. The canonical pin lives in the Lattice host evidence store.",
+          "default": "",
+          "maxLength": 12000
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

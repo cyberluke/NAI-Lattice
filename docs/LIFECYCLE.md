@@ -372,7 +372,9 @@ via `register_host_features`.
 | `maintenance_api` | yes (runtime-owned) | this batch: `runtime.maintenance.status/acquire/release/extend` + `prune_safe` |
 | `storage_api` | yes (runtime-owned) | `runtime.storage.status`; same payload as `/lattice/api/summary.storage`; runtime pins included |
 | `host_metrics` | yes (host-registered) | `/lattice/api/host-metrics`: CPU, memory, every real adapter and the NPU inventory |
-| `gpu_metrics` | conditional (host) | registered only when `nvidia-smi` returns a real GPU |
+| `gpu_metrics` | conditional (host) | registered only when a real GPU sample exists (`nvidia-smi` or a DXGI adapter) |
+| `intel_gpu_metrics` | conditional (host) | registered when DXGI exposes an Intel GPU; PDH/DXGI/Level Zero telemetry is served |
+| `npu_metrics` | conditional (host) | registered when Windows exposes the NPU `engtype_neural` PDH engine |
 | `topology_api` | yes (host-registered) | `/lattice/api/topology`: component graph from real trace spans |
 | `execution_chain_api` | yes (host-registered) | `/lattice/api/v2/traces/{id}/graph`: explicit spans/calls only |
 | `shutdown_if_idle` | no (host-registered) | served by the host control path; registered by the host when enabled |

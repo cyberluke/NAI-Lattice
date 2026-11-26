@@ -1,19 +1,34 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, provide, ref, watch } from 'vue';
+import { onBeforeUnmount, onMounted, provide, ref, watch, type Ref } from 'vue';
 import { APP_CONTEXT_KEY, TIME_CONTEXT_KEY, type LatticeAppContext } from './app-context';
 import CatalogDrawer from './extensions/CatalogDrawer.vue';
 import type { CatalogModule, ExtensionModuleDescriptor } from './extensions/catalog';
 import { ExtensionCatalog } from './extensions/catalog';
 import type { Context } from './extensions/contracts';
-import { LATTICE_CONTEXTS } from './extensions/contracts';
+import { LATTICE_CONTEXTS, LATTICE_INTENTS } from './extensions/contracts';
 import { ExtensionTelemetryBus } from './extensions/telemetry-bus';
 import { Fdc3Adapter } from './interop/adapter';
+import { Fdc3WebGateway } from './interop/fdc3-web/gateway';
+import {
+  EMPTY_INTEROP_POLICY,
+  INTEROP_DIRECTORY_PATH,
+  InteropPolicyClient,
+  type InteropHostPolicy,
+} from './interop/fdc3-web/policy';
+import { isApprovedFdc3App } from './interop/fdc3-web/identity';
+import { FINOS_DIRECTORY_URL, FinosDirectoryClient } from './interop/directory';
 import { LatticeInteropHub } from './interop/hub';
+import { InteropJournal } from './interop/journal';
+import { InteropEvidencePublisher } from './interop/evidence-publisher';
+import { toAppProvidableMetadata } from './interop/metadata';
+import { currentDashboardOrigin } from './interop/remote-url';
+import { MarketsStore } from './markets/store';
 import { QueryClient } from './query/client';
 import { TracesClient } from './query/traces';
+import { SignalClient } from './signal/client';
 import { parseDeepLinks } from './shell/deeplinks';
-import GlobalToolbar from './shell/GlobalToolbar.vue';
 import AppearanceStudio from './shell/AppearanceStudio.vue';
+import GlobalToolbar from './shell/GlobalToolbar.vue';
 import ShellChrome from './shell/ShellChrome.vue';
 import WorkspaceDock from './shell/WorkspaceDock.vue';
 import type { WorkspaceAction } from './shell/workspace-actions';
@@ -23,56 +38,99 @@ import { installTickerDiagnostics, tickerEngine } from './ticker/engine';
 import { createTimeContextStore } from './time/context';
 import { TelemetryFeed } from './telemetry/feed';
 import { SummaryStore } from './telemetry/summary';
-import { MODULE_TYPES, type ModuleType } from './workspace/schema';
+import {
+  openExecutionChainInvestigation,
+  readLatticeTraceId,
+} from './interop/inspect-execution-chain';
+import { getNpilotBridge, installNpilotAgentApi } from './npilot/bridge';
+import { buildNpilotContextSnapshot } from './npilot/snapshot';
+import { isRemoteAppDescriptor, MODULE_TYPES, type ModuleType } from './workspace/schema';
+import { loadWorkspacePreset, type WorkspacePreset } from './workspace/presets';
+import { LATTICE_VERSION } from './version';
 
 const props = defineProps<{ context?: LatticeAppContext }>();
 
-function createContext(): LatticeAppContext {
+function createContext(
+  dockRef: Ref<InstanceType<typeof WorkspaceDock> | null>,
+): LatticeAppContext {
   const query = new QueryClient();
   const feed = new TelemetryFeed({ queryClient: query });
+  const interopJournal = new InteropJournal();
+  const interopEvidence = new InteropEvidencePublisher({ journal: interopJournal });
+  const interopHub = new LatticeInteropHub({ journal: interopJournal });
+  const markets = new MarketsStore();
+  markets.attach(interopHub);
+  const extensions = new ExtensionCatalog();
+  const interopPolicy = new InteropPolicyClient();
+  let hostPolicy: InteropHostPolicy = EMPTY_INTEROP_POLICY;
+  const fdc3Gateway = new Fdc3WebGateway({
+    hub: interopHub,
+    localDirectory: () => extensions.directoryApps(),
+    policy: () => hostPolicy,
+    openApproved: (app) => {
+      const target = dockRef.value;
+      if (target === null) throw new Error('workspace is not ready');
+      target.openFdc3App(app);
+    },
+    closeApproved: (instanceId) => {
+      dockRef.value?.closeFdc3App(instanceId);
+    },
+    openLocal: async (appId) => {
+      await interopHub.openApp(appId);
+    },
+    messageTarget: typeof window !== 'undefined' ? window : null,
+    providerVersion: LATTICE_VERSION,
+  });
+  void interopPolicy.load().then((next) => {
+    hostPolicy = next;
+    fdc3Gateway.setPolicy(next);
+  });
   return {
     feed,
     summary: new SummaryStore(),
     query,
     traces: new TracesClient(),
+    signal: new SignalClient(),
     interop: new Fdc3Adapter(),
-    interopHub: new LatticeInteropHub(),
+    interopHub,
+    interopJournal,
+    interopEvidence,
+    finosDirectory: new FinosDirectoryClient({
+      url: INTEROP_DIRECTORY_PATH,
+      fallbackUrl: FINOS_DIRECTORY_URL,
+      dashboardOrigin: currentDashboardOrigin(),
+    }),
+    interopPolicy,
+    fdc3Gateway,
+    markets,
     investigation: new InvestigationStore(),
-    extensions: new ExtensionCatalog(),
+    extensions,
     extensionTelemetry: new ExtensionTelemetryBus(feed),
   };
-}
-
-function readTraceId(context: Context): string | null {
-  const direct = context['traceId'] ?? context['trace_id'];
-  if (typeof direct === 'string' && direct.trim().length > 0) return direct.trim();
-  const id = context['id'];
-  if (id !== null && typeof id === 'object' && !Array.isArray(id)) {
-    const nested = (id as Record<string, unknown>)['traceId'] ?? (id as Record<string, unknown>)['trace_id'];
-    if (typeof nested === 'string' && nested.trim().length > 0) return nested.trim();
-  }
-  return null;
 }
 
 const deepLinks =
   typeof window === 'undefined' ? parseDeepLinks('') : parseDeepLinks(window.location.search);
 const ownsContext = props.context === undefined;
-const context = props.context ?? createContext();
+const dock = ref<InstanceType<typeof WorkspaceDock> | null>(null);
+const context = props.context ?? createContext(dock);
 const timeContext = createTimeContextStore({ hub: context.interopHub });
 const embed = deepLinks.embed;
 provide(APP_CONTEXT_KEY, context);
 provide(TIME_CONTEXT_KEY, timeContext);
 
-const dock = ref<InstanceType<typeof WorkspaceDock> | null>(null);
 const catalogOpen = ref(false);
 const appearanceOpen = ref(false);
+const workspacePreset = ref<WorkspacePreset>(loadWorkspacePreset());
 let unsubscribeFocus: (() => void) | null = null;
 let unsubscribeExternalContext: (() => void) | null = null;
+let unsubscribeExternalIntent: (() => void) | null = null;
 let unsubscribeHubTrace: (() => void) | null = null;
 let stopTraceWatch: (() => void) | null = null;
 let stopCatalogWatch: (() => void) | null = null;
 let moduleSdk: NaiLatticeSdkV1 | null = null;
 let uninstallTickerDiagnostics: (() => void) | null = null;
+let uninstallNpilotApi: (() => void) | null = null;
 const builtinAppCleanups: Array<() => void> = [];
 const extensionAppOpeners = new Map<string, () => void>();
 
@@ -109,32 +167,72 @@ function registerInteropApps(): void {
   const hub = context.interopHub;
   if (hub === undefined) return;
   hub.setDirectoryProvider(() => context.extensions?.directoryApps() ?? []);
-  hub.setExternalBroadcast((incoming) => {
-    void context.interop.raiseAny(incoming as unknown as Context);
+  hub.setExternalBroadcast((incoming, metadata) => {
+    void context.interop.raiseAny(incoming, metadata);
   });
 
+  const MARKET_INTENTS = new Set<string>([
+    LATTICE_INTENTS.viewChart,
+    LATTICE_INTENTS.viewInstrument,
+    LATTICE_INTENTS.viewNews,
+    LATTICE_INTENTS.viewQuote,
+    LATTICE_INTENTS.viewResearch,
+    LATTICE_INTENTS.researchInstrument,
+  ]);
+
   // Built-in modules participate in the same app directory as extensions: an
-  // installed module can raise InspectTrace/InspectExecutionChain and the shell
-  // resolves it to the corresponding Dockview panel.
+  // installed module can raise InspectTrace/InspectExecutionChain or a standard
+  // market intent and the shell resolves it to the corresponding panel.
   for (const moduleType of MODULE_TYPES as readonly ModuleType[]) {
     const appId = `nai.lattice.${moduleType}`;
+    if (moduleType === 'remote-app') {
+      builtinAppCleanups.push(
+        hub.registerOpener(appId, (incoming) => openRemoteAppFromContext(incoming)),
+      );
+    } else if (moduleType === 'fdc3-app') {
+      builtinAppCleanups.push(
+        hub.registerOpener(appId, (incoming) => openFdc3AppFromContext(incoming)),
+      );
+    } else {
+      builtinAppCleanups.push(
+        hub.registerOpener(appId, () => {
+          dock.value?.activateModule(moduleType);
+        }),
+      );
+    }
     builtinAppCleanups.push(
-      hub.registerOpener(appId, () => {
-        dock.value?.activateModule(moduleType);
-      }),
-    );
-    builtinAppCleanups.push(
-      hub.registerIntentHandler(appId, (intent, incoming) => {
-        if (intent === 'ShowResourceUtilization') {
+      hub.registerIntentHandler(appId, (intent, incoming, metadata) => {
+        if (intent === LATTICE_INTENTS.showResourceUtilization) {
           context.investigation.requestPanel('host');
           return;
         }
-        if (intent === 'InspectTrace' || intent === 'InspectExecutionChain') {
-          const traceId = readTraceId(incoming);
+        if (intent === LATTICE_INTENTS.inspectExecutionChain) {
+          return openExecutionChainInvestigation(incoming, {
+            investigation: context.investigation,
+            traces: context.traces,
+          });
+        }
+        if (intent === LATTICE_INTENTS.inspectTrace) {
+          const traceId = readLatticeTraceId(incoming);
           if (traceId !== null) context.investigation.setTrace(traceId);
-          context.investigation.requestPanel(
-            intent === 'InspectExecutionChain' ? 'execution-chain' : 'traces',
-          );
+          context.investigation.requestPanel('traces');
+          return;
+        }
+        if (MARKET_INTENTS.has(intent)) {
+          context.markets?.selectFromContext(incoming, metadata ?? null);
+          try {
+            hub.broadcast(incoming, {
+              origin: 'shell',
+              source: metadata?.source ?? { appId: 'nai.lattice.shell' },
+              ...(metadata !== null && metadata !== undefined
+                ? { metadata: { traceId: metadata.traceId } }
+                : {}),
+            });
+          } catch {
+            // A malformed external context is rejected locally.
+          }
+          context.investigation.requestPanel(moduleType);
+          return incoming;
         }
       }),
     );
@@ -144,8 +242,22 @@ function registerInteropApps(): void {
     context.investigation.setTrace(traceId);
     context.investigation.requestPanel('traces');
   });
-  unsubscribeExternalContext = context.interop.onContext((incoming) => {
-    hub.receiveExternal(incoming);
+  unsubscribeExternalContext = context.interop.onContext((incoming, metadata) => {
+    hub.receiveExternal(incoming, metadata);
+  });
+  unsubscribeExternalIntent = context.interop.onIntent((intent, incoming, metadata) => {
+    const source = metadata?.source ?? { appId: 'fdc3.external-agent' };
+    void hub
+      .raiseIntent(intent, incoming, undefined, {
+        source,
+        ...(metadata !== null && metadata !== undefined
+          ? { metadata: toAppProvidableMetadata(metadata) }
+          : {}),
+        direction: 'inbound',
+      })
+      .catch(() => {
+        // No local app handles this intent; the external agent reports it.
+      });
   });
   stopCatalogWatch = watch(
     () => context.extensions?.extensions.value,
@@ -167,6 +279,16 @@ function onCatalogOpenModule(module: CatalogModule): void {
       return;
     }
   }
+  catalogOpen.value = false;
+}
+
+/** Catalog rows hand the pointer gesture to the dock so the drop lands live. */
+function onCatalogDragModule(module: CatalogModule, event: PointerEvent): void {
+  dock.value?.beginModuleDrag(module, event);
+}
+
+/** Close the catalog once the gesture becomes a drag: the workspace is the target. */
+function onModuleDragStart(): void {
   catalogOpen.value = false;
 }
 
@@ -200,6 +322,55 @@ function onWorkspaceAction(action: WorkspaceAction): void {
   dock.value?.perform(action);
 }
 
+function switchWorkspacePreset(next: WorkspacePreset): void {
+  dock.value?.switchPreset(next);
+}
+
+function openRemoteAppFromContext(incoming: Context | null | undefined): void {
+  const target = dock.value;
+  if (target === null) throw new Error('workspace is not ready');
+  if (incoming === null || incoming === undefined) {
+    target.activateModule('interop-directory');
+    return;
+  }
+  if (incoming.type !== LATTICE_CONTEXTS.remoteApp) {
+    throw new Error('remote app context is invalid');
+  }
+  const descriptor = {
+    appId: incoming['appId'],
+    title: incoming['title'],
+    url: incoming['url'],
+    origin: incoming['origin'],
+  };
+  if (!isRemoteAppDescriptor(descriptor)) {
+    throw new Error('remote app descriptor failed validation');
+  }
+  target.openRemoteApp(descriptor);
+}
+
+function openFdc3AppFromContext(incoming: Context | null | undefined): void {
+  const target = dock.value;
+  if (target === null) throw new Error('workspace is not ready');
+  if (incoming === null || incoming === undefined) {
+    target.activateModule('interop-directory');
+    return;
+  }
+  if (incoming.type !== LATTICE_CONTEXTS.fdc3App) {
+    throw new Error('approved FDC3 app context is invalid');
+  }
+  const descriptor = {
+    appId: incoming['appId'],
+    title: incoming['title'],
+    url: incoming['url'],
+    origin: incoming['origin'],
+    instanceId: incoming['instanceId'],
+  };
+  if (!isApprovedFdc3App(descriptor)) {
+    throw new Error('approved FDC3 app descriptor failed validation');
+  }
+  target.openFdc3App(descriptor);
+}
+
 function isTickerTypingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
@@ -222,6 +393,21 @@ onMounted(() => {
   uninstallTickerDiagnostics = installTickerDiagnostics();
   if (typeof window !== 'undefined') window.addEventListener('keydown', onTickerKeydown);
   registerInteropApps();
+  if (getNpilotBridge() !== null) {
+    const markets = context.markets;
+    uninstallNpilotApi = installNpilotAgentApi(
+      context.interopHub,
+      () =>
+        buildNpilotContextSnapshot({
+          selected: markets?.selected.value ?? '',
+          selectedName: markets?.selectedName.value ?? null,
+          selectionMeta: markets?.selectionMeta.value ?? null,
+          providerMeta: markets?.quotesMeta.value ?? null,
+          hub: context.interopHub,
+        }),
+      typeof window !== 'undefined' ? window : globalThis,
+    );
+  }
   applyDeepLinks();
   unsubscribeFocus = context.interop.onFocusTrace((traceId) => {
     context.investigation.setTrace(traceId);
@@ -264,6 +450,10 @@ onBeforeUnmount(() => {
     uninstallTickerDiagnostics();
     uninstallTickerDiagnostics = null;
   }
+  if (uninstallNpilotApi !== null) {
+    uninstallNpilotApi();
+    uninstallNpilotApi = null;
+  }
   if (unsubscribeFocus !== null) {
     unsubscribeFocus();
     unsubscribeFocus = null;
@@ -271,6 +461,10 @@ onBeforeUnmount(() => {
   if (unsubscribeExternalContext !== null) {
     unsubscribeExternalContext();
     unsubscribeExternalContext = null;
+  }
+  if (unsubscribeExternalIntent !== null) {
+    unsubscribeExternalIntent();
+    unsubscribeExternalIntent = null;
   }
   if (unsubscribeHubTrace !== null) {
     unsubscribeHubTrace();
@@ -290,6 +484,8 @@ onBeforeUnmount(() => {
   if (ownsContext) {
     context.extensions?.dispose();
     context.extensionTelemetry?.dispose();
+    context.interopEvidence?.dispose();
+    context.markets?.dispose();
     context.feed.dispose();
     context.summary.dispose();
     context.interop.dispose();
@@ -301,18 +497,26 @@ onBeforeUnmount(() => {
   <div class="lattice-app" :class="{ 'lattice-app--embed': embed }">
     <ShellChrome
       v-if="!embed"
+      :preset="workspacePreset"
       @action="onWorkspaceAction"
       @catalog="catalogOpen = true"
       @appearance="appearanceOpen = true"
+      @preset="switchWorkspacePreset"
     />
     <GlobalToolbar v-if="!embed" />
     <main class="lattice-workspace" aria-label="NAI Lattice workspace">
-      <WorkspaceDock ref="dock" />
+      <WorkspaceDock
+        ref="dock"
+        :initial-preset="workspacePreset"
+        @module-drag-start="onModuleDragStart"
+        @preset-change="workspacePreset = $event"
+      />
     </main>
     <CatalogDrawer
       :open="catalogOpen"
       @close="catalogOpen = false"
       @open-module="onCatalogOpenModule"
+      @drag-module="onCatalogDragModule"
     />
     <AppearanceStudio v-if="!embed" :open="appearanceOpen" @close="appearanceOpen = false" />
   </div>

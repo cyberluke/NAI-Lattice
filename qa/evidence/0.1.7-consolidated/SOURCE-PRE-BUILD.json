@@ -1,0 +1,1305 @@
+{
+  "schema": 1,
+  "capturedAt": "2026-11-26T13:38:45.3695121Z",
+  "head": "682262050dcbb63c5abf305cb7ae211cbce853e3",
+  "describe": "6822620-dirty",
+  "statusEntries": 164,
+  "trackedChanged": 84,
+  "untracked": 215,
+  "toolchain": {
+    "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+    "cargo": "cargo 1.99.1 (5f94df478 2026-08-27)",
+    "node": "v22.23.2",
+    "npm": "10.9.8",
+    "dotnet": "11.0.100-rc.3.26522.148"
+  },
+  "oldCandidate": {
+    "path": "dist/0.1.7",
+    "version": "0.1.7",
+    "sourceCommit": "2fd8e2c05ccd8c75cca9cbd66c106dc49dd56211",
+    "note": "baseline candidate, release blocked; different bytes from consolidated 0.1.7",
+    "deliverySha256": "b74d298b6de14789ae21f1d57ec09860d78dae213bc14670360ff1842011b199"
+  },
+  "lusi": {
+    "path": "D:\\_SATIN_AI\\LUSI-public-release\\extensions\\nai.lusi.engine\\1.1.2",
+    "gitHead": "0fb637343c3e02d44826fd0e3497cb5f8bb5e667",
+    "version": "1.1.2"
+  },
+  "files": [
+    {
+      "path": "Cargo.lock",
+      "bytes": 111357,
+      "sha256": "2d97cede9da9c99b7b31892932a2ddf88d923dae103c0c1781acfcd5b286f539"
+    },
+    {
+      "path": "apps/nai-fabric-host/Cargo.toml",
+      "bytes": 2448,
+      "sha256": "ef158bacc5e1966dce1867e52a2383ddee475820494f8c5d0e42dad31bf8d90d"
+    },
+    {
+      "path": "apps/nai-fabric-host/build.rs",
+      "bytes": 18895,
+      "sha256": "0de1b4052b78cc8ff2704719ed0ba824b343c6bc61d63b00094392c8936159f1"
+    },
+    {
+      "path": "apps/nai-fabric-host/src/activation.rs",
+      "bytes": 142158,
+      "sha256": "4205d81be22d9c23a545e3ecd2043049956797baf601533b2c85df8d3e4890fb"
+    },
+    {
+      "path": "apps/nai-fabric-host/src/convoy_a.rs",
+      "bytes": 18987,
+      "sha256": "8dd057d0ed8f36408cd12d78430cccfe5a1e07398ae9bf8113cf872b6e6a8f3d"
+    },
+    {
+      "path": "apps/nai-fabric-host/src/dashboard_ui.rs",
+      "bytes": 46158,
+      "sha256": "b5d3dfd6e581d7f27f331b78171a48fe691f00f3423d2bf94e83d2f2bc3429f4"
+    },
+    {
+      "path": "apps/nai-fabric-host/src/endpoints.rs",
+      "bytes": 14494,
+      "sha256": "558ffd4f309fdac34601ecea148126ee50cf8db72bf6c7306d750c1df22a62a0"
+    },
+    {
+      "path": "apps/nai-fabric-host/src/gastown_orto.rs",
+      "bytes": 197369,
+      "sha256": "d358c09453a1cb6985a63116bb5e383801dbd7172364f5b52b339cbec043317d"
+    },
+    {
+      "path": "apps/nai-fabric-host/src/host_metrics.rs",
+      "bytes": 89787,
+      "sha256": "f7a329c2f3ca059c14a142b41bc5943c7249d821cd2b5c4ba9ea2e8092a76e16"
+    },
+    {
+      "path": "apps/nai-fabric-host/src/inquisitor.rs",
+      "bytes": 116041,
+      "sha256": "2300e0f3786a8b81d345ff18756cb8f19573293718b10b39e9822e170b6602d4"
+    },
+    {
+      "path": "apps/nai-fabric-host/src/lattice_assets.rs",
+      "bytes": 9385,
+      "sha256": "ecd083bfd72f2723de7dbb25ec4c96d5c00c87ff8bdfb20a07a693eae8c9792a"
+    },
+    {
+      "path": "apps/nai-fabric-host/src/lattice_broker.rs",
+      "bytes": 33595,
+      "sha256": "ee6c613d275b04e4c4ac351fbcb9438f4e126d8dd105c74392884dfc9fa3956f"
+    },
+    {
+      "path": "apps/nai-fabric-host/src/lattice_dashboard.rs",
+      "bytes": 51206,
+      "sha256": "367c148a032e1e6c598c55e88d95c3186d1bc4f684708c6d5bc2e9ad69eac983"
+    },
+    {
+      "path": "apps/nai-fabric-host/src/lattice_extensions.rs",
+      "bytes": 73354,
+      "sha256": "898d9a24161150095c68e09020d3bcadae7bf0feb93001d0f4c848a07890a4c1"
+    },
+    {
+      "path": "apps/nai-fabric-host/src/lattice_query.rs",
+      "bytes": 98307,
+      "sha256": "17e0f3cf86aedd75a1acb542b8bc0f655e8c13d3f2faad8620292f4326408184"
+    },
+    {
+      "path": "apps/nai-fabric-host/src/lattice_trace_graph.rs",
+      "bytes": 49526,
+      "sha256": "3fe0cb01429ee110b909cf7335c749dfb5ae2d55b3a50514eba9bf629bf3b46b"
+    },
+    {
+      "path": "apps/nai-fabric-host/src/main.rs",
+      "bytes": 95909,
+      "sha256": "9e319a0ef61d940d3cf5f7ea1cfe93efe33fe5cd90900ff62786aac2c4551212"
+    },
+    {
+      "path": "apps/nai-fabric-host/src/naf_json_bridge.rs",
+      "bytes": 9446,
+      "sha256": "114d933e5f7e5b8e633c7c0bff72cfcc31e34b2669e2fcd1b8d6db6832fe2582"
+    },
+    {
+      "path": "apps/nai-fabric-host/src/naf_server.rs",
+      "bytes": 8813,
+      "sha256": "a834aa965228d9892fb0c4803f6c5d8ebda354547463dd926d7cb437ec5e0787"
+    },
+    {
+      "path": "apps/nai-fabric-host/src/notifications.rs",
+      "bytes": 13719,
+      "sha256": "66ad635e388979091831d915019d15bba10f67ac124df14bfee5485ad487416b"
+    },
+    {
+      "path": "apps/nai-fabric-host/src/project.rs",
+      "bytes": 22834,
+      "sha256": "9bb05fd984d0c0fa0e449a47df4b730e4e635994bf5b57c56b67d3d2b1a4031a"
+    },
+    {
+      "path": "apps/nai-fabric-host/src/recall.rs",
+      "bytes": 6241,
+      "sha256": "1e12a3b18a6b9f54b281b8f8c7ccd346c1bbab0101dd57591d2b4c6462b441b5"
+    },
+    {
+      "path": "apps/nai-fabric-host/src/release.rs",
+      "bytes": 22277,
+      "sha256": "c807ec37740d5a116ba4dc3586ef81a269b2ecfe0c41d28b18b3d155cc613ee1"
+    },
+    {
+      "path": "apps/nai-fabric-host/src/topology.rs",
+      "bytes": 15634,
+      "sha256": "7cca57113a6187f1329de16684193291b4c2b52b44730bb00517b926a6c98b81"
+    },
+    {
+      "path": "apps/nai-fabric-host/src/win_acl.rs",
+      "bytes": 14935,
+      "sha256": "acf596b671de84d0a8bbd4b74b68811d24ca158711f8d84adf08a38ebaa7ceda"
+    },
+    {
+      "path": "crates/lattice-graph/Cargo.toml",
+      "bytes": 622,
+      "sha256": "ef85dd8879f9020b10159a43c019f6624cbacff55c9343894a00bc8f122bdeeb"
+    },
+    {
+      "path": "crates/lattice-graph/src/lib.rs",
+      "bytes": 54039,
+      "sha256": "c0ea1e7d37b5849faf6800d595b505b3e33578ffec60beb661f238b89c16089d"
+    },
+    {
+      "path": "crates/lattice-hotstore-surrealkv/src/lib.rs",
+      "bytes": 17604,
+      "sha256": "b75203c1226ff6a191647e4311e624535b4bdceb978104245ee003bdba5d6fa7"
+    },
+    {
+      "path": "crates/lattice-hotstore-surrealkv/tests/hotstore.rs",
+      "bytes": 6445,
+      "sha256": "95a77a7b04911a1e3b0b283505aab1feaa847275853797d48c19fef7af2e3c60"
+    },
+    {
+      "path": "crates/lattice-ledger/Cargo.toml",
+      "bytes": 920,
+      "sha256": "bee0d20792b16982af51325b1cd7d16579d445f28150fd476d24e2b7789e5b13"
+    },
+    {
+      "path": "crates/lattice-ledger/src/multi_dim.rs",
+      "bytes": 59993,
+      "sha256": "2c34fac84b02aa21f97de757cfb0f567e7c103c7603a67bb5c577f58914ed3e9"
+    },
+    {
+      "path": "crates/lattice-ledger/src/temporal_journal.rs",
+      "bytes": 10976,
+      "sha256": "fb890ae4f56d0134725bf8bd351a88049dcf005c848d2630f2bb9e370a0cc796"
+    },
+    {
+      "path": "crates/lattice-runtime/Cargo.toml",
+      "bytes": 1367,
+      "sha256": "cc8f499d075a6ef41ae24580124952b40573150abd652614b8d5cfd052bc6f19"
+    },
+    {
+      "path": "crates/lattice-runtime/src/lib.rs",
+      "bytes": 113397,
+      "sha256": "326814cf54028c0ff36ed6030e03641ac39dc0923056ecae3c1174d0fb28b132"
+    },
+    {
+      "path": "docs/DASHBOARD_API.md",
+      "bytes": 30482,
+      "sha256": "7fd8d98d232a9bb5635048d3bdcfe742120e976428dd35f31a89a895c11f8c18"
+    },
+    {
+      "path": "docs/INTEROP-FDC3.md",
+      "bytes": 43623,
+      "sha256": "c67a9764ff33b8a8c60fe31fc96d249c68852eac6f4401b6faf5b852cbf6f08b"
+    },
+    {
+      "path": "docs/LIFECYCLE.md",
+      "bytes": 19667,
+      "sha256": "5d1763652271b07dc1de89deedd7e3d7eb32ef63efd321377b55eecc2f8be6d9"
+    },
+    {
+      "path": "docs/MODULE-EXTENSION-CONTRACT.md",
+      "bytes": 25004,
+      "sha256": "3e948da8201465cf67d6019daf24a62644c0b2132b9d8e42a9cec1240c01f241"
+    },
+    {
+      "path": "package-lock.json",
+      "bytes": 112053,
+      "sha256": "f342634846ecf7a8be0b14d8055893d40f9ad65baae7d7ddb5b3e79774285e21"
+    },
+    {
+      "path": "packages/lattice-dashboard/package.json",
+      "bytes": 955,
+      "sha256": "42c6b2133ab6f7ade7d0b8e7fda44f85880a4fa2e1dd4d40e90d0c7d7c7bcc9f"
+    },
+    {
+      "path": "packages/lattice-dashboard/public/popout.html",
+      "bytes": 1762,
+      "sha256": "0244ecc134750d7c7cc64d6885e7d6a0b35fcef58d3cc162b12d9500500b475e"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/App.vue",
+      "bytes": 19446,
+      "sha256": "4503db41297ac59fd90120a93c2d5a5abdd9d25e32640e00c0206d93ef33f1ff"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/app-context.ts",
+      "bytes": 3072,
+      "sha256": "7235fc2f474f4139c323f1956d31307009483894792295078de7ec088a1bd688"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/charts/echarts.ts",
+      "bytes": 1088,
+      "sha256": "c0a9476390f87945b9b4bcaf5196e8daa60002d27f4c4f4a10965e123ed4abc5"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/charts/palette.ts",
+      "bytes": 1940,
+      "sha256": "23a24584faa3dfc55f64d56b6164860637af11a3885332db3c899ded1f260344"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/extensions/CatalogDrawer.vue",
+      "bytes": 25134,
+      "sha256": "01639fe67bc75528ab36aadfe38b52adc37e319cee31a6037fa869eb653dbcad"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/extensions/ExtensionPanel.vue",
+      "bytes": 19681,
+      "sha256": "20b3545e415098e32dbd25c444f4571b123a1ffd697f51f03a230f519f73188f"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/extensions/bridge.ts",
+      "bytes": 33984,
+      "sha256": "a25fb9e3d66a97fda9cc67397faddd40c0309bdf0aa50cab55330116ab3318f3"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/extensions/catalog.ts",
+      "bytes": 27512,
+      "sha256": "11af390e6ddf7781ababe3df8ee1c15b4383395a1ef9108e1be67c8144c8607f"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/extensions/contracts.ts",
+      "bytes": 7804,
+      "sha256": "7e4f3a5a2eebe7c7f855196ebbde5c991f58e2a3b2c3715427ce04bb09e86de7"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/extensions/manifest.ts",
+      "bytes": 27485,
+      "sha256": "df0016d614329741ae6f4ba9be0256ca5378eaf61dacfe718ee0533e6d210d60"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/extensions/protocol.ts",
+      "bytes": 11039,
+      "sha256": "564ecde3ca0fe2d7912598a35d8130bb68dbe6e6c52759e38977580469c3f722"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/host/host-metrics.ts",
+      "bytes": 23665,
+      "sha256": "f65a9037fe744b6037eebe177013eb3c4db46e7deed33687dee3f441699be0bb"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/interop/adapter.ts",
+      "bytes": 21456,
+      "sha256": "724500aceb5bc245868b1a85729823f7a5b961c48a70a38fcbf8089a46c1a8df"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/interop/hub.ts",
+      "bytes": 24636,
+      "sha256": "07342f22e8f207baf701b7eb6c147ec9d87d83ef036626fa672f322f97f14a63"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/main.ts",
+      "bytes": 480,
+      "sha256": "d7122a170b112f91f2df4a80e0431a027fd6e543f61991584349e96715ce7fe5"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/modules/host/HostPanel.vue",
+      "bytes": 33599,
+      "sha256": "48369a1cfc886a9cc4d2a213d134c6f258c128e8d215785fe1bc2181561b8b94"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/modules/inspector/RecordInspector.vue",
+      "bytes": 11895,
+      "sha256": "f0bc3b45255ca8a5262598f5e26ecc615e728f8ac08217b14a3670a5d0ec97f0"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/modules/log-tail/LogTail.vue",
+      "bytes": 34301,
+      "sha256": "8c3c383c72d3e4437947af4ebd0cd27b39c773aeed0419b624192aacba1d17db"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/query/traces.ts",
+      "bytes": 24735,
+      "sha256": "899795219455d359c62ca2862ec4a7eb1ae2e609af770d482ccad48281257ce9"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/shell/GlobalToolbar.vue",
+      "bytes": 14667,
+      "sha256": "da7e9f58bc3cf7c64a914283874e10a523aebd439686490b80a61e5b64225807"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/shell/PanelHost.vue",
+      "bytes": 3541,
+      "sha256": "3fd7a2d02f30c21564ec98c1e061aa48780f3b46f64bb208eab72edc1e83a4ec"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/shell/ShellChrome.vue",
+      "bytes": 28235,
+      "sha256": "ae8b52135394c0711afd1d80f0deba3e0d1241c609b0bd01472fe1b7342d5181"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/shell/WorkspaceDock.vue",
+      "bytes": 48179,
+      "sha256": "1f710d5f870133f8ddc761533507cff4201b2d89e4f6e5b73863db24a695087c"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/shell/registry.ts",
+      "bytes": 2380,
+      "sha256": "dd00f05bc57ee05e5e1554f5c5b3c6d4951c56c01d6c39d587cbee3ce7d39f1d"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/theme/base.css",
+      "bytes": 4944,
+      "sha256": "5fa138355268732c3bbdafa71bd1ac50763d76471912b5b2b74afbf2cae75491"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/theme/dockview-nai.css",
+      "bytes": 8192,
+      "sha256": "cf8a3d72f97027dc10ea6348d6e7796c2988ef19dc5b80602607e668ee5b302a"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/theme/tokens.css",
+      "bytes": 5262,
+      "sha256": "99b9749c0f14b9889140d003d7057d75cde36b5f234e18426e69347f25b9eec7"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/workspace/schema.ts",
+      "bytes": 11416,
+      "sha256": "16c1dfc72de197c6e76b3fdacbaea10e8f9015ab541e240405a135ffc33d1e4f"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/workspace/store.ts",
+      "bytes": 3581,
+      "sha256": "d60d9ed96484421cc38e0dc8b5e9777682e2b3853e49640a2e9dfbeca6cc1912"
+    },
+    {
+      "path": "packages/lattice-dashboard/tests/catalog-drawer.test.ts",
+      "bytes": 2790,
+      "sha256": "5f0bf8c35e66a94c5d4a05c2d5941a1e7a889daf40fd434581f27400d3019e24"
+    },
+    {
+      "path": "packages/lattice-dashboard/tests/extensions.test.ts",
+      "bytes": 37200,
+      "sha256": "eacccfb8552d7d5df1ccec0f6c15ccf8f0a1cc1ee141753daf1c7bb5713f1a30"
+    },
+    {
+      "path": "packages/lattice-dashboard/tests/host-metrics.test.ts",
+      "bytes": 13816,
+      "sha256": "52416f7965df632644b3701e3c6f59c1d9270143921598231068db96bb217847"
+    },
+    {
+      "path": "packages/lattice-dashboard/tests/host-panel.test.ts",
+      "bytes": 16463,
+      "sha256": "fb5a4ae2c65a2d00208e58091fd4fb2743fe04b292cc8b19268f6ed58eea474f"
+    },
+    {
+      "path": "packages/lattice-dashboard/tests/panels.test.ts",
+      "bytes": 2640,
+      "sha256": "502a10d39a937d8aa38ef61a3888ea3ce256ef5145bce66191b1152887325f0f"
+    },
+    {
+      "path": "packages/lattice-dashboard/tests/shell-controls.test.ts",
+      "bytes": 6970,
+      "sha256": "5db463e15ed98107d282f4a85cf3d0420c4ab9fc4ceb6bc47069e14e8c6af1fe"
+    },
+    {
+      "path": "packages/lattice-dashboard/tests/shell-mount.test.ts",
+      "bytes": 15870,
+      "sha256": "2aaa2331ed287e0d1727fa9ad6d80d3e53b083880f8a8340cf9926e5e4994541"
+    },
+    {
+      "path": "packages/lattice-dashboard/tests/topology.test.ts",
+      "bytes": 9236,
+      "sha256": "e88080affc79f6cfd05ec085897825d928c927768e5b74c7add7f657d7c8c430"
+    },
+    {
+      "path": "packages/lattice-dashboard/vite.config.ts",
+      "bytes": 1590,
+      "sha256": "f38db7d30c638108e154a33eadf531c6b52a144265bcb72e9d0558462a58567d"
+    },
+    {
+      "path": "packages/lattice-extension-sdk/nai-module-sdk.v1.js",
+      "bytes": 16764,
+      "sha256": "a3555dfc93ee7c3d4e1d4cf89433a5ba1a0b10eb76519946ee1c503cc3619bd5"
+    },
+    {
+      "path": "scripts/qa/cdp.mjs",
+      "bytes": 16895,
+      "sha256": "57dd6b2a3949cf53547afb39f22d44f75f27f09a4633f121bbd1a9ef63c0ed66"
+    },
+    {
+      "path": "scripts/qa/run-extensions-qa.ps1",
+      "bytes": 1904,
+      "sha256": "e82534235b395926c77d8d6c87363397a158b0a611611008bcb3c755cd805071"
+    },
+    {
+      "path": "tools/webview2-smoke/Program.cs",
+      "bytes": 74958,
+      "sha256": "9c7c2bea87e80e9e9d54158a85d8c0217a00d613d0d6c90a14567d33b931e3d2"
+    },
+    {
+      "path": "tools/webview2-smoke/WebView2Smoke.csproj",
+      "bytes": 1448,
+      "sha256": "7f7baffca2680441c9d6ff0d84bf6437a601d2b2c72f6d875dffd24b4521a95d"
+    },
+    {
+      "path": "apps/nai-fabric-host/scripts/host-device-inventory.ps1",
+      "bytes": 5810,
+      "sha256": "2fb80fb105f9a0f14f4ecc23d526ea8cdb275428afd6e88a4185e17e7866f099"
+    },
+    {
+      "path": "apps/nai-fabric-host/signal-renderer-pin.json",
+      "bytes": 6220,
+      "sha256": "66b9809ec57f5c42de01f5b7d755a4a89c68716f9ed1cc7af39f6460e28d6ed2"
+    },
+    {
+      "path": "apps/nai-fabric-host/src/host_metrics/windows_telemetry.rs",
+      "bytes": 32037,
+      "sha256": "bcecab22e75a10ce24c8b9f65b240c500ebb26bd45a56d25803ef199f42f2f5f"
+    },
+    {
+      "path": "apps/nai-fabric-host/src/lattice_interop.rs",
+      "bytes": 22232,
+      "sha256": "7f8c8e25a6faedb5c2594edc24072259d261ab8dbce4bd378a5a71aaba91f438"
+    },
+    {
+      "path": "apps/nai-fabric-host/src/lattice_signal.rs",
+      "bytes": 111244,
+      "sha256": "df21e57b946b42a8655d9c7cfeb8275d4c8661d4dee2049c4366a2df63f1c6fe"
+    },
+    {
+      "path": "crates/lattice-graph/src/durable.rs",
+      "bytes": 22716,
+      "sha256": "282c9d7f7df45bfa94fc4008a79fc99df5ad08c49bb28f87703d47817faa6faa"
+    },
+    {
+      "path": "crates/lattice-graph/tests/durable.rs",
+      "bytes": 16037,
+      "sha256": "5f0b8e682df7c9fd0f58edb1cfb5fdd7657d72a4f6fc95714a6566efd1889fdd"
+    },
+    {
+      "path": "crates/lattice-graph/tests/scale_adversarial.rs",
+      "bytes": 8584,
+      "sha256": "a539f70bb6d858046da336d9ce82e1a0d87802622073ab140e34728dd71e0471"
+    },
+    {
+      "path": "crates/lattice-ledger/tests/scale_10m.rs",
+      "bytes": 8857,
+      "sha256": "6a3bb674c87d5083af97dd8ece719f6eaa4cacd8b1081079448252cc04fddf7b"
+    },
+    {
+      "path": "docs/CROSS-WINDOW-DOCKING.md",
+      "bytes": 4152,
+      "sha256": "7a9f0b3f172633021e5cb7b27415ecbe427d8bae38d2ebad147d36738cb4da16"
+    },
+    {
+      "path": "docs/DOCKING-ACCEPTANCE.md",
+      "bytes": 6104,
+      "sha256": "3102ca78cad7fbc44102e5bc7cf8247ca71f4ae5a646f57c6e254330c99bef45"
+    },
+    {
+      "path": "docs/NAI-SIGNAL-INTEGRATION.md",
+      "bytes": 13814,
+      "sha256": "561e0e0ca14e8d849cb6ef2d9a5ccefb12d2553a993fa858195aaee74c28a723"
+    },
+    {
+      "path": "extensions/drafts/nai.perspective.viewer/app.css",
+      "bytes": 4947,
+      "sha256": "4e15e4ef9ec02d9ac58e98e3f577ab8ed8879763a0a1a322b985260ee252b20e"
+    },
+    {
+      "path": "extensions/drafts/nai.perspective.viewer/HOST_CSP_PROPOSAL.md",
+      "bytes": 2948,
+      "sha256": "bf3ca9265fa15bd1ea3babeeb472a1a518575d8b981b4fa076ba683ed645e403"
+    },
+    {
+      "path": "extensions/drafts/nai.perspective.viewer/index.html",
+      "bytes": 2790,
+      "sha256": "776455d0fc354db8af61a80b3fac81ce0139acfc3993ccdb50d70d8e9e71d609"
+    },
+    {
+      "path": "extensions/drafts/nai.perspective.viewer/module.template.json",
+      "bytes": 2357,
+      "sha256": "8d1cecfe1188ac9a40443db3739539ba283e45217d3da52f21296ecbf26eaa49"
+    },
+    {
+      "path": "extensions/drafts/nai.perspective.viewer/README.md",
+      "bytes": 5026,
+      "sha256": "613d88bcbf92451432b896adf21400f1c8a5290381bbe67d0d13f2414517e521"
+    },
+    {
+      "path": "extensions/drafts/nai.perspective.viewer/viewer.js",
+      "bytes": 11042,
+      "sha256": "e4fbb1e4b11f9469c0562b51dc92e7f849a3efffeaf2139ede02f83ecc836098"
+    },
+    {
+      "path": "extensions/drafts/nai.perspective.viewer/scripts/stage-draft.ps1",
+      "bytes": 2638,
+      "sha256": "015476fbcd52fd4b2d5c1d99ed46d7570e6209564ed3f7d7ce028da9ed9c36ff"
+    },
+    {
+      "path": "extensions/drafts/nai.perspective.viewer/vendor/perspective/README.md",
+      "bytes": 1919,
+      "sha256": "41874bb7464080f369807469113d2e6767088e35e8517c028ebfc61173050547"
+    },
+    {
+      "path": "extensions/nai.beehive.runtime/1.0.2/app.css",
+      "bytes": 12851,
+      "sha256": "02e4da67cdf78121b6785d941ff5aa73731aba2c6a88d7763b81aa15cf47619a"
+    },
+    {
+      "path": "extensions/nai.beehive.runtime/1.0.2/app.js",
+      "bytes": 48421,
+      "sha256": "8ee75de7d706b3e551c5ddd6391fa927b618581c38b3a841911a7add550691ff"
+    },
+    {
+      "path": "extensions/nai.beehive.runtime/1.0.2/index.html",
+      "bytes": 4488,
+      "sha256": "28f578f9270af07b0718a276ea0080db5dbb60c51a35c28c2800c824ed507528"
+    },
+    {
+      "path": "extensions/nai.beehive.runtime/1.0.2/module-ticker.js",
+      "bytes": 6876,
+      "sha256": "d8b699f9fa1dcbf03b297bd965ac8217bbf834e490b8fb1145fa7477580075a3"
+    },
+    {
+      "path": "extensions/nai.beehive.runtime/1.0.2/module.json",
+      "bytes": 2722,
+      "sha256": "f86386ac9c850eff9fac7ab0f9e1bfcb5f55d0e109e3cbeda67c8b114d66c228"
+    },
+    {
+      "path": "extensions/nai.beehive.runtime/1.0.2/module.sig",
+      "bytes": 286,
+      "sha256": "07e25b806fce72cb44f9f27f3fffff435041ec15086d2db96b3931adcf7e0500"
+    },
+    {
+      "path": "extensions/nai.beehive.runtime/1.0.2/sdk.js",
+      "bytes": 13948,
+      "sha256": "991441f09df9578ef078d9c06ba4236b8dd7441f7350b7edcf3286fefd297e07"
+    },
+    {
+      "path": "extensions/nai.signal.connections/1.0.0/app.css",
+      "bytes": 9886,
+      "sha256": "c217fa414293075802dcc219bf785c79171f1d2d004e29b9c36a6a0204537603"
+    },
+    {
+      "path": "extensions/nai.signal.connections/1.0.0/index.html",
+      "bytes": 882,
+      "sha256": "a69d9e1b51e3b7906ad6c14cc5174ec7190bfd05d5446b9d6176659058c89e2b"
+    },
+    {
+      "path": "extensions/nai.signal.connections/1.0.0/module.json",
+      "bytes": 3123,
+      "sha256": "83ecafb0e34f9f2ab151c18ba283a8666bd4586dc32f2b69bc10df23c69e3db8"
+    },
+    {
+      "path": "extensions/nai.signal.connections/1.0.0/module.sig",
+      "bytes": 286,
+      "sha256": "fee95cdd5bf154a701e0cfc772e71044a027fba6fea6e09d35ce81e00081a7fb"
+    },
+    {
+      "path": "extensions/nai.signal.connections/1.0.0/sdk.js",
+      "bytes": 16764,
+      "sha256": "a3555dfc93ee7c3d4e1d4cf89433a5ba1a0b10eb76519946ee1c503cc3619bd5"
+    },
+    {
+      "path": "extensions/nai.signal.connections/1.0.0/signal.js",
+      "bytes": 44569,
+      "sha256": "0cd859ce95d94f11f9aa662e40ac782b00c93b0a659250dd6b0b05dcea76d114"
+    },
+    {
+      "path": "extensions/nai.signal.connections/1.0.0/view.js",
+      "bytes": 40,
+      "sha256": "e0b6ed2bc44956807a6e386c986fe3d0f39ebeb67a621c1524e9c0d154be1805"
+    },
+    {
+      "path": "extensions/nai.signal.dossier/1.0.0/app.css",
+      "bytes": 9886,
+      "sha256": "c217fa414293075802dcc219bf785c79171f1d2d004e29b9c36a6a0204537603"
+    },
+    {
+      "path": "extensions/nai.signal.dossier/1.0.0/index.html",
+      "bytes": 909,
+      "sha256": "ad1f8e9005c6bd937756ed683339437e86ec9719ebeca1ad2ac10cfabad27cc7"
+    },
+    {
+      "path": "extensions/nai.signal.dossier/1.0.0/module.json",
+      "bytes": 3486,
+      "sha256": "adeea91ca0369a19aec11939361c0cd6caac3bb9e44c09f74c309b1e2f01d5ca"
+    },
+    {
+      "path": "extensions/nai.signal.dossier/1.0.0/module.sig",
+      "bytes": 286,
+      "sha256": "35aeffa9eecf1a6b2d6418fdad8b745f22d8b997513d65f739c6a8516ebfb70c"
+    },
+    {
+      "path": "extensions/nai.signal.dossier/1.0.0/provenance.json",
+      "bytes": 3611,
+      "sha256": "2a4d4cbea13d2c422d4c03ce3b8185acce46d9b805a6cb94a5edc4751fe0069b"
+    },
+    {
+      "path": "extensions/nai.signal.dossier/1.0.0/renderer.js",
+      "bytes": 10515,
+      "sha256": "83ba56f619574ca26a719ce5de8dc509ebf9650281fc5e359de553e771e28f53"
+    },
+    {
+      "path": "extensions/nai.signal.dossier/1.0.0/sdk.js",
+      "bytes": 16764,
+      "sha256": "a3555dfc93ee7c3d4e1d4cf89433a5ba1a0b10eb76519946ee1c503cc3619bd5"
+    },
+    {
+      "path": "extensions/nai.signal.dossier/1.0.0/signal.js",
+      "bytes": 44569,
+      "sha256": "0cd859ce95d94f11f9aa662e40ac782b00c93b0a659250dd6b0b05dcea76d114"
+    },
+    {
+      "path": "extensions/nai.signal.dossier/1.0.0/view.js",
+      "bytes": 36,
+      "sha256": "4660c9d0027cbc3e53973fe0c9f7670843434aaf7bf7abd5994626e2b9cf409f"
+    },
+    {
+      "path": "extensions/nai.signal.media/1.0.0/app.css",
+      "bytes": 9886,
+      "sha256": "c217fa414293075802dcc219bf785c79171f1d2d004e29b9c36a6a0204537603"
+    },
+    {
+      "path": "extensions/nai.signal.media/1.0.0/index.html",
+      "bytes": 870,
+      "sha256": "a3156ab1c82adc16cad460816a0de98be6b08d83a0cc869b2d8b5f327d8c4508"
+    },
+    {
+      "path": "extensions/nai.signal.media/1.0.0/module.json",
+      "bytes": 3054,
+      "sha256": "f2ffa0c46ab650507da4dd9d02b5f3e327757be2271c31e497f7ca0c2b1b1e38"
+    },
+    {
+      "path": "extensions/nai.signal.media/1.0.0/module.sig",
+      "bytes": 286,
+      "sha256": "3f7285042f96686c0c3342df263eca2b7ce4e347cb556d4d1627753341d6830c"
+    },
+    {
+      "path": "extensions/nai.signal.media/1.0.0/sdk.js",
+      "bytes": 16764,
+      "sha256": "a3555dfc93ee7c3d4e1d4cf89433a5ba1a0b10eb76519946ee1c503cc3619bd5"
+    },
+    {
+      "path": "extensions/nai.signal.media/1.0.0/signal.js",
+      "bytes": 44569,
+      "sha256": "0cd859ce95d94f11f9aa662e40ac782b00c93b0a659250dd6b0b05dcea76d114"
+    },
+    {
+      "path": "extensions/nai.signal.media/1.0.0/view.js",
+      "bytes": 34,
+      "sha256": "53012207133fb332f0c71985113a1f3516925a2140fae59b8768085f6b52ae3e"
+    },
+    {
+      "path": "extensions/nai.signal.momentum/1.0.0/app.css",
+      "bytes": 9886,
+      "sha256": "c217fa414293075802dcc219bf785c79171f1d2d004e29b9c36a6a0204537603"
+    },
+    {
+      "path": "extensions/nai.signal.momentum/1.0.0/index.html",
+      "bytes": 876,
+      "sha256": "52eb2513bfa1c9ca0b9654638761c3f5961cffbbb60f1b98a7cd186232e23a64"
+    },
+    {
+      "path": "extensions/nai.signal.momentum/1.0.0/module.json",
+      "bytes": 2943,
+      "sha256": "2e9f5cc84aab0d2d8da1ccb35b3f156f6560354987b6cce7f8f831c39f59c1f3"
+    },
+    {
+      "path": "extensions/nai.signal.momentum/1.0.0/module.sig",
+      "bytes": 286,
+      "sha256": "a44b2ae6bacf94d7287771efbe3704cc3f772410f4b350c08211303700f916d3"
+    },
+    {
+      "path": "extensions/nai.signal.momentum/1.0.0/sdk.js",
+      "bytes": 16764,
+      "sha256": "a3555dfc93ee7c3d4e1d4cf89433a5ba1a0b10eb76519946ee1c503cc3619bd5"
+    },
+    {
+      "path": "extensions/nai.signal.momentum/1.0.0/signal.js",
+      "bytes": 44569,
+      "sha256": "0cd859ce95d94f11f9aa662e40ac782b00c93b0a659250dd6b0b05dcea76d114"
+    },
+    {
+      "path": "extensions/nai.signal.momentum/1.0.0/view.js",
+      "bytes": 37,
+      "sha256": "c9d084ed6e98ec40c2bd340d607efb1af67dd71228505b117f4aca7abcc7a1ac"
+    },
+    {
+      "path": "extensions/nai.signal.newswire/1.0.0/app.css",
+      "bytes": 9886,
+      "sha256": "c217fa414293075802dcc219bf785c79171f1d2d004e29b9c36a6a0204537603"
+    },
+    {
+      "path": "extensions/nai.signal.newswire/1.0.0/index.html",
+      "bytes": 876,
+      "sha256": "fb85d706f15bd7d136bb8422942ef47b9ed06e8cc76cdf74d97309d39bd77f32"
+    },
+    {
+      "path": "extensions/nai.signal.newswire/1.0.0/module.json",
+      "bytes": 3113,
+      "sha256": "885c9bffcab9bc67a983e38cd79a79bb25602dc0345dabec74c8b0c44409be6d"
+    },
+    {
+      "path": "extensions/nai.signal.newswire/1.0.0/module.sig",
+      "bytes": 286,
+      "sha256": "a89cba5da2a37979aa78df5b1facaf8fa0b9688e659630578c0e62307bb06858"
+    },
+    {
+      "path": "extensions/nai.signal.newswire/1.0.0/sdk.js",
+      "bytes": 16764,
+      "sha256": "a3555dfc93ee7c3d4e1d4cf89433a5ba1a0b10eb76519946ee1c503cc3619bd5"
+    },
+    {
+      "path": "extensions/nai.signal.newswire/1.0.0/signal.js",
+      "bytes": 44569,
+      "sha256": "0cd859ce95d94f11f9aa662e40ac782b00c93b0a659250dd6b0b05dcea76d114"
+    },
+    {
+      "path": "extensions/nai.signal.newswire/1.0.0/view.js",
+      "bytes": 37,
+      "sha256": "11d3a79a828622a92e78416ccf6eca4e75962445e7574867c4dd4a731030d536"
+    },
+    {
+      "path": "extensions/nai.signal.peer-mesh/1.0.0/app.css",
+      "bytes": 9886,
+      "sha256": "c217fa414293075802dcc219bf785c79171f1d2d004e29b9c36a6a0204537603"
+    },
+    {
+      "path": "extensions/nai.signal.peer-mesh/1.0.0/index.html",
+      "bytes": 913,
+      "sha256": "d93aefc61aeefa4b6705f19f9b89e038d2a34c9b65244c7ff2145d8241d2cb15"
+    },
+    {
+      "path": "extensions/nai.signal.peer-mesh/1.0.0/module.json",
+      "bytes": 3387,
+      "sha256": "c52779553d3bfe8db8b1fe86279ccf7785b1519808dcd36fd0096350452d46cb"
+    },
+    {
+      "path": "extensions/nai.signal.peer-mesh/1.0.0/module.sig",
+      "bytes": 286,
+      "sha256": "2ffd31c9a036d262bc1f30b72f510d13a64571e16a9f68b25d6d9ad67f845b51"
+    },
+    {
+      "path": "extensions/nai.signal.peer-mesh/1.0.0/provenance.json",
+      "bytes": 3611,
+      "sha256": "2a4d4cbea13d2c422d4c03ce3b8185acce46d9b805a6cb94a5edc4751fe0069b"
+    },
+    {
+      "path": "extensions/nai.signal.peer-mesh/1.0.0/renderer.js",
+      "bytes": 10515,
+      "sha256": "83ba56f619574ca26a719ce5de8dc509ebf9650281fc5e359de553e771e28f53"
+    },
+    {
+      "path": "extensions/nai.signal.peer-mesh/1.0.0/sdk.js",
+      "bytes": 16764,
+      "sha256": "a3555dfc93ee7c3d4e1d4cf89433a5ba1a0b10eb76519946ee1c503cc3619bd5"
+    },
+    {
+      "path": "extensions/nai.signal.peer-mesh/1.0.0/signal.js",
+      "bytes": 44569,
+      "sha256": "0cd859ce95d94f11f9aa662e40ac782b00c93b0a659250dd6b0b05dcea76d114"
+    },
+    {
+      "path": "extensions/nai.signal.peer-mesh/1.0.0/view.js",
+      "bytes": 38,
+      "sha256": "c910073f9b4d910ef0182cacc4a2068977385ce19f548e3f70a3a55d62b4e6ff"
+    },
+    {
+      "path": "extensions/nai.signal.research/1.0.0/app.css",
+      "bytes": 9886,
+      "sha256": "c217fa414293075802dcc219bf785c79171f1d2d004e29b9c36a6a0204537603"
+    },
+    {
+      "path": "extensions/nai.signal.research/1.0.0/index.html",
+      "bytes": 911,
+      "sha256": "1ebf315d9d9bf42cf511ceb72eecfedf9fe7c190c57162f1de70371bc0f53aa6"
+    },
+    {
+      "path": "extensions/nai.signal.research/1.0.0/module.json",
+      "bytes": 3427,
+      "sha256": "c539e78e83261c6a6ea999c620b66cb085fb60e5331a04bb94823cd7f847852f"
+    },
+    {
+      "path": "extensions/nai.signal.research/1.0.0/module.sig",
+      "bytes": 286,
+      "sha256": "3e7ad72d2b3ec60a52d7f1fc54db46cf301433056890471a16cd48d120f2497f"
+    },
+    {
+      "path": "extensions/nai.signal.research/1.0.0/provenance.json",
+      "bytes": 3611,
+      "sha256": "2a4d4cbea13d2c422d4c03ce3b8185acce46d9b805a6cb94a5edc4751fe0069b"
+    },
+    {
+      "path": "extensions/nai.signal.research/1.0.0/renderer.js",
+      "bytes": 10515,
+      "sha256": "83ba56f619574ca26a719ce5de8dc509ebf9650281fc5e359de553e771e28f53"
+    },
+    {
+      "path": "extensions/nai.signal.research/1.0.0/sdk.js",
+      "bytes": 16764,
+      "sha256": "a3555dfc93ee7c3d4e1d4cf89433a5ba1a0b10eb76519946ee1c503cc3619bd5"
+    },
+    {
+      "path": "extensions/nai.signal.research/1.0.0/signal.js",
+      "bytes": 44569,
+      "sha256": "0cd859ce95d94f11f9aa662e40ac782b00c93b0a659250dd6b0b05dcea76d114"
+    },
+    {
+      "path": "extensions/nai.signal.research/1.0.0/view.js",
+      "bytes": 37,
+      "sha256": "157b9eed3a61cd988a98abfc52c76b4ee1e5a6ba511209a025c17a9dbdf57d7b"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/interop/directory.ts",
+      "bytes": 16067,
+      "sha256": "d48ba9dffb88e5e9ae23374933c554322af23c0af08a6720600d260640f5af07"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/interop/evidence-publisher.ts",
+      "bytes": 7216,
+      "sha256": "8927caf425165f530821fec49a950b9ce43f23802f656c0f191fdc776590f32e"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/interop/execution-chain.ts",
+      "bytes": 4575,
+      "sha256": "32f0e6a3f23e75b5c41314a398f23baf4902a337eda0650df0cfeff49c928cc8"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/interop/fdc3-web/directory.ts",
+      "bytes": 4867,
+      "sha256": "2134966e8cd03574c02e8f3b14df8e25b96773366a189c357c1388d2cc915aec"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/interop/fdc3-web/duplicate.ts",
+      "bytes": 1151,
+      "sha256": "9ae6c67a246e7c7dd425b86d9694ad973516bb5d5a8519221a06be2965eba360"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/interop/fdc3-web/gateway.ts",
+      "bytes": 40215,
+      "sha256": "8e1b3d6c0d6f4eb02bf38f401b323a1686a496b5b5eb5a19c215bffc93920bb3"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/interop/fdc3-web/identity.ts",
+      "bytes": 6999,
+      "sha256": "ea2039383a39deb346243b0c03599babdef136cf01bb290d4a0eb5c11f351f07"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/interop/fdc3-web/policy.ts",
+      "bytes": 5599,
+      "sha256": "cd3c07372d99ebdc472c122ec3f46e304e11ee08e9b4b5c04ba4cc329597cfb9"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/interop/fdc3-web/server-context.ts",
+      "bytes": 4141,
+      "sha256": "4ac803c61e17350b6d15f63821543e7a3ecd8b0ea8c5d1e195432ba6b4eba8f7"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/interop/inspect-execution-chain.ts",
+      "bytes": 4929,
+      "sha256": "87aae1b0559f2397aefd7584622598b96f6c0756057b79d4356454b8b676c970"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/interop/journal.ts",
+      "bytes": 10470,
+      "sha256": "5a1de4ea923282273af914b41fb62a81ca1b507bbe0c560f9cc37e9b2ba16f53"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/interop/metadata.ts",
+      "bytes": 12403,
+      "sha256": "86dd2d08703cc4d379efeabd8cfabcfc36c2a91de4da89bb80de5cc1f0b3f3a8"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/interop/remote-url.ts",
+      "bytes": 4273,
+      "sha256": "ea3847948e2e0786742854538d0c87ddfff81d360a5740825dfd5006fd0e9283"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/markets/provider.ts",
+      "bytes": 23221,
+      "sha256": "ef21a95d722b22ed63032781996cdde3176ec2e6f7c7a55bc229041bfa07fbfe"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/markets/store.ts",
+      "bytes": 10379,
+      "sha256": "b973947a995aeb927e43d475d30cba8e8be6a86f8518628b93556347ed593102"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/modules/interop/Fdc3AppPanel.vue",
+      "bytes": 10453,
+      "sha256": "694be61fe2589bc7aa0f9386ca97d7b71e45c25c78cd0733f09deb98b50eb75b"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/modules/interop/InteropDirectory.vue",
+      "bytes": 27100,
+      "sha256": "8de6b5647dae54fd5baafdee595ef8d1c27e990005f50dea6fb86f471421d5b8"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/modules/interop/InteropInspector.vue",
+      "bytes": 17980,
+      "sha256": "e0f3bd74a38bb2a4b42f58e3e7c32e18d48037e961189e5bb3b00e232ee8180b"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/modules/interop/RemoteAppPanel.vue",
+      "bytes": 6974,
+      "sha256": "7309ec1fbe16194f14f88d37f54cbad2c6cf7918f2830590ab85386888772580"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/modules/markets/MarketsCompany.vue",
+      "bytes": 9832,
+      "sha256": "0b7e008b08e189275f9c2578af653023c852f2d7f0bfec0b886afeb5a592a6a2"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/modules/markets/MarketsChart.vue",
+      "bytes": 7864,
+      "sha256": "17ca64f65be7a8b666e15b353416aca3ee476bfc3e5e85d2e29fe58a712bd13a"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/modules/markets/MarketsNews.vue",
+      "bytes": 13653,
+      "sha256": "324ae4b2bfbbba4f87ea5662c23e542d076a141f404339a326e850afac2adba5"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/modules/markets/MarketsResearch.vue",
+      "bytes": 16766,
+      "sha256": "ae3d81f4b7312a2c449f10749e0a71d7bbe232b2c42ddc1ab1c17cd636b4e97c"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/modules/markets/MarketsWatchlist.vue",
+      "bytes": 11236,
+      "sha256": "c0614d773d099aa0f5813f6b0adf6a11b1e651fd1388449fcd24aadc4ff5ff46"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/modules/markets/provenance.ts",
+      "bytes": 2098,
+      "sha256": "6b39b703fe2bc8e57046f881a303319ce471cbef3a377ec1f467ca4f135e715e"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/modules/markets/ProvenanceBadge.vue",
+      "bytes": 2205,
+      "sha256": "dc8648d3d3e34922c3bd77f347c724964e8c499cbb4c75fd32e2179af31ca128"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/npilot/bridge.ts",
+      "bytes": 6786,
+      "sha256": "b323a405612eb1a61e1e3efc4c6c48fb4b0a625d090236178d8f884fe11f7290"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/npilot/snapshot.ts",
+      "bytes": 2081,
+      "sha256": "d2a1080f1d56e3f87448ea63f678ed6cae65fda1a88f4d85c7207760f3539e26"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/shell/AppearanceStudio.vue",
+      "bytes": 39479,
+      "sha256": "d84a7dccf1d9b5f45a9c05ff94f22c21681d526f3d0362a6144c9649f1b7904f"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/shell/LatticeTab.vue",
+      "bytes": 6623,
+      "sha256": "744da3ca00544b538c5b2ccae17a2722b040576a03c2b4ecd643eaef2b0ba31a"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/shell/module-drag.ts",
+      "bytes": 10942,
+      "sha256": "ba1406e187ff0cfe93cf4519686bfb815bf11dec99fb7e0a1f5480ea6cd39d73"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/signal/client.ts",
+      "bytes": 25362,
+      "sha256": "1607d335939750d2eff5e196e2303fa5e3b83bbdec0cf93539b9aebda33fd7c1"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/theme/appearance.ts",
+      "bytes": 16609,
+      "sha256": "1e7e7f3c98075d04cc06fd671176972f2c517e792b3247b06565609990e8d195"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/theme/saigon.ts",
+      "bytes": 24281,
+      "sha256": "e0b5e52e4f3b9d1271b628fdb7fc4df80983aa9df45bb3c79cb50648ab07e718"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/theme/workspace.css",
+      "bytes": 3265,
+      "sha256": "4d18a95654a89cc725294ae60a4aa5debe3fbae84771c140817c37eb2222adb4"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/workspace/invariants.ts",
+      "bytes": 8944,
+      "sha256": "1ec23671ac6f85bc27edc181bb3b6a88b31f5d8d522927cb2bc445771e6613c7"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/workspace/library.ts",
+      "bytes": 9489,
+      "sha256": "d570fa4f76a7a5d6c8be0bd99933d0db427c092716984343c8ddd875458e1f28"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/workspace/operations.ts",
+      "bytes": 17647,
+      "sha256": "523ec47f64a03f05d19679cb7c25d5a4e04c254b2690467f9bd37b64546f1cef"
+    },
+    {
+      "path": "packages/lattice-dashboard/src/workspace/presets.ts",
+      "bytes": 1916,
+      "sha256": "fa3dd6b3053ccdbdb6e9093b2a5154e71c322fabb76aed6e23b47fc06541bc87"
+    },
+    {
+      "path": "packages/lattice-dashboard/tests/appearance-studio.test.ts",
+      "bytes": 3735,
+      "sha256": "bb1538403faaaffe0d593490438498f85471c2c68d31405f0cd8ef16ca207cc2"
+    },
+    {
+      "path": "packages/lattice-dashboard/tests/fdc3-duplicate.test.ts",
+      "bytes": 1557,
+      "sha256": "3b39af157b4295b0fd95564553a59247506a0aaeeee1c63ef40b9aea1d40674d"
+    },
+    {
+      "path": "packages/lattice-dashboard/tests/fdc3-web-gateway.test.ts",
+      "bytes": 14130,
+      "sha256": "f0c35be851dea3873a90eae2ed5a3b18f60f7da9638a7d2fc21c623caeefe1a3"
+    },
+    {
+      "path": "packages/lattice-dashboard/tests/inspect-execution-chain.test.ts",
+      "bytes": 8133,
+      "sha256": "c7089ddd7f214b88a2da3c1f9ca0c4e0bd1b657127d9d053ef901f6e72519c27"
+    },
+    {
+      "path": "packages/lattice-dashboard/tests/interop-adapter-ecosystem.test.ts",
+      "bytes": 6863,
+      "sha256": "ad7fe4d2f1cee0bce1996da6337ee7fa5c8ec8eec77b641616fd0fe86e5304ca"
+    },
+    {
+      "path": "packages/lattice-dashboard/tests/interop-directory.test.ts",
+      "bytes": 7434,
+      "sha256": "6ce1bf772856b74d727e6c9cdc59e20a7804112131c5445a928906a3dbbabec3"
+    },
+    {
+      "path": "packages/lattice-dashboard/tests/interop-evidence.test.ts",
+      "bytes": 7885,
+      "sha256": "2e893b39856a5e89362bdbc78f1af788b5dc98a12b09d7bd8eaefb1f5b562495"
+    },
+    {
+      "path": "packages/lattice-dashboard/tests/interop-metadata-journal.test.ts",
+      "bytes": 12201,
+      "sha256": "197af2707a91caf12bc254b45f485b53300bbf96de2e916f3c54dac93158ab4d"
+    },
+    {
+      "path": "packages/lattice-dashboard/tests/interop-protocol-metadata.test.ts",
+      "bytes": 1179,
+      "sha256": "2f979abe72362600507138cb8520a5273677aa5d5f7ca00cf265f42e1752e189"
+    },
+    {
+      "path": "packages/lattice-dashboard/tests/interop-ui.test.ts",
+      "bytes": 7181,
+      "sha256": "380586c5082ad340bfa0cb0d81adfe464003ec9f33ac0e8fb9b02d96da31ae55"
+    },
+    {
+      "path": "packages/lattice-dashboard/tests/layout-library.test.ts",
+      "bytes": 4836,
+      "sha256": "93b96297a4dac58ca41b3826a8b94d567d079088335697cda2acf763c103cd4e"
+    },
+    {
+      "path": "packages/lattice-dashboard/tests/markets.test.ts",
+      "bytes": 9191,
+      "sha256": "8164aeff3a60d4304340b179fc3e47c476b1baccb7e546b00f522054435ffdf6"
+    },
+    {
+      "path": "packages/lattice-dashboard/tests/module-drag.test.ts",
+      "bytes": 7617,
+      "sha256": "0a25a0a705511b13028be7bf6b7c06d02ca65fefa2a7b2dcf304b8da19b490ea"
+    },
+    {
+      "path": "packages/lattice-dashboard/tests/npilot-bridge.test.ts",
+      "bytes": 2731,
+      "sha256": "e70350b549ad66324946628263e9c0a94941bc455265b3f525d89087ecdcee24"
+    },
+    {
+      "path": "packages/lattice-dashboard/tests/saigon-theme.test.ts",
+      "bytes": 8776,
+      "sha256": "b733769f37c71e65dba4980e1b7378a82e72065b1fd6cd8d03c47f26bca341db"
+    },
+    {
+      "path": "packages/lattice-dashboard/tests/signal.test.ts",
+      "bytes": 11374,
+      "sha256": "d54a107a61f32f342c32c4923ed7977ed474a2c0a50e2061045161ef47204abf"
+    },
+    {
+      "path": "packages/lattice-dashboard/tests/workspace-operations.test.ts",
+      "bytes": 6385,
+      "sha256": "ad58c85662b7787fd778b7015a03c1aa196416b0c34aca3bdc5b8694bf3e06d0"
+    },
+    {
+      "path": "packages/lattice-dashboard/tests/workspace-presets.test.ts",
+      "bytes": 5613,
+      "sha256": "b1468e4da1fd2e05c7d9fe537e1b827c84781185e819e8e24cf0dd30d3d361a2"
+    },
+    {
+      "path": "qa/evidence/0.1.7-consolidated/diff-stat.txt",
+      "bytes": 5423,
+      "sha256": "3eabf81dd4266f0d2f9295c5a6febc4061c23f3d416ed1752e14807341c1292f"
+    },
+    {
+      "path": "qa/evidence/0.1.7-consolidated/status.txt",
+      "bytes": 7700,
+      "sha256": "7e1d8f5cf8654da22b9f67641178b41125fa33831b32fdeaf6517fbd4b68721f"
+    },
+    {
+      "path": "qa/evidence/0.1.7-consolidated/working-tree.patch",
+      "bytes": 1126356,
+      "sha256": "da54e4fb626bbbac1ec986c3223e3e65a0ad735d2db0ce533c1edd9a15125bfc"
+    },
+    {
+      "path": "qa/fdc3/conformance-plan.md",
+      "bytes": 8140,
+      "sha256": "2c2e9fd64c3d0ba229278fbf0695cbd82ceb128b9789b50b9947c0ea020ef634"
+    },
+    {
+      "path": "qa/fdc3/coordination-status.md",
+      "bytes": 6114,
+      "sha256": "c3f818874683a935a5955d5ef3438793b0f157ffafeafa600ea580042d6e9eca"
+    },
+    {
+      "path": "qa/fdc3/workbench-native-acceptance.md",
+      "bytes": 12796,
+      "sha256": "c27feea17568ebca2bd4a80fc9c59887bb9b54d211d1583fab985b1bd5b734b3"
+    },
+    {
+      "path": "qa/finos-workbench/pin.json",
+      "bytes": 3902,
+      "sha256": "f3c48c42ee362a3f7894d3dac453fc1ab761364058a798e2aead505c4f1b472f"
+    },
+    {
+      "path": "scripts/provision/provision-lattice.ps1",
+      "bytes": 17092,
+      "sha256": "108ccdfa6429d0b87d717d885b0cc96e5c7c67c29e55ad8086315928a47b2a17"
+    },
+    {
+      "path": "scripts/provision/tests/concurrency.Tests.ps1",
+      "bytes": 1550,
+      "sha256": "f7f4f35bfca3ef07807700a0e59b8f2872c6fb5671b8b60a02c36683e60b96fe"
+    },
+    {
+      "path": "scripts/provision/tests/recovery.Tests.ps1",
+      "bytes": 3353,
+      "sha256": "eb209e474b2c1ac02a16f560aee75757adeeea344af708c007b5849a416ae8d8"
+    },
+    {
+      "path": "scripts/qa/cdp-iframe.mjs",
+      "bytes": 3658,
+      "sha256": "f045a59931082e7af92eb941154553805f0e426e322e244568512a72794aff56"
+    },
+    {
+      "path": "scripts/qa/diag-activation.ps1",
+      "bytes": 3372,
+      "sha256": "8bf3852a54c643a1204a5d517d151f8d1acdbeaf6a51e92d66ef804de900eb4c"
+    },
+    {
+      "path": "scripts/qa/fdc3-workbench-acceptance.mjs",
+      "bytes": 7871,
+      "sha256": "ff77b19dbf76ad1cbd10e28e3456c4eb62ba8e80ac5c08a0b070ff9fc37162d5"
+    },
+    {
+      "path": "scripts/qa/lattice-qa-proxy.mjs",
+      "bytes": 2678,
+      "sha256": "7f16c73f2e703a6d51a6e87fdf445be8dcaff9a1fec8578d393773b2f2483532"
+    },
+    {
+      "path": "scripts/qa/provision-live-modules.js",
+      "bytes": 3489,
+      "sha256": "ab86751c78ba6a44b8818f19eb03799d5ec65689c144983760676509f8b2459e"
+    },
+    {
+      "path": "scripts/qa/release-activation-017.ps1",
+      "bytes": 8288,
+      "sha256": "a5b6fbb3158293b1d3288000a8a8384a5a4c2b65552c8fd36e0725874d50a143"
+    },
+    {
+      "path": "scripts/qa/release-rollback-017.ps1",
+      "bytes": 5852,
+      "sha256": "75f48c0c6fa9f693f2219469e035cb20319b2e735039db7e4f688c224a5a01c8"
+    },
+    {
+      "path": "scripts/qa/verify-release-key.mjs",
+      "bytes": 5223,
+      "sha256": "cf1c935aec849e4f379e226b576fc19767cc001eab719a4f2b902ad36d031a79"
+    },
+    {
+      "path": "scripts/signal/build-extensions.mjs",
+      "bytes": 11864,
+      "sha256": "5902008dd14705ef6b070e5da22bdb0676d72a98616af713e3a9d1aff77568e5"
+    },
+    {
+      "path": "scripts/signal/pin-renderer.mjs",
+      "bytes": 6640,
+      "sha256": "9aae2ad2a0d98b53fad5b9a2c4134de808a42986d69c829fdc20c10c8c9466d4"
+    },
+    {
+      "path": "scripts/signal/verify-packages.mjs",
+      "bytes": 6490,
+      "sha256": "bd3dcff92b5240a1882e83f18a54ccc4c042622f59acee084104316ed509d1e6"
+    },
+    {
+      "path": "scripts/signal/templates/app.css",
+      "bytes": 9886,
+      "sha256": "c217fa414293075802dcc219bf785c79171f1d2d004e29b9c36a6a0204537603"
+    },
+    {
+      "path": "scripts/signal/templates/index.html",
+      "bytes": 883,
+      "sha256": "682e468a6c55e01538261227d1ccf1f2177b70110a3159e958566f4f7a50cfe1"
+    },
+    {
+      "path": "scripts/signal/templates/renderer.js",
+      "bytes": 10515,
+      "sha256": "83ba56f619574ca26a719ce5de8dc509ebf9650281fc5e359de553e771e28f53"
+    },
+    {
+      "path": "scripts/signal/templates/signal.js",
+      "bytes": 44569,
+      "sha256": "0cd859ce95d94f11f9aa662e40ac782b00c93b0a659250dd6b0b05dcea76d114"
+    },
+    {
+      "path": "tokio-lifecycle-100.log",
+      "bytes": 12466,
+      "sha256": "9dd83096d182b6042ea2163006d31853f66e56a3b25e171aff3c1906ac4e907b"
+    },
+    {
+      "path": "tokio-shutdown-backtrace.log",
+      "bytes": 679139,
+      "sha256": "232c065144f612504b18c5967ee8aef38a592d201c0dd3cad0a71f8df244f889"
+    },
+    {
+      "path": "tokio-shutdown-bin.log",
+      "bytes": 658684,
+      "sha256": "cd6cafb75e90d18515a8eed20207e161e4c77db80fe9d62ae5a9c7e95e4c9951"
+    },
+    {
+      "path": "tokio-shutdown-bin2.log",
+      "bytes": 22527,
+      "sha256": "f372a1403b10716669480c285f9c64f998a781f96b0b5c648ac70995dc2d4e99"
+    },
+    {
+      "path": "tokio-shutdown-lib.log",
+      "bytes": 62,
+      "sha256": "528f9ce7a6f7ff5d3ae4535b96cc07ea931fb8ac935f7d66532833f061c5f479"
+    },
+    {
+      "path": "tools/webview2-smoke/DockAudit.cs",
+      "bytes": 66265,
+      "sha256": "6ef3d2ea31bdb6a9bb2a7f229aad13a5390fba3dd97a151ed97a4fff4c785a4b"
+    },
+    {
+      "path": "tools/webview2-smoke/dock-audit.js",
+      "bytes": 19442,
+      "sha256": "be6c1e62169b3fc67db409edada2a645cb7e6da95fef745525eb61ea1e53eeea"
+    }
+  ]
+}

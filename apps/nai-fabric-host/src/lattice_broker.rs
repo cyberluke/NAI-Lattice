@@ -50,10 +50,7 @@ const STREAM_LIFETIME: Duration = Duration::from_secs(600);
 #[derive(Clone)]
 pub(crate) enum BrokerMsg {
     /// Initial snapshot: JSON array of records.
-    Search {
-        id: Option<u64>,
-        payload: Arc<str>,
-    },
+    Search { id: Option<u64>, payload: Arc<str> },
     /// Delta batch: `{"hits":[records]}`.
     Log { id: u64, payload: Arc<str> },
     /// Pre-computed stats payload shared by every subscriber.
@@ -155,10 +152,7 @@ pub(crate) struct Subscription {
 
 impl Subscription {
     /// Bounded wait for the next message (the connection loop owns cadence).
-    pub(crate) fn recv_timeout(
-        &self,
-        timeout: Duration,
-    ) -> Result<BrokerMsg, RecvTimeoutError> {
+    pub(crate) fn recv_timeout(&self, timeout: Duration) -> Result<BrokerMsg, RecvTimeoutError> {
         self.rx.recv_timeout(timeout)
     }
 }
@@ -172,9 +166,7 @@ impl Drop for Subscription {
             .map(|mut g| g.subs.remove(&self.id).is_some())
             .unwrap_or(false);
         if removed {
-            self.broker
-                .subscriber_gauge
-                .fetch_sub(1, Ordering::AcqRel);
+            self.broker.subscriber_gauge.fetch_sub(1, Ordering::AcqRel);
         }
     }
 }
@@ -368,46 +360,47 @@ impl Broker {
         // State is broadcast only on a real transition of the runtime-reported
         // `state`; `detail`/`sinceUnixMs`/`etaMs` are passed through, never
         // synthesized.
-        let state_payload: Option<Arc<str>> = health
-            .get("state")
-            .and_then(Value::as_str)
-            .and_then(|state| {
-                let changed = {
-                    let mut g = match self.inner.lock() {
-                        Ok(g) => g,
-                        Err(p) => p.into_inner(),
+        let state_payload: Option<Arc<str>> =
+            health
+                .get("state")
+                .and_then(Value::as_str)
+                .and_then(|state| {
+                    let changed = {
+                        let mut g = match self.inner.lock() {
+                            Ok(g) => g,
+                            Err(p) => p.into_inner(),
+                        };
+                        if g.last_state.as_deref() == Some(state) {
+                            false
+                        } else {
+                            g.last_state = Some(state.to_string());
+                            true
+                        }
                     };
-                    if g.last_state.as_deref() == Some(state) {
-                        false
-                    } else {
-                        g.last_state = Some(state.to_string());
-                        true
-                    }
-                };
-                changed.then(|| {
-                    let mut obj = serde_json::Map::new();
-                    obj.insert("state".into(), Value::String(state.to_string()));
-                    obj.insert(
-                        "detail".into(),
-                        health.get("detail").cloned().unwrap_or(Value::Null),
-                    );
-                    obj.insert(
-                        "sinceUnixMs".into(),
-                        health
-                            .get("sinceUnixMs")
-                            .or_else(|| health.get("since_unix_ms"))
-                            .cloned()
-                            .unwrap_or(Value::Null),
-                    );
-                    if let Some(eta) = health.get("etaMs").or_else(|| health.get("eta_ms")) {
-                        obj.insert("etaMs".into(), eta.clone());
-                    }
-                    Arc::<str>::from(
-                        serde_json::to_string(&Value::Object(obj))
-                            .unwrap_or_else(|_| "{}".to_string()),
-                    )
-                })
-            });
+                    changed.then(|| {
+                        let mut obj = serde_json::Map::new();
+                        obj.insert("state".into(), Value::String(state.to_string()));
+                        obj.insert(
+                            "detail".into(),
+                            health.get("detail").cloned().unwrap_or(Value::Null),
+                        );
+                        obj.insert(
+                            "sinceUnixMs".into(),
+                            health
+                                .get("sinceUnixMs")
+                                .or_else(|| health.get("since_unix_ms"))
+                                .cloned()
+                                .unwrap_or(Value::Null),
+                        );
+                        if let Some(eta) = health.get("etaMs").or_else(|| health.get("eta_ms")) {
+                            obj.insert("etaMs".into(), eta.clone());
+                        }
+                        Arc::<str>::from(
+                            serde_json::to_string(&Value::Object(obj))
+                                .unwrap_or_else(|_| "{}".to_string()),
+                        )
+                    })
+                });
 
         let broker_scans = self.scans.load(Ordering::Relaxed);
         let dropped_before = self.dropped.load(Ordering::Relaxed);
@@ -509,11 +502,11 @@ impl Broker {
         };
 
         if removed > 0 {
-            self.subscriber_gauge
-                .fetch_sub(removed, Ordering::AcqRel);
+            self.subscriber_gauge.fetch_sub(removed, Ordering::AcqRel);
         }
         if dropped_now > 0 {
-            self.dropped.fetch_add(dropped_now as u64, Ordering::Relaxed);
+            self.dropped
+                .fetch_add(dropped_now as u64, Ordering::Relaxed);
         }
         report.dropped_records = dropped_now;
         report
@@ -686,7 +679,11 @@ mod tests {
             let status = msgs
                 .iter()
                 .find_map(|m| match m {
-                    BrokerMsg::Status { cursor, broker_scans, .. } => Some((*cursor, *broker_scans)),
+                    BrokerMsg::Status {
+                        cursor,
+                        broker_scans,
+                        ..
+                    } => Some((*cursor, *broker_scans)),
                     _ => None,
                 })
                 .expect("status every tick");
@@ -709,9 +706,7 @@ mod tests {
         for sub in &subs {
             let msgs = drain(sub);
             assert!(log_seqs(&msgs).is_empty());
-            assert!(msgs
-                .iter()
-                .any(|m| matches!(m, BrokerMsg::Heartbeat)));
+            assert!(msgs.iter().any(|m| matches!(m, BrokerMsg::Heartbeat)));
         }
         assert_eq!(broker.stats().subscribers, 12);
         assert_eq!(broker.stats().scans, 3);
@@ -735,7 +730,10 @@ mod tests {
         assert_eq!(msgs.len(), 1);
         match &msgs[0] {
             BrokerMsg::Search { id, .. } => assert_eq!(*id, Some(1)),
-            other => panic!("expected search snapshot, got {other:?}", other = kind_of(other)),
+            other => panic!(
+                "expected search snapshot, got {other:?}",
+                other = kind_of(other)
+            ),
         }
     }
 
@@ -781,10 +779,9 @@ mod tests {
         let (records, id) = msgs
             .iter()
             .find_map(|m| match m {
-                BrokerMsg::Search { payload, id } => Some((
-                    serde_json::from_str::<Value>(payload).unwrap(),
-                    *id,
-                )),
+                BrokerMsg::Search { payload, id } => {
+                    Some((serde_json::from_str::<Value>(payload).unwrap(), *id))
+                }
                 _ => None,
             })
             .expect("snapshot");

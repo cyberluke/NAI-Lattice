@@ -118,8 +118,8 @@ describe('topology shaping', () => {
     expect(agent).toBeDefined();
     expect(quiet).toBeDefined();
     expect(agent?.symbolSize).toBeGreaterThan(quiet?.symbolSize ?? 0);
-    expect(agent?.itemStyle.color).toBe('#ff6b6b');
-    expect(quiet?.itemStyle.color).toBe('#19c2d8');
+    expect(agent?.itemStyle.color).toBe('#EF5368');
+    expect(quiet?.itemStyle.color).toBe('#50D1BA');
     const high = graph.links.find((link) => link.target === 'nai-os.terminal');
     const unreported = graph.links.find((link) => link.target === 'nai-os.quiet');
     expect(high?.lineStyle.width).toBeGreaterThan(unreported?.lineStyle.width ?? 0);

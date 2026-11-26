@@ -66,6 +66,8 @@ function retry(): void {
     v-else-if="moduleComponent !== null"
     :key="generation"
     :instance-id="builtinParams?.instanceId"
+    :remote="builtinParams?.moduleType === 'remote-app' ? builtinParams.remote : undefined"
+    :fdc3-app="builtinParams?.moduleType === 'fdc3-app' ? builtinParams.fdc3App : undefined"
     class="module-root"
   />
   <div v-else class="module-unavailable" role="alert">

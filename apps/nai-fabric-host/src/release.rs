@@ -44,7 +44,9 @@ pub struct Activation {
 }
 
 fn releases_root() -> PathBuf {
-    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    let local = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
     local.join("NAI").join("Lattice").join(RELEASE_DIR_ROOT)
 }
 
@@ -81,13 +83,26 @@ fn write_json_atomic<T: serde::Serialize>(root: &Path, name: &str, val: &T) -> s
 /// against the durable state we are about to run on, never a hardcoded PASS.
 fn durable_schema_version() -> i64 {
     // Present durable state (NAI\Lattice\v1 hot + CAS + ledger exist) ⇒ 1.
-    let v1 = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default().join("NAI").join("Lattice").join("v1");
-    if v1.join("hot").exists() || v1.join("cas").exists() { 1 } else { 1 }
+    let v1 = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_default()
+        .join("NAI")
+        .join("Lattice")
+        .join("v1");
+    if v1.join("hot").exists() || v1.join("cas").exists() {
+        1
+    } else {
+        1
+    }
 }
 
 fn audit(root: &Path, line: &str) {
     let line = format!("{} {line}\n", now_ms());
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(root.join(AUDIT)) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(root.join(AUDIT))
+    {
         let _ = f.write_all(line.as_bytes());
     }
 }
@@ -100,32 +115,56 @@ fn cmd_install(args: &[String]) -> ! {
     let exe = args.get(1).cloned().unwrap_or_default();
     let min_schema: i64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1);
     if version.is_empty() || exe.is_empty() {
-        println!("{}", serde_json::json!({"ok":false,"error":"helldesk-release install <version> <abs-exe-path> [min_schema]"}));
+        println!(
+            "{}",
+            serde_json::json!({"ok":false,"error":"helldesk-release install <version> <abs-exe-path> [min_schema]"})
+        );
         std::process::exit(2);
     }
     let exe_path = PathBuf::from(&exe);
     if !exe_path.is_file() {
-        println!("{}", serde_json::json!({"ok":false,"error":format!("exe not found: {exe}")}));
+        println!(
+            "{}",
+            serde_json::json!({"ok":false,"error":format!("exe not found: {exe}")})
+        );
         std::process::exit(2);
     }
     let sha = match artifact_hash(&exe_path) {
         Ok(s) => s,
-        Err(e) => { println!("{}", serde_json::json!({"ok":false,"error":format!("hash failed: {e}")})); std::process::exit(2); }
+        Err(e) => {
+            println!(
+                "{}",
+                serde_json::json!({"ok":false,"error":format!("hash failed: {e}")})
+            );
+            std::process::exit(2);
+        }
     };
     // compatibility: refuse to activate a release that would need a schema
     // newer than the durable state supports.
     if min_schema > durable_schema_version() {
-        println!("{}", serde_json::json!({"ok":false,"error":format!("release requires schema v{min_schema} but durable state is v{}", durable_schema_version())}));
+        println!(
+            "{}",
+            serde_json::json!({"ok":false,"error":format!("release requires schema v{min_schema} but durable state is v{}", durable_schema_version())})
+        );
         std::process::exit(2);
     }
     let root = releases_root();
-    if !root.exists() { let _ = std::fs::create_dir_all(&root); }
+    if !root.exists() {
+        let _ = std::fs::create_dir_all(&root);
+    }
     let ver_dir = root.join(&version);
     let _ = std::fs::create_dir_all(&ver_dir);
     // Validate: the currently ACTIVE release must not be overwritten in place.
     if let Some(cur) = read_json::<Activation>(&root, CURRENT) {
-        if cur.version == version && std::fs::metadata(&ver_dir.join("nai-fabric-host.exe")).map(|m| m.len() > 0).unwrap_or(false) {
-            println!("{}", serde_json::json!({"ok":false,"error":format!("version {version} is already the active release")}));
+        if cur.version == version
+            && std::fs::metadata(&ver_dir.join("nai-fabric-host.exe"))
+                .map(|m| m.len() > 0)
+                .unwrap_or(false)
+        {
+            println!(
+                "{}",
+                serde_json::json!({"ok":false,"error":format!("version {version} is already the active release")})
+            );
             std::process::exit(2);
         }
     }
@@ -134,13 +173,19 @@ fn cmd_install(args: &[String]) -> ! {
     let tmp_target = ver_dir.join(".exe.tmp");
     let _ = std::fs::remove_file(&tmp_target);
     if let Err(e) = std::fs::copy(&exe_path, &tmp_target) {
-        println!("{}", serde_json::json!({"ok":false,"error":format!("copy failed: {e}")}));
+        println!(
+            "{}",
+            serde_json::json!({"ok":false,"error":format!("copy failed: {e}")})
+        );
         std::process::exit(2);
     }
     std::fs::rename(&tmp_target, &target).unwrap();
     let dest_sha = artifact_hash(&target).unwrap();
     if dest_sha != sha {
-        println!("{}", serde_json::json!({"ok":false,"error":"sha mismatch after copy; aborting"}));
+        println!(
+            "{}",
+            serde_json::json!({"ok":false,"error":"sha mismatch after copy; aborting"})
+        );
         std::process::exit(2);
     }
     let prov = Provenance {
@@ -150,19 +195,39 @@ fn cmd_install(args: &[String]) -> ! {
         min_schema_version: min_schema,
         git_desc: git_desc(),
     };
-    std::fs::write(ver_dir.join("provenance.json"), serde_json::to_vec_pretty(&prov).unwrap()).unwrap();
+    std::fs::write(
+        ver_dir.join("provenance.json"),
+        serde_json::to_vec_pretty(&prov).unwrap(),
+    )
+    .unwrap();
     // Atomic activation swap (preserves prior for rollback).
-    let activation = Activation { version: version.clone(), hash: sha.clone(), activated_at_unix_ms: now_ms() };
+    let activation = Activation {
+        version: version.clone(),
+        hash: sha.clone(),
+        activated_at_unix_ms: now_ms(),
+    };
     let prior = read_json::<Activation>(&root, CURRENT);
     if let Some(p) = &prior {
         let _ = write_json_atomic(&root, PREVIOUS, p);
     }
     if let Err(e) = write_json_atomic(&root, CURRENT, &activation) {
-        println!("{}", serde_json::json!({"ok":false,"error":format!("activate failed: {e}")}));
+        println!(
+            "{}",
+            serde_json::json!({"ok":false,"error":format!("activate failed: {e}")})
+        );
         std::process::exit(2);
     }
-    audit(&root, &format!("install version={version} sha={sha} min_schema={min_schema} (prior={:?})", prior.as_ref().map(|a| a.version.clone())));
-    println!("{}", serde_json::json!({"ok":true,"version":version,"hash":sha,"prior":prior.map(|a| a.version),"releases_root":root.to_string_lossy()}));
+    audit(
+        &root,
+        &format!(
+            "install version={version} sha={sha} min_schema={min_schema} (prior={:?})",
+            prior.as_ref().map(|a| a.version.clone())
+        ),
+    );
+    println!(
+        "{}",
+        serde_json::json!({"ok":true,"version":version,"hash":sha,"prior":prior.map(|a| a.version),"releases_root":root.to_string_lossy()})
+    );
     std::process::exit(0);
 }
 
@@ -184,13 +249,16 @@ fn cmd_list() -> ! {
     }
     let current = read_json::<Activation>(&root, CURRENT);
     let previous = read_json::<Activation>(&root, PREVIOUS);
-    println!("{}", serde_json::json!({
-        "ok":true,
-        "release_root": root.to_string_lossy(),
-        "current": current,
-        "previous": previous,
-        "installed": versions,
-    }));
+    println!(
+        "{}",
+        serde_json::json!({
+            "ok":true,
+            "release_root": root.to_string_lossy(),
+            "current": current,
+            "previous": previous,
+            "installed": versions,
+        })
+    );
     std::process::exit(0);
 }
 
@@ -200,7 +268,10 @@ fn cmd_list() -> ! {
 fn cmd_rollback() -> ! {
     let root = releases_root();
     if !root.exists() {
-        println!("{}", serde_json::json!({"ok":false,"error":"no releases installed"}));
+        println!(
+            "{}",
+            serde_json::json!({"ok":false,"error":"no releases installed"})
+        );
         std::process::exit(2);
     }
     match read_json::<Activation>(&root, PREVIOUS) {
@@ -208,7 +279,10 @@ fn cmd_rollback() -> ! {
             // Verify the previous release artifact still exists (integrity).
             let exe = root.join(&prev.version).join("nai-fabric-host.exe");
             if !exe.is_file() {
-                println!("{}", serde_json::json!({"ok":false,"error":format!("previous release artifact missing: {exe:?}")}));
+                println!(
+                    "{}",
+                    serde_json::json!({"ok":false,"error":format!("previous release artifact missing: {exe:?}")})
+                );
                 std::process::exit(2);
             }
             let current = read_json::<Activation>(&root, CURRENT);
@@ -217,12 +291,21 @@ fn cmd_rollback() -> ! {
                 let _ = write_json_atomic(&root, PREVIOUS, cur);
             }
             write_json_atomic(&root, CURRENT, &prev).unwrap();
-            audit(&root, &format!("rollback => version={} sha={}", prev.version, prev.hash));
-            println!("{}", serde_json::json!({"ok":true,"active":prev.version,"hash":prev.hash,"left":current.map(|c| c.version)}));
+            audit(
+                &root,
+                &format!("rollback => version={} sha={}", prev.version, prev.hash),
+            );
+            println!(
+                "{}",
+                serde_json::json!({"ok":true,"active":prev.version,"hash":prev.hash,"left":current.map(|c| c.version)})
+            );
             std::process::exit(0);
         }
         None => {
-            println!("{}", serde_json::json!({"ok":false,"error":"no previous release to roll back to"}));
+            println!(
+                "{}",
+                serde_json::json!({"ok":false,"error":"no previous release to roll back to"})
+            );
             std::process::exit(2);
         }
     }
@@ -231,8 +314,14 @@ fn cmd_rollback() -> ! {
 /// Path to the host-published endpoint manifest (`%LOCALAPPDATA%\NAI\Lattice\
 /// v1\endpoint.json`). The live worker writes this atomically with its `pid`.
 fn endpoint_manifest_path() -> PathBuf {
-    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-    local.join("NAI").join("Lattice").join("v1").join("endpoint.json")
+    let local = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    local
+        .join("NAI")
+        .join("Lattice")
+        .join("v1")
+        .join("endpoint.json")
 }
 
 /// True when a host worker is already live for this user. Idempotency guard for
@@ -262,7 +351,8 @@ fn host_already_running() -> bool {
     unsafe {
         use windows::Win32::Foundation::{CloseHandle, HANDLE};
         use windows::Win32::System::Threading::{
-            OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+            OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+            PROCESS_QUERY_LIMITED_INFORMATION,
         };
         let handle: HANDLE = match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
             Ok(h) => h,
@@ -273,12 +363,12 @@ fn host_already_running() -> bool {
         let mut buf: Vec<u16> = vec![0u16; 4096];
         let mut len: u32 = buf.len() as u32;
         let is_host = QueryFullProcessImageNameW(
-                handle,
-                PROCESS_NAME_WIN32,
-                windows::core::PWSTR(buf.as_mut_ptr()),
-                &mut len,
-            )
-            .is_ok()
+            handle,
+            PROCESS_NAME_WIN32,
+            windows::core::PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+        .is_ok()
             && {
                 let image = String::from_utf16_lossy(&buf[..len as usize]);
                 let leaf = image.rsplit('\\').next().unwrap_or("").to_lowercase();
@@ -299,22 +389,37 @@ fn cmd_launch() -> ! {
     let cur = match read_json::<Activation>(&root, CURRENT) {
         Some(c) => c,
         None => {
-            println!("{}", serde_json::json!({"ok":false,"error":"no current release; run helldesk-release install <version> <exe>"}));
+            println!(
+                "{}",
+                serde_json::json!({"ok":false,"error":"no current release; run helldesk-release install <version> <exe>"})
+            );
             std::process::exit(2);
         }
     };
     let exe = root.join(&cur.version).join("nai-fabric-host.exe");
     if !exe.is_file() {
-        println!("{}", serde_json::json!({"ok":false,"error":format!("active release artifact missing: {exe:?}")}));
+        println!(
+            "{}",
+            serde_json::json!({"ok":false,"error":format!("active release artifact missing: {exe:?}")})
+        );
         std::process::exit(2);
     }
     // Verify integrity by re-hashing the artifact at launch time.
     let sha = match artifact_hash(&exe) {
         Ok(s) => s,
-        Err(e) => { println!("{}", serde_json::json!({"ok":false,"error":format!("hash: {e}")})); std::process::exit(2); }
+        Err(e) => {
+            println!(
+                "{}",
+                serde_json::json!({"ok":false,"error":format!("hash: {e}")})
+            );
+            std::process::exit(2);
+        }
     };
     if sha != cur.hash {
-        println!("{}", serde_json::json!({"ok":false,"error":format!("active release integrity FAILED (sha {sha} != recorded {})", cur.hash)}));
+        println!(
+            "{}",
+            serde_json::json!({"ok":false,"error":format!("active release integrity FAILED (sha {sha} != recorded {})", cur.hash)})
+        );
         std::process::exit(2);
     }
     // IDEMPOTENCY (self-heal task safety): if a live host worker already runs
@@ -324,7 +429,10 @@ fn cmd_launch() -> ! {
     // get a cheap no-op when the host is healthy. This is what makes the
     // scheduled-task periodic wake self-healing without duplicating the host.
     if host_already_running() {
-        println!("{}", serde_json::json!({"ok":true,"already_running":true,"version":cur.version,"hash":cur.hash,"note":"host worker already live; no-op (idempotent launch)"}));
+        println!(
+            "{}",
+            serde_json::json!({"ok":true,"already_running":true,"version":cur.version,"hash":cur.hash,"note":"host worker already live; no-op (idempotent launch)"})
+        );
         std::process::exit(0);
     }
     // Spawn the monitor (no `--child`); it supervises the `--child` worker.
@@ -341,11 +449,26 @@ fn cmd_launch() -> ! {
         .stderr(Stdio::null());
     let child = match cmd.spawn() {
         Ok(c) => c,
-        Err(e) => { println!("{}", serde_json::json!({"ok":false,"error":format!("spawn monitor: {e}")})); std::process::exit(2); }
+        Err(e) => {
+            println!(
+                "{}",
+                serde_json::json!({"ok":false,"error":format!("spawn monitor: {e}")})
+            );
+            std::process::exit(2);
+        }
     };
     let pid = child.id();
-    audit(&root, &format!("launch monitor pid={pid} version={} sha={}", cur.version, cur.hash));
-    println!("{}", serde_json::json!({"ok":true,"monitor_pid":pid,"version":cur.version,"hash":cur.hash,"exe":exe.to_string_lossy()}));
+    audit(
+        &root,
+        &format!(
+            "launch monitor pid={pid} version={} sha={}",
+            cur.version, cur.hash
+        ),
+    );
+    println!(
+        "{}",
+        serde_json::json!({"ok":true,"monitor_pid":pid,"version":cur.version,"hash":cur.hash,"exe":exe.to_string_lossy()})
+    );
     std::process::exit(0);
 }
 
@@ -356,7 +479,10 @@ fn cmd_status() -> ! {
     let root = releases_root();
     let cur = read_json::<Activation>(&root, CURRENT);
     let prev = read_json::<Activation>(&root, PREVIOUS);
-    println!("{}", serde_json::json!({"ok":true,"current":cur,"previous":prev,"release_root":root.to_string_lossy()}));
+    println!(
+        "{}",
+        serde_json::json!({"ok":true,"current":cur,"previous":prev,"release_root":root.to_string_lossy()})
+    );
     std::process::exit(0);
 }
 
@@ -370,9 +496,7 @@ fn cmd_status() -> ! {
 pub fn current_artifact_exe() -> Option<PathBuf> {
     let root = releases_root();
     let activation = read_json::<Activation>(&root, CURRENT)?;
-    let exe = root
-        .join(&activation.version)
-        .join("nai-fabric-host.exe");
+    let exe = root.join(&activation.version).join("nai-fabric-host.exe");
     if exe.is_file() {
         Some(exe)
     } else {
@@ -389,7 +513,11 @@ pub fn release_main(args: Vec<String>) {
     // The host binary passes the full argv (starting with "helldesk-release");
     // the console `helldesk-release` bin passes argv[0] already = the subcommand.
     // Find the subcommand position after the marker (if present).
-    let idx = args.iter().position(|a| a == "helldesk-release").map(|i| i + 1).unwrap_or(0);
+    let idx = args
+        .iter()
+        .position(|a| a == "helldesk-release")
+        .map(|i| i + 1)
+        .unwrap_or(0);
     let rest: Vec<String> = args.iter().skip(idx).cloned().collect();
     match rest.first().map(|s| s.as_str()).unwrap_or("status") {
         "install" => cmd_install(&rest[1..]),
@@ -400,7 +528,10 @@ pub fn release_main(args: Vec<String>) {
         "unautostart" => cmd_autostart(&[String::from("off")]),
         "status" => cmd_status(),
         other => {
-            println!("{}", serde_json::json!({"ok":false,"error":format!("unknown release subcommand: {other}"),"available":["install","list","rollback","launch","autostart","status"]}));
+            println!(
+                "{}",
+                serde_json::json!({"ok":false,"error":format!("unknown release subcommand: {other}"),"available":["install","list","rollback","launch","autostart","status"]})
+            );
             std::process::exit(2);
         }
     }
@@ -423,14 +554,28 @@ fn cmd_autostart(args: &[String]) -> ! {
             .args(["/RL", "LIMITED", "/IT"])
             .status();
         match status {
-            Ok(s) if s.success() => println!("{}", serde_json::json!({"ok":true,"autostart":"on","task":task,"command":qexe,"note":"Task Scheduler ONLOGON auto-start registered; host resumes active beads at logon"})),
-            other => println!("{}", serde_json::json!({"ok":false,"error":format!("schtasks create failed: {:?}", other), "task":task})),
+            Ok(s) if s.success() => println!(
+                "{}",
+                serde_json::json!({"ok":true,"autostart":"on","task":task,"command":qexe,"note":"Task Scheduler ONLOGON auto-start registered; host resumes active beads at logon"})
+            ),
+            other => println!(
+                "{}",
+                serde_json::json!({"ok":false,"error":format!("schtasks create failed: {:?}", other), "task":task})
+            ),
         }
     } else {
-        let status = std::process::Command::new("schtasks").args(["/Delete", "/F", "/TN", task]).status();
+        let status = std::process::Command::new("schtasks")
+            .args(["/Delete", "/F", "/TN", task])
+            .status();
         match status {
-            Ok(s) if s.success() => println!("{}", serde_json::json!({"ok":true,"autostart":"off","task":task})),
-            other => println!("{}", serde_json::json!({"ok":false,"error":format!("schtasks delete failed: {:?}", other), "task":task})),
+            Ok(s) if s.success() => println!(
+                "{}",
+                serde_json::json!({"ok":true,"autostart":"off","task":task})
+            ),
+            other => println!(
+                "{}",
+                serde_json::json!({"ok":false,"error":format!("schtasks delete failed: {:?}", other), "task":task})
+            ),
         }
     }
     std::process::exit(0);

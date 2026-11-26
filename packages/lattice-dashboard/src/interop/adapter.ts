@@ -1,6 +1,17 @@
-import type { Channel, Context, DesktopAgent, Listener } from '@finos/fdc3';
+import type {
+  AppIdentifier as Fdc3AppIdentifier,
+  AppProvidableContextMetadata,
+  Channel,
+  Context,
+  DesktopAgent,
+  Listener,
+} from '@finos/fdc3';
 import { shallowRef, type ShallowRef } from 'vue';
 import type { LogRecord } from '../telemetry/types';
+import type {
+  AppIdentifier,
+  ContextMetadata as InteropContextMetadata,
+} from '../extensions/contracts';
 import {
   INSPECT_TRACE_INTENT,
   TRACE_CONTEXT,
@@ -9,11 +20,37 @@ import {
   isLogSelectionContext,
   readTraceId,
 } from './contexts';
+import { fromFdc3Metadata } from './metadata';
 
 export type Fdc3Status = 'initializing' | 'ready' | 'unavailable' | 'error';
 
 /** Dedicated app channel for Lattice contexts (frozen contract §10). */
 export const LATTICE_APP_CHANNEL = 'nai.lattice';
+
+/**
+ * Standard FDC3 intents that the Markets workspace and an external app can
+ * raise. Registering a listener makes the Lattice dashboard a real FDC3 target
+ * for an external Desktop Agent, not only a context source.
+ */
+export const EXTERNAL_STANDARD_INTENTS = [
+  'ViewChart',
+  'ViewInstrument',
+  'ViewNews',
+  'ViewQuote',
+  'ViewResearch',
+] as const;
+
+export type ExternalStandardIntent = (typeof EXTERNAL_STANDARD_INTENTS)[number];
+
+export interface ExternalIntentResolution {
+  source: AppIdentifier;
+  intent: string;
+}
+
+export interface ExternalUserChannel {
+  id: string;
+  name: string | null;
+}
 
 /**
  * `app` means the adapter broadcasts/listens on the `nai.lattice` app channel.
@@ -23,7 +60,12 @@ export const LATTICE_APP_CHANNEL = 'nai.lattice';
 export type Fdc3ChannelMode = 'app' | 'default' | null;
 
 type FocusTraceHandler = (traceId: string) => void;
-type ContextHandler = (context: Context) => void;
+type ContextHandler = (context: Context, metadata: InteropContextMetadata | null) => void;
+type IntentHandler = (
+  intent: string,
+  context: Context,
+  metadata: InteropContextMetadata | null,
+) => void;
 
 function isContext(value: unknown): value is Context {
   return (
@@ -74,6 +116,14 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
   });
 }
 
+function toAppIdentifier(raw: Fdc3AppIdentifier): AppIdentifier {
+  return {
+    appId: raw.appId,
+    ...(raw.instanceId !== undefined ? { instanceId: raw.instanceId } : {}),
+    ...(raw.desktopAgent !== undefined ? { desktopAgent: raw.desktopAgent } : {}),
+  };
+}
+
 /**
  * Thin typed FDC3 adapter. An absent Desktop Agent is a normal state, never an
  * exception and never a fabricated agent: the dashboard stays fully usable.
@@ -86,6 +136,10 @@ export class Fdc3Adapter {
   /** App channel id once joined; null on the default-channel fallback. */
   readonly channel: ShallowRef<string | null> = shallowRef(null);
   readonly channelMode: ShallowRef<Fdc3ChannelMode> = shallowRef(null);
+  /** External user channel joined through the Desktop Agent, when supported. */
+  readonly userChannel: ShallowRef<string | null> = shallowRef(null);
+  readonly userChannels: ShallowRef<ExternalUserChannel[]> = shallowRef([]);
+  readonly userChannelsSupported: ShallowRef<boolean> = shallowRef(false);
 
   private readonly injectedAgent: DesktopAgent | null | undefined;
   private readonly resolveAgent: () => Promise<DesktopAgent | null>;
@@ -95,6 +149,7 @@ export class Fdc3Adapter {
   private listeners: Listener[] = [];
   private focusHandlers = new Set<FocusTraceHandler>();
   private contextHandlers = new Set<ContextHandler>();
+  private intentHandlers = new Set<IntentHandler>();
   private disposed = false;
   private connecting: Promise<void> | null = null;
 
@@ -140,10 +195,10 @@ export class Fdc3Adapter {
    * Private contexts deliberately stay on the agent's default channel and are
    * never published on the shared `nai.lattice` app channel.
    */
-  async raisePrivate(context: Context): Promise<boolean> {
+  async raisePrivate(context: Context, metadata?: AppProvidableContextMetadata): Promise<boolean> {
     if (this.disposed || this.agent === null || this.status.value !== 'ready') return false;
     try {
-      await this.agent.broadcast(context);
+      await this.agent.broadcast(context, metadata);
       this.lastError.value = null;
       return true;
     } catch (error) {
@@ -152,14 +207,17 @@ export class Fdc3Adapter {
     }
   }
 
-  private async raiseContext(context: Context): Promise<boolean> {
+  private async raiseContext(
+    context: Context,
+    metadata?: AppProvidableContextMetadata,
+  ): Promise<boolean> {
     if (this.disposed || this.agent === null || this.status.value !== 'ready') return false;
     try {
       if (this.channelObject !== null) {
-        await this.channelObject.broadcast(context);
+        await this.channelObject.broadcast(context, metadata);
       } else {
         // Honest fallback for an agent without Channel support.
-        await this.agent.broadcast(context);
+        await this.agent.broadcast(context, metadata);
       }
       this.lastError.value = null;
       return true;
@@ -184,17 +242,188 @@ export class Fdc3Adapter {
     };
   }
 
+  /** Standard market intents received from an external Desktop Agent. */
+  onIntent(handler: IntentHandler): () => void {
+    this.intentHandlers.add(handler);
+    return () => {
+      this.intentHandlers.delete(handler);
+    };
+  }
+
   /**
    * Publishes a declared extension/Lattice context on the app channel. Kept
    * separate from `raiseSelection` so the adapter never guesses a payload
    * shape it did not validate at the call site.
    */
-  async raiseAny(context: Context): Promise<boolean> {
+  async raiseAny(
+    context: Context,
+    metadata?: AppProvidableContextMetadata,
+  ): Promise<boolean> {
     if (!isContext(context)) {
       this.lastError.value = 'context failed validation';
       return false;
     }
-    return this.raiseContext(context);
+    return this.raiseContext(context, metadata);
+  }
+
+  /**
+   * Broadcasts on the agent's current user channel. This is the explicit
+   * channel-selection path: the user joins a channel, then contexts go there.
+   */
+  async broadcastOnUserChannel(
+    context: Context,
+    metadata?: AppProvidableContextMetadata,
+  ): Promise<boolean> {
+    if (this.disposed || this.agent === null || this.status.value !== 'ready') return false;
+    if (!isContext(context)) {
+      this.lastError.value = 'context failed validation';
+      return false;
+    }
+    try {
+      await this.agent.broadcast(context, metadata);
+      this.lastError.value = null;
+      return true;
+    } catch (error) {
+      this.lastError.value = error instanceof Error ? error.message : 'user-channel broadcast failed';
+      return false;
+    }
+  }
+
+  /** Opens an app known to the external Desktop Agent's own app directory. */
+  async openApp(
+    appId: string,
+    context?: Context | null,
+    metadata?: AppProvidableContextMetadata,
+  ): Promise<AppIdentifier | null> {
+    if (this.disposed || this.agent === null || this.status.value !== 'ready') {
+      this.lastError.value = 'no desktop agent';
+      return null;
+    }
+    if (typeof appId !== 'string' || appId.trim().length === 0) {
+      this.lastError.value = 'appId is required';
+      return null;
+    }
+    if (typeof this.agent.open !== 'function') {
+      this.lastError.value = 'desktop agent does not expose open()';
+      return null;
+    }
+    try {
+      const result = await this.agent.open(
+        { appId: appId.trim() },
+        context ?? null,
+        metadata,
+      );
+      this.lastError.value = null;
+      return toAppIdentifier(result);
+    } catch (error) {
+      this.lastError.value = error instanceof Error ? error.message : 'open failed';
+      return null;
+    }
+  }
+
+  /** Raises an intent through the external Desktop Agent, if one is present. */
+  async raiseIntent(
+    intent: string,
+    context: Context,
+    appId?: string,
+    metadata?: AppProvidableContextMetadata,
+  ): Promise<ExternalIntentResolution | null> {
+    if (this.disposed || this.agent === null || this.status.value !== 'ready') {
+      this.lastError.value = 'no desktop agent';
+      return null;
+    }
+    if (typeof intent !== 'string' || intent.trim().length === 0) {
+      this.lastError.value = 'intent is required';
+      return null;
+    }
+    try {
+      const resolution = await this.agent.raiseIntent(
+        intent.trim(),
+        context,
+        appId !== undefined ? { appId } : undefined,
+        undefined,
+        metadata,
+      );
+      this.lastError.value = null;
+      return { source: toAppIdentifier(resolution.source), intent: resolution.intent };
+    } catch (error) {
+      this.lastError.value = error instanceof Error ? error.message : 'raiseIntent failed';
+      return null;
+    }
+  }
+
+  async refreshUserChannels(): Promise<ExternalUserChannel[]> {
+    if (this.disposed || this.agent === null || this.status.value !== 'ready') {
+      this.userChannels.value = [];
+      this.userChannelsSupported.value = false;
+      return [];
+    }
+    if (typeof this.agent.getUserChannels !== 'function') {
+      this.userChannels.value = [];
+      this.userChannelsSupported.value = false;
+      return [];
+    }
+    try {
+      const channels = await this.agent.getUserChannels();
+      const mapped = channels.map((channel) => ({
+        id: channel.id,
+        name: channel.displayMetadata?.name ?? null,
+      }));
+      this.userChannels.value = mapped;
+      this.userChannelsSupported.value = true;
+      this.lastError.value = null;
+      return mapped;
+    } catch (error) {
+      this.userChannels.value = [];
+      this.userChannelsSupported.value = false;
+      this.lastError.value = error instanceof Error ? error.message : 'user channel lookup failed';
+      return [];
+    }
+  }
+
+  async joinUserChannel(channelId: string): Promise<boolean> {
+    if (this.disposed || this.agent === null || this.status.value !== 'ready') {
+      this.lastError.value = 'no desktop agent';
+      return false;
+    }
+    if (typeof this.agent.joinUserChannel !== 'function') {
+      this.lastError.value = 'desktop agent does not support user channels';
+      return false;
+    }
+    const id = channelId.trim();
+    if (id.length === 0) {
+      this.lastError.value = 'channel id is required';
+      return false;
+    }
+    try {
+      await this.agent.joinUserChannel(id);
+      this.userChannel.value = id;
+      this.lastError.value = null;
+      return true;
+    } catch (error) {
+      this.lastError.value = error instanceof Error ? error.message : 'joinUserChannel failed';
+      return false;
+    }
+  }
+
+  async leaveCurrentChannel(): Promise<boolean> {
+    if (this.disposed || this.agent === null || this.status.value !== 'ready') {
+      this.lastError.value = 'no desktop agent';
+      return false;
+    }
+    if (typeof this.agent.leaveCurrentChannel !== 'function') {
+      this.lastError.value = 'desktop agent does not support user channels';
+      return false;
+    }
+    try {
+      await this.agent.leaveCurrentChannel();
+      this.userChannel.value = null;
+      this.lastError.value = null;
+      return true;
+    } catch (error) {
+      this.lastError.value = error instanceof Error ? error.message : 'leaveCurrentChannel failed';
+      return false;
+    }
   }
 
   dispose(): void {
@@ -203,10 +432,15 @@ export class Fdc3Adapter {
       this.unsubscribeQuietly(listener);
     }
     this.focusHandlers.clear();
+    this.contextHandlers.clear();
+    this.intentHandlers.clear();
     this.agent = null;
     this.channelObject = null;
     this.channel.value = null;
     this.channelMode.value = null;
+    this.userChannel.value = null;
+    this.userChannels.value = [];
+    this.userChannelsSupported.value = false;
   }
 
   private async doConnect(): Promise<void> {
@@ -267,14 +501,31 @@ export class Fdc3Adapter {
     });
     this.listeners.push(intentListener);
 
+    // Standard market intents: an external app can target the Lattice
+    // dashboard and the local hub resolves the intent to the Markets panel.
+    for (const intent of EXTERNAL_STANDARD_INTENTS) {
+      try {
+        const standard = await agent.addIntentListener(intent, (context, metadata) =>
+          this.dispatchIntent(intent, context, metadata),
+        );
+        this.listeners.push(standard);
+      } catch {
+        // An agent may reject an intent listener; other intents still work.
+      }
+    }
+
     // Wildcard channel listener: lets non-trace Lattice contexts reach the
     // local hub when an external agent supports the standard `null` wildcard.
     // Its absence never blocks readiness.
     try {
       const wildcard =
         channel !== null
-          ? await channel.addContextListener(null, (context) => this.dispatchContext(context))
-          : await agent.addContextListener(null, (context) => this.dispatchContext(context));
+          ? await channel.addContextListener(null, (context, metadata) =>
+              this.dispatchContext(context, metadata),
+            )
+          : await agent.addContextListener(null, (context, metadata) =>
+              this.dispatchContext(context, metadata),
+            );
       this.listeners.push(wildcard);
     } catch {
       // Older agents may reject a wildcard listener; trace focus still works.
@@ -295,6 +546,7 @@ export class Fdc3Adapter {
         ? `desktop agent connected · app channel ${LATTICE_APP_CHANNEL}`
         : 'desktop agent connected · default channel (agent has no app channels)';
     this.lastError.value = null;
+    void this.refreshUserChannels();
   }
 
   private async resolveAppChannel(agent: DesktopAgent): Promise<Channel | null> {
@@ -334,13 +586,26 @@ export class Fdc3Adapter {
     }
   }
 
-  private dispatchContext(context: Context): void {
+  private dispatchContext(context: Context, rawMetadata: unknown): void {
     if (this.disposed || !isContext(context)) return;
+    const metadata = fromFdc3Metadata(rawMetadata);
     for (const handler of this.contextHandlers) {
       try {
-        handler(context);
+        handler(context, metadata);
       } catch {
         // One consumer must not break interop delivery.
+      }
+    }
+  }
+
+  private dispatchIntent(intent: string, context: Context, rawMetadata: unknown): void {
+    if (this.disposed || !isContext(context)) return;
+    const metadata = fromFdc3Metadata(rawMetadata);
+    for (const handler of this.intentHandlers) {
+      try {
+        handler(intent, context, metadata);
+      } catch {
+        // One handler must not break interop delivery.
       }
     }
   }

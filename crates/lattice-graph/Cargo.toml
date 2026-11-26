@@ -10,7 +10,11 @@ description = "NAI Lattice lattice-graph."
 readme = "README.md"
 
 [dependencies]
-nai-lattice-core = { path = "../lattice-core", version = "0.1.5" }
+nai-lattice-core = { path = "../lattice-core", version = "0.1.7" }
+nai-lattice-hotstore = { path = "../lattice-hotstore", version = "0.1.7" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+[dev-dependencies]
+nai-lattice-hotstore-surrealkv = { path = "../lattice-hotstore-surrealkv", version = "0.1.7" }
+tempfile = "3"

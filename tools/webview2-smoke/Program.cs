@@ -58,7 +58,7 @@ internal static class Program
     }
 }
 
-internal sealed class SmokeForm : Form
+internal sealed partial class SmokeForm : Form
 {
     private const int NavigationTimeoutMs = 30_000;
     private static readonly string[] AuditTabs =
@@ -91,6 +91,7 @@ internal sealed class SmokeForm : Form
 
     private readonly Options _options;
     private readonly WebView2 _webView;
+    private readonly List<CoreWebView2Frame> _auditFrames = new();
 
     public Dictionary<string, object?> Result { get; private set; } = new()
     {
@@ -132,6 +133,11 @@ internal sealed class SmokeForm : Form
             var core = _webView.CoreWebView2 ?? throw new InvalidOperationException("CoreWebView2 was not created");
             core.Settings.AreDevToolsEnabled = false;
             core.Settings.IsStatusBarEnabled = false;
+            if (_options.AuditDock || _options.AuditDockCompound)
+            {
+                await core.AddScriptToExecuteOnDocumentCreatedAsync(ReadEmbeddedDockAudit());
+                core.FrameCreated += (_, frameArgs) => _auditFrames.Add(frameArgs.Frame);
+            }
 
             var navigated = new TaskCompletionSource<CoreWebView2NavigationCompletedEventArgs>(
                 TaskCreationOptions.RunContinuationsAsynchronously);
@@ -234,6 +240,25 @@ internal sealed class SmokeForm : Form
                     {
                         result["ok"] = false;
                         result["error"] = "discover accessibility: truncated value is not fully reachable";
+                    }
+                }
+
+                if (_options.AuditDock || _options.AuditDockCompound)
+                {
+                    var dockAudit = await AuditDockAsync(core, outDir);
+                    result["dockAudit"] = dockAudit;
+                    result["dockAuditJson"] = dockAudit["json"];
+                    result["dockEnvironment"] = dockAudit.TryGetValue("environment", out var dockEnvironment) ? dockEnvironment : null;
+                    result["dockMode"] = dockAudit.TryGetValue("mode", out var dockMode) ? dockMode : null;
+                    result["dockOk"] = dockAudit.TryGetValue("ok", out var dockOk) ? dockOk : false;
+                    if (!DictBool(dockAudit, "ok"))
+                    {
+                        result["ok"] = false;
+                        var failureList =
+                            dockAudit.TryGetValue("failures", out var rawFailures) && rawFailures is IEnumerable<string> failures
+                                ? failures
+                                : Array.Empty<string>();
+                        result["error"] = "dock audit: " + string.Join("; ", failureList);
                     }
                 }
 
@@ -1715,6 +1740,9 @@ internal sealed record Options(
     bool AuditTicker,
     bool AuditDiscover,
     bool AuditContrast,
+    bool AuditDock,
+    bool AuditDockCompound,
+    bool RequireExtensions,
     string? SearchQuery,
     string? OutDir)
 {
@@ -1731,6 +1759,9 @@ internal sealed record Options(
         var auditContrast = false;
         var auditTicker = false;
         var auditDiscover = false;
+        var auditDock = false;
+        var auditDockCompound = false;
+        var requireExtensions = false;
         string? searchQuery = null;
 
         for (var i = 0; i < args.Length; i++)
@@ -1782,6 +1813,15 @@ internal sealed record Options(
                 case "--audit-contrast":
                     auditContrast = true;
                     break;
+                case "--audit-dock":
+                    auditDock = true;
+                    break;
+                case "--audit-dock-compound":
+                    auditDockCompound = true;
+                    break;
+                case "--require-extensions":
+                    requireExtensions = true;
+                    break;
                 case "--search-query":
                     searchQuery = Value(args, ref i);
                     break;
@@ -1804,7 +1844,7 @@ internal sealed record Options(
             throw new ArgumentException("--out is required");
         }
 
-        return new Options(url, output, waitMs, userDataDir, width, height, audit, auditTicker, auditDiscover, auditContrast, searchQuery, outDir);
+        return new Options(url, output, waitMs, userDataDir, width, height, audit, auditTicker, auditDiscover, auditContrast, auditDock, auditDockCompound, requireExtensions, searchQuery, outDir);
     }
 
     private static string Value(string[] args, ref int index)

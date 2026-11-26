@@ -8,6 +8,7 @@ import {
   buildHostChartOption,
   gpuMemoryPercent,
   memoryUsedPercent,
+  type HostAvailability,
   type HostGpuMetrics,
   type HostNpuMetrics,
 } from '../../host/host-metrics';
@@ -92,7 +93,11 @@ function hasGpuMetrics(device: HostGpuMetrics): boolean {
 }
 
 function hasGpuMemory(device: HostGpuMetrics): boolean {
-  return device.memoryUsedBytes !== null || device.memoryTotalBytes !== null;
+  return (
+    device.memoryUsedBytes !== null ||
+    device.memoryCapacityBytes !== null ||
+    device.memoryTotalBytes !== null
+  );
 }
 
 function deviceMeta(vendor: string | null, source: string | null): string {
@@ -100,6 +105,222 @@ function deviceMeta(vendor: string | null, source: string | null): string {
     (part): part is string => part !== null && part.length > 0,
   );
   return parts.length > 0 ? parts.join(' · ') : 'vendor/source not reported';
+}
+
+function availabilityReason(
+  device: { availability?: HostAvailability },
+  key: string,
+): string | null {
+  const entry = device.availability?.[key];
+  if (entry === undefined || entry.state === 'measured') return null;
+  return entry.reason ?? 'not exposed by this host API';
+}
+
+function hasExtendedProvenance(device: {
+  backend?: string | null;
+  availability?: HostAvailability;
+}): boolean {
+  return (
+    (device.backend !== null && device.backend !== undefined) ||
+    Object.keys(device.availability ?? {}).length > 0
+  );
+}
+
+function gpuGaps(device: HostGpuMetrics): Array<{ label: string; reason: string }> {
+  const gaps: Array<{ label: string; reason: string }> = [];
+  if (device.utilizationPct === null) {
+    gaps.push({
+      label: 'utilization',
+      reason: availabilityReason(device, 'utilizationPct') ?? 'not exposed by this host API',
+    });
+  }
+  if (device.memoryUsedBytes === null) {
+    gaps.push({
+      label: 'memory used',
+      reason: availabilityReason(device, 'memory') ?? 'not exposed by this host API',
+    });
+  }
+  if (device.memoryCapacityBytes === null && device.memoryTotalBytes === null) {
+    gaps.push({
+      label: 'memory capacity',
+      reason: availabilityReason(device, 'memoryCapacity') ?? 'not exposed by this host API',
+    });
+  }
+  if (device.temperatureC === null) {
+    gaps.push({
+      label: 'temperature',
+      reason: availabilityReason(device, 'temperature') ?? 'not exposed by this host API',
+    });
+  }
+  if (hasExtendedProvenance(device)) {
+    if (device.memoryBudgetBytes === null) {
+      gaps.push({
+        label: 'memory budget',
+        reason: availabilityReason(device, 'memoryBudget') ?? 'not exposed by this host API',
+      });
+    }
+    if (device.driverVersion === null) {
+      gaps.push({
+        label: 'driver',
+        reason: availabilityReason(device, 'driver') ?? 'not exposed by this host API',
+      });
+    }
+    if (device.architectureFamily === null) {
+      gaps.push({
+        label: 'architecture',
+        reason: availabilityReason(device, 'architecture') ?? 'not exposed by this host API',
+      });
+    }
+    if (device.persistentId === null) {
+      gaps.push({
+        label: 'identity',
+        reason: availabilityReason(device, 'identity') ?? 'not exposed by this host API',
+      });
+    }
+  }
+  return gaps;
+}
+
+function npuGaps(npu: HostNpuMetrics): Array<{ label: string; reason: string }> {
+  const gaps: Array<{ label: string; reason: string }> = [];
+  if (npu.utilizationPct === null) {
+    gaps.push({
+      label: 'utilization',
+      reason: availabilityReason(npu, 'utilizationPct') ?? 'not exposed by this host API',
+    });
+  }
+  if (npu.memoryUsedBytes === null) {
+    gaps.push({
+      label: 'memory',
+      reason: availabilityReason(npu, 'memory') ?? 'not exposed by this host API',
+    });
+  }
+  if (hasExtendedProvenance(npu)) {
+    if (npu.memoryCapacityBytes === null) {
+      gaps.push({
+        label: 'memory capacity',
+        reason: availabilityReason(npu, 'memoryCapacity') ?? 'not exposed by this host API',
+      });
+    }
+    if (npu.memoryBudgetBytes === null) {
+      gaps.push({
+        label: 'memory budget',
+        reason: availabilityReason(npu, 'memoryBudget') ?? 'not exposed by this host API',
+      });
+    }
+    if (npu.runtimeVersion === null) {
+      gaps.push({
+        label: 'runtime',
+        reason: availabilityReason(npu, 'runtime') ?? 'not exposed by this host API',
+      });
+    }
+    if (npu.installedCompilerVersion === null && npu.compilerVersion === null) {
+      gaps.push({
+        label: 'installed compiler',
+        reason: availabilityReason(npu, 'compilerInstalled') ?? 'not exposed by this host API',
+      });
+    }
+    if (npu.loadedCompilerVersion === null) {
+      gaps.push({
+        label: 'loaded compiler',
+        reason: availabilityReason(npu, 'compilerLoaded') ?? 'not exposed by this host API',
+      });
+    }
+    if (npu.modelCompilerVersion === null) {
+      gaps.push({
+        label: 'model compiler',
+        reason: availabilityReason(npu, 'compilerModel') ?? 'not exposed by this host API',
+      });
+    }
+    if (npu.driverVersion === null) {
+      gaps.push({
+        label: 'driver',
+        reason: availabilityReason(npu, 'driver') ?? 'not exposed by this host API',
+      });
+    }
+    if (npu.firmwareVersion === null) {
+      gaps.push({
+        label: 'firmware',
+        reason: availabilityReason(npu, 'firmware') ?? 'not exposed by this host API',
+      });
+    }
+  }
+  return gaps;
+}
+
+/** Keep the metadata grid compact; the full reason belongs in the gaps list. */
+function npuFact(value: string | null): string {
+  return value ?? 'not exposed';
+}
+
+function gpuFact(value: string | null): string {
+  return value ?? 'not exposed';
+}
+
+function byteFact(value: number | null): string {
+  return value === null ? 'not exposed' : formatBytes(value);
+}
+
+function shortPnp(value: string | null): string {
+  if (value === null) return 'not exposed';
+  const match = /(VEN_[0-9A-Fa-f]{4}&DEV_[0-9A-Fa-f]{4})/.exec(value);
+  return match?.[1] ?? value;
+}
+
+function identityLabel(device: {
+  pnpDeviceId: string | null;
+  identityMapping: string | null;
+}): string {
+  if (device.pnpDeviceId !== null) return shortPnp(device.pnpDeviceId);
+  if (device.identityMapping === 'ambiguous') return 'ambiguous';
+  if (device.identityMapping === 'unmatched') return 'unmatched';
+  return 'not exposed';
+}
+
+function budgetLabel(device: {
+  memoryBudgetBytes: number | null;
+  memoryBudgetSegment: string | null;
+  memoryBudgetProcessId: number | null;
+}): string {
+  if (device.memoryBudgetBytes === null) return 'not exposed';
+  const segment =
+    device.memoryBudgetSegment === 'local-unified'
+      ? 'unified'
+      : (device.memoryBudgetSegment ?? '');
+  const process =
+    device.memoryBudgetProcessId === null ? '' : ` · PID ${device.memoryBudgetProcessId}`;
+  return `${formatBytes(device.memoryBudgetBytes)}${segment.length > 0 ? ` (${segment})` : ''}${process}`;
+}
+
+function processLabel(device: {
+  memoryBudgetProcessId: number | null;
+  memoryBudgetProcessName: string | null;
+}): string {
+  if (device.memoryBudgetProcessId === null) return 'process not reported';
+  return `PID ${device.memoryBudgetProcessId}${
+    device.memoryBudgetProcessName === null ? '' : ` · ${device.memoryBudgetProcessName}`
+  }`;
+}
+
+function budgetScopeTitle(device: {
+  memoryBudgetSource: string | null;
+  memoryBudgetScope: string | null;
+  memoryBudgetSegment: string | null;
+  memoryBudgetProcessId: number | null;
+  memoryBudgetProcessName: string | null;
+}): string {
+  return [
+    device.memoryBudgetSource ?? 'DXGI QueryVideoMemoryInfo',
+    device.memoryBudgetScope ?? 'scope not reported',
+    device.memoryBudgetSegment ?? 'segment not reported',
+    processLabel(device),
+    'process-local budget, not system-wide GPU usage',
+  ].join(' · ');
+}
+
+function memoryCardLabel(device: HostGpuMetrics): string {
+  const kind = device.memoryKind === 'shared' ? 'shared memory' : 'memory';
+  return device.memoryUsedScope === null ? kind : `${kind} (${device.memoryUsedScope})`;
 }
 
 onMounted(() => store.start());
@@ -144,7 +365,7 @@ onBeforeUnmount(() => store.dispose());
       <section class="block block--devices">
         <div class="block-head">
           <h2>gpu</h2>
-          <span v-if="gpuDevices.length === 0" class="gpu-absent">no NVIDIA sampler on this host</span>
+          <span v-if="gpuDevices.length === 0" class="gpu-absent">no GPU sampler on this host</span>
           <span v-else class="panel-meta">
             {{ formatCount(gpuDevices.length) }} adapter{{ gpuDevices.length === 1 ? '' : 's' }}
           </span>
@@ -181,30 +402,90 @@ onBeforeUnmount(() => store.dispose());
                 </span>
               </article>
               <article v-if="hasGpuMemory(device)" class="metric-card">
-                <span class="metric-label">memory</span>
+                <span class="metric-label">{{ memoryCardLabel(device) }}</span>
                 <span class="metric-value nai-numbers">
-                  {{ formatBytes(device.memoryUsedBytes) }} / {{ formatBytes(device.memoryTotalBytes) }}
+                  {{ formatBytes(device.memoryUsedBytes) }} /
+                  {{ formatBytes(device.memoryCapacityBytes ?? device.memoryTotalBytes) }}
                 </span>
                 <span v-if="gpuMemoryPercent(device) !== null" class="meter" aria-hidden="true">
                   <i :style="{ width: percentWidth(gpuMemoryPercent(device)) }" />
                 </span>
-                <span class="metric-hint nai-numbers">
-                  {{ formatPercent(gpuMemoryPercent(device)) }} used
+                <span v-if="gpuMemoryPercent(device) !== null" class="metric-hint nai-numbers">
+                  {{ formatPercent(gpuMemoryPercent(device)) }} of capacity
                 </span>
+                <span v-else class="metric-hint">capacity not exposed</span>
               </article>
               <article v-if="device.temperatureC !== null" class="metric-card">
                 <span class="metric-label">temperature</span>
                 <span class="metric-value nai-numbers">{{ device.temperatureC }} °C</span>
               </article>
             </div>
-            <p v-else class="honest-gap honest-gap--device" role="status">
-              utilization, memory and temperature are not exposed by this host API.
-              <span v-if="device.detail !== null" class="device-detail">{{ device.detail }}</span>
-            </p>
+            <div v-else class="honest-gap honest-gap--device" role="status">
+              No GPU utilization, memory or temperature was measured for this adapter.
+            </div>
 
-            <p v-if="hasGpuMetrics(device) && device.detail !== null" class="device-detail">
-              {{ device.detail }}
-            </p>
+            <dl
+              v-if="
+                device.driverVersion !== null ||
+                device.memoryKind !== null ||
+                device.architectureFamily !== null ||
+                device.persistentId !== null ||
+                device.identityMapping !== null ||
+                device.memoryBudgetBytes !== null ||
+                device.sampledAt !== null
+              "
+              class="device-facts"
+            >
+              <div class="device-fact">
+                <dt>architecture</dt>
+                <dd :title="device.architectureSource ?? availabilityReason(device, 'architecture') ?? ''">
+                  {{ gpuFact(device.architectureFamily) }}
+                </dd>
+              </div>
+              <div class="device-fact">
+                <dt>device id</dt>
+                <dd :title="device.identityMappingReason ?? device.persistentId ?? ''">
+                  {{ identityLabel(device) }}
+                </dd>
+              </div>
+              <div class="device-fact">
+                <dt>driver</dt>
+                <dd
+                  :class="{ 'device-fact--missing': device.driverVersion === null }"
+                  :title="availabilityReason(device, 'driver') ?? ''"
+                >
+                  {{ gpuFact(device.driverVersion) }}
+                </dd>
+              </div>
+              <div v-if="device.memoryKind !== null" class="device-fact">
+                <dt>memory pool</dt>
+                <dd>{{ device.memoryKind }}</dd>
+              </div>
+              <div class="device-fact">
+                <dt>memory budget (process budget)</dt>
+                <dd :title="budgetScopeTitle(device)">
+                  {{ budgetLabel(device) }}
+                </dd>
+              </div>
+              <div class="device-fact">
+                <dt>process usage</dt>
+                <dd :title="budgetScopeTitle(device)">
+                  {{ byteFact(device.memoryBudgetUsageBytes) }}
+                </dd>
+              </div>
+              <div class="device-fact">
+                <dt>sample</dt>
+                <dd class="nai-numbers">
+                  {{ formatDateTime(device.sampledAt ?? metrics?.generatedAt ?? null) }}
+                </dd>
+              </div>
+            </dl>
+
+            <ul v-if="gpuGaps(device).length > 0" class="device-gaps" role="status">
+              <li v-for="gap in gpuGaps(device)" :key="gap.label">
+                <strong>{{ gap.label }}</strong> — {{ gap.reason }}
+              </li>
+            </ul>
           </article>
         </div>
       </section>
@@ -225,22 +506,120 @@ onBeforeUnmount(() => store.dispose());
             <span v-if="npu.status !== null" class="device-status">{{ npu.status }}</span>
             <span class="device-meta">{{ deviceMeta(npu.vendor, npu.source) }}</span>
           </div>
-          <div v-if="npu.utilizationPct !== null" class="card-grid">
-            <article class="metric-card">
+          <div v-if="npu.utilizationPct !== null || npu.memoryUsedBytes !== null" class="card-grid">
+            <article v-if="npu.utilizationPct !== null" class="metric-card">
               <span class="metric-label">utilization</span>
               <span class="metric-value nai-numbers">{{ formatPercent(npu.utilizationPct) }}</span>
               <span class="meter" aria-hidden="true">
                 <i :style="{ width: percentWidth(npu.utilizationPct) }" />
               </span>
             </article>
+            <article v-if="npu.memoryUsedBytes !== null" class="metric-card">
+              <span class="metric-label">
+                {{ npu.memoryKind === 'shared' ? 'shared memory used' : 'memory used' }}
+                ({{ npu.memoryUsedScope ?? 'scope not reported' }})
+              </span>
+              <span class="metric-value nai-numbers">{{ formatBytes(npu.memoryUsedBytes) }}</span>
+              <span v-if="npu.memoryCapacityBytes !== null" class="metric-hint nai-numbers">
+                / {{ formatBytes(npu.memoryCapacityBytes) }} capacity
+              </span>
+              <span v-else class="metric-hint">capacity not exposed</span>
+            </article>
           </div>
-          <p v-else class="honest-gap honest-gap--device" role="status">
-            NPU utilization is not exposed by this host API.
-            <span v-if="npu.detail !== null" class="device-detail">{{ npu.detail }}</span>
+
+          <dl class="device-facts device-facts--npu">
+            <div class="device-fact">
+              <dt>status</dt>
+              <dd>{{ npu.status ?? 'unknown' }}</dd>
+            </div>
+            <div class="device-fact">
+              <dt>vendor</dt>
+              <dd>{{ npu.vendor ?? 'unknown' }}</dd>
+            </div>
+            <div class="device-fact">
+              <dt>device</dt>
+              <dd>{{ npu.name ?? 'unknown' }}</dd>
+            </div>
+            <div class="device-fact">
+              <dt>device id</dt>
+              <dd :title="npu.persistentId ?? ''">{{ shortPnp(npu.pnpDeviceId) }}</dd>
+            </div>
+            <div class="device-fact">
+              <dt>runtime</dt>
+              <dd :title="npu.runtimeSource ?? availabilityReason(npu, 'runtime') ?? ''">
+                {{ npuFact(npu.runtimeVersion) }}
+              </dd>
+            </div>
+            <div class="device-fact device-fact--compiler">
+              <dt>installed compiler</dt>
+              <dd
+                :title="npu.installedCompilerSource ?? npu.compilerSource ?? availabilityReason(npu, 'compilerInstalled') ?? ''"
+              >
+                {{ npuFact(npu.installedCompilerVersion ?? npu.compilerVersion) }}
+              </dd>
+            </div>
+            <div class="device-fact device-fact--compiler">
+              <dt>loaded compiler</dt>
+              <dd :title="npu.loadedCompilerSource ?? availabilityReason(npu, 'compilerLoaded') ?? ''">
+                {{ npu.loadedCompilerVersion ?? 'not loaded' }}
+              </dd>
+            </div>
+            <div class="device-fact">
+              <dt>model compiler (LUSI)</dt>
+              <dd :title="npu.modelCompilerSource ?? availabilityReason(npu, 'compilerModel') ?? ''">
+                {{ npu.modelCompilerVersion ?? 'not reported by host' }}
+              </dd>
+            </div>
+            <div class="device-fact">
+              <dt>driver</dt>
+              <dd :title="availabilityReason(npu, 'driver') ?? ''">
+                {{ npuFact(npu.driverVersion) }}
+              </dd>
+            </div>
+            <div class="device-fact">
+              <dt>firmware</dt>
+              <dd :title="availabilityReason(npu, 'firmware') ?? ''">
+                {{ npuFact(npu.firmwareVersion) }}
+              </dd>
+            </div>
+            <div class="device-fact">
+              <dt>memory capacity</dt>
+              <dd :title="npu.memoryCapacitySource ?? availabilityReason(npu, 'memoryCapacity') ?? ''">
+                {{ byteFact(npu.memoryCapacityBytes) }}
+              </dd>
+            </div>
+            <div class="device-fact">
+              <dt>memory budget</dt>
+              <dd :title="npu.memoryBudgetSource ?? availabilityReason(npu, 'memoryBudget') ?? ''">
+                {{ budgetLabel(npu) }}
+              </dd>
+            </div>
+            <div class="device-fact">
+              <dt>sample</dt>
+              <dd class="nai-numbers">
+                {{ formatDateTime(npu.sampledAt ?? metrics?.generatedAt ?? null) }}
+              </dd>
+            </div>
+          </dl>
+          <p v-if="npu.installedCompilerSource !== null || npu.compilerSource !== null" class="device-fact-source">
+            installed compiler source: {{ npu.installedCompilerSource ?? npu.compilerSource }}
           </p>
-          <p v-if="npu.utilizationPct !== null && npu.detail !== null" class="device-detail">
-            {{ npu.detail }}
+          <p v-if="npu.loadedCompilerSource !== null" class="device-fact-source">
+            loaded compiler source: {{ npu.loadedCompilerSource }}
           </p>
+          <p v-if="npu.modelCompilerSource !== null" class="device-fact-source">
+            model compiler source: {{ npu.modelCompilerSource }}
+          </p>
+          <p v-if="npu.runtimeSource !== null" class="device-fact-source">
+            runtime source: {{ npu.runtimeSource }}
+          </p>
+
+          <ul v-if="npuGaps(npu).length > 0" class="device-gaps" role="status">
+            <li v-for="gap in npuGaps(npu)" :key="gap.label">
+              <strong>{{ gap.label }}</strong> — {{ gap.reason }}
+            </li>
+          </ul>
+          <p v-if="npu.detail !== null" class="device-detail">{{ npu.detail }}</p>
         </article>
       </section>
 
@@ -301,6 +680,8 @@ onBeforeUnmount(() => store.dispose());
 </template>
 
 <style scoped>
+/* Theme contract: hardware cards consume shared --nai-* Saigon tokens only.
+   Do not introduce local colours, spacing scales or typography scales here. */
 .host-panel {
   display: flex;
   flex-direction: column;
@@ -509,6 +890,73 @@ button:disabled {
 
 .honest-gap--device {
   margin-top: 0;
+}
+
+.device-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: var(--nai-space-3);
+  margin: var(--nai-space-3) 0 0;
+  padding-top: var(--nai-space-3);
+  border-top: var(--nai-hairline) solid var(--nai-line);
+}
+
+.device-fact {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.device-fact dt {
+  color: var(--nai-dim);
+  font-size: 9px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+.device-fact dd {
+  margin: 0;
+  color: var(--nai-fg-soft);
+  font-size: 10px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.device-fact--compiler dd {
+  color: var(--nai-accent);
+  font-weight: 700;
+}
+
+.device-fact--missing {
+  color: var(--nai-muted);
+}
+
+.device-fact-source {
+  margin: var(--nai-space-2) 0 0;
+  color: var(--nai-dim);
+  font-size: 9px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.device-gaps {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: var(--nai-space-2) 0 0;
+  padding: 0;
+  list-style: none;
+  color: var(--nai-muted);
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+.device-gaps strong {
+  color: var(--nai-fg-soft);
+  font-weight: 400;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
 }
 
 .card-grid {

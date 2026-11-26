@@ -1,0 +1,107 @@
+{
+  "schema": "nai.module.v1",
+  "id": "nai.signal.momentum",
+  "name": "SIGNAL Momentum",
+  "description": "NAI SIGNAL trend momentum plus optional signed analytics. Unavailable sidecars are reported honestly; no causal or price claim is fabricated.",
+  "version": "1.0.0",
+  "vendor": {
+    "id": "nanotrik",
+    "name": "NANOTRIK.AI"
+  },
+  "publisher": {
+    "vendorId": "nanotrik",
+    "keyId": "nai-lattice-release-2026-11",
+    "algorithm": "ed25519"
+  },
+  "product": "signal-momentum",
+  "minLatticeVersion": "0.1.0",
+  "sdk": {
+    "protocol": "nai.module.sdk.v1",
+    "minVersion": 1
+  },
+  "requiresHostCapabilities": [
+    "signal_api"
+  ],
+  "entry": "index.html",
+  "integrity": {
+    "algorithm": "sha256",
+    "files": {
+      "app.css": "c217fa414293075802dcc219bf785c79171f1d2d004e29b9c36a6a0204537603",
+      "index.html": "52eb2513bfa1c9ca0b9654638761c3f5961cffbbb60f1b98a7cd186232e23a64",
+      "sdk.js": "a3555dfc93ee7c3d4e1d4cf89433a5ba1a0b10eb76519946ee1c503cc3619bd5",
+      "signal.js": "0cd859ce95d94f11f9aa662e40ac782b00c93b0a659250dd6b0b05dcea76d114",
+      "view.js": "c9d084ed6e98ec40c2bd340d607efb1af67dd71228505b117f4aca7abcc7a1ac"
+    }
+  },
+  "themeContract": "nai.theme.v1",
+  "minSize": {
+    "width": 420,
+    "height": 480
+  },
+  "capabilities": [
+    "signal.read",
+    "workspace.config",
+    "fdc3.broadcast",
+    "fdc3.intent",
+    "catalog.open",
+    "external.open"
+  ],
+  "signal": {
+    "service": "nai.signal"
+  },
+  "fdc3": {
+    "contexts": {
+      "publishes": [],
+      "subscribes": [
+        "fdc3.instrument",
+        "fdc3.organization"
+      ]
+    },
+    "intents": {
+      "raises": [],
+      "handles": []
+    }
+  },
+  "dataSources": [
+    {
+      "id": "signal.remote",
+      "required": true,
+      "detail": "NAI SIGNAL HTTPS API through the native Lattice host adapter; no sandbox network."
+    }
+  ],
+  "lifecycle": {
+    "activation": "lazy"
+  },
+  "config": {
+    "schema": {
+      "type": "object",
+      "properties": {
+        "language": {
+          "type": "enum",
+          "title": "Language",
+          "description": "News/research language. Translation is performed by the remote NAI SIGNAL service; Lattice does not run a second translation cascade.",
+          "values": [
+            "cs",
+            "en"
+          ],
+          "default": "en"
+        },
+        "query": {
+          "type": "string",
+          "title": "Initial query",
+          "description": "Optional query. Empty means the current FDC3 instrument is used.",
+          "default": "",
+          "maxLength": 600
+        },
+        "pinned": {
+          "type": "string",
+          "title": "Pinned investigation",
+          "description": "Internal compact reference for a user-pinned SIGNAL investigation. The canonical pin lives in the Lattice host evidence store.",
+          "default": "",
+          "maxLength": 12000
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

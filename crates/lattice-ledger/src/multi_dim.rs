@@ -25,7 +25,7 @@ use std::sync::{Arc, RwLock};
 
 use nai_lattice_core::CanonicalEvent;
 use nai_lattice_hotstore::HotStore;
-use crate::temporal_journal::{DurableTemporalJournal, JournalCheckpoint};
+use crate::temporal_journal::{DurableTemporalJournal, RecoveryReport};
 use crate::LedgerError;
 
 /// A lightweight, queryable projection of the canonical events we index.
@@ -36,7 +36,9 @@ use crate::LedgerError;
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct EventMeta {
     pub seq: u64,
-    /// Source event timestamp (payload `ts_ms` when present, else the ledger
+    #[serde(default)]
+    pub event_id: Option<String>,
+    /// Source event timestamp in ms (fallback to ingestion time if the record has no
     /// append timestamp). This is the analytical ordering key.
     pub ts_ms: i64,
     /// Ledger ingestion timestamp; never invents producer time.
@@ -158,6 +160,106 @@ pub struct EventQuery {
     pub q: Option<String>,
 }
 
+/// Exact bucketed aggregation request. A window (`since_ms` + `until_ms`) is
+/// mandatory; the caller owns the display resolution via `bucket_ms`.
+#[derive(Debug, Clone, Default)]
+pub struct AggregationQuery {
+    pub since_ms: Option<i64>,
+    pub until_ms: Option<i64>,
+    pub bucket_ms: i64,
+    pub namespace: Option<String>,
+    pub component: Option<String>,
+    pub event_type: Option<String>,
+    pub operation: Option<String>,
+    pub level_min: Option<String>,
+    pub group_by: Option<Dimension>,
+    pub max_buckets: usize,
+    pub max_groups: usize,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct AggregationBucket {
+    pub bucket_start_ms: i64,
+    pub bucket_end_ms: i64,
+    pub count: u64,
+    pub error_count: u64,
+    pub warn_count: u64,
+    /// Events whose ingestion time was after this bucket closed. They are
+    /// still counted in their source-time bucket.
+    pub late_count: u64,
+    pub first_ts_ms: Option<i64>,
+    pub last_ts_ms: Option<i64>,
+    /// False for an explicit zero bucket; the range is still represented.
+    pub observed: bool,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct AggregationGroup {
+    pub key: String,
+    pub count: u64,
+    pub error_count: u64,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct AggregationResult {
+    pub schema: u32,
+    pub from_ms: i64,
+    pub until_ms: i64,
+    pub bucket_ms: i64,
+    pub total: u64,
+    pub error_count: u64,
+    pub warn_count: u64,
+    pub late_events: u64,
+    pub applied_sequence: u64,
+    /// True: counts come from the exact materialized index, not a sample.
+    pub exact: bool,
+    pub truncated: bool,
+    /// Always null until canonical events index a duration field. Declared
+    /// explicitly instead of shipping a guessed or sampled percentile.
+    pub latency: Option<serde_json::Value>,
+    pub buckets: Vec<AggregationBucket>,
+    pub groups: Vec<AggregationGroup>,
+}
+
+impl Dimension {
+    pub fn from_wire(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "namespace" => Some(Self::Namespace),
+            "entity" | "entity_id" => Some(Self::Entity),
+            "event_type" | "type" => Some(Self::EventType),
+            "producer" => Some(Self::Producer),
+            "correlation" | "correlation_id" => Some(Self::Correlation),
+            "component" => Some(Self::Component),
+            "level" | "severity" => Some(Self::Level),
+            "operation" => Some(Self::Operation),
+            "trace" | "trace_id" => Some(Self::Trace),
+            "span" | "span_id" => Some(Self::Span),
+            "request" | "request_id" => Some(Self::Request),
+            "caller" => Some(Self::Caller),
+            "callee" => Some(Self::Callee),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Namespace => "namespace",
+            Self::Entity => "entity",
+            Self::EventType => "event_type",
+            Self::Producer => "producer",
+            Self::Correlation => "correlation",
+            Self::Component => "component",
+            Self::Level => "level",
+            Self::Operation => "operation",
+            Self::Trace => "trace",
+            Self::Span => "span",
+            Self::Request => "request",
+            Self::Caller => "caller",
+            Self::Callee => "callee",
+        }
+    }
+}
+
 fn level_rank(level: &str) -> i32 {
     match level {
         "trace" => 0,
@@ -255,18 +357,38 @@ fn apply_meta(cp: &mut Checkpoint, meta: &EventMeta) {
 pub(crate) fn extract_meta(ev: &CanonicalEvent) -> EventMeta {
     let record = serde_json::from_slice::<serde_json::Value>(&ev.payload_bytes).ok();
     let payload = record.as_ref();
+    let event = payload.and_then(|value| value.get("event"));
     let extras = payload.and_then(|value| value.get("extras"));
     let source_ts = payload
         .and_then(|value| value.get("ts_ms"))
         .and_then(serde_json::Value::as_i64)
         .unwrap_or(ev.timestamp_utc_ms);
     let trace_id = json_str(payload.and_then(|value| value.get("trace_id")))
+        .or_else(|| {
+            json_str(event.and_then(|value| value.get("traceId").or_else(|| value.get("trace_id"))))
+        })
         .or_else(|| non_empty_str(ev.correlation_id.as_deref()));
     let caller = json_str(payload.and_then(|value| value.get("caller")))
         .or_else(|| json_str(extras.and_then(|value| value.get("caller"))))
         .or_else(|| non_empty_str(Some(ev.producer_app.as_str())));
+    let span_id = json_str(payload.and_then(|value| value.get("span_id")))
+        .or_else(|| json_str(extras.and_then(|value| value.get("span_id"))))
+        .or_else(|| {
+            json_str(event.and_then(|value| value.get("spanId").or_else(|| value.get("span_id"))))
+        });
+    let operation = json_str(payload.and_then(|value| value.get("operation")))
+        .or_else(|| json_str(extras.and_then(|value| value.get("operation"))))
+        .or_else(|| {
+            json_str(event.and_then(|value| {
+                value
+                    .get("operation")
+                    .or_else(|| value.get("eventType"))
+                    .or_else(|| value.get("event_type"))
+            }))
+        });
     EventMeta {
         seq: ev.runtime_sequence,
+        event_id: Some(ev.event_id.to_string()),
         ts_ms: source_ts,
         ingest_ts_ms: ev.timestamp_utc_ms,
         namespace: ev.namespace.clone(),
@@ -275,13 +397,12 @@ pub(crate) fn extract_meta(ev: &CanonicalEvent) -> EventMeta {
         producer_app: ev.producer_app.clone(),
         correlation_id: ev.correlation_id.clone(),
         component: json_str(payload.and_then(|value| value.get("component")))
+            .or_else(|| json_str(payload.and_then(|value| value.get("source"))))
             .or_else(|| non_empty_str(Some(ev.producer_app.as_str()))),
         level: json_str(payload.and_then(|value| value.get("level"))),
-        operation: json_str(payload.and_then(|value| value.get("operation")))
-            .or_else(|| json_str(extras.and_then(|value| value.get("operation")))),
+        operation,
         trace_id,
-        span_id: json_str(payload.and_then(|value| value.get("span_id")))
-            .or_else(|| json_str(extras.and_then(|value| value.get("span_id")))),
+        span_id,
         request_id: json_str(payload.and_then(|value| value.get("request_id")))
             .or_else(|| json_str(extras.and_then(|value| value.get("request_id")))),
         caller,
@@ -329,6 +450,24 @@ fn dimension_row<'a>(cp: &'a Checkpoint, dimension: Dimension, value: &str) -> O
         Dimension::Request => cp.by_request.get(value),
         Dimension::Caller => cp.by_caller.get(value),
         Dimension::Callee => cp.by_callee.get(value),
+    }
+}
+
+fn dimension_value(meta: &EventMeta, dimension: Dimension) -> Option<&str> {
+    match dimension {
+        Dimension::Namespace => Some(meta.namespace.as_str()),
+        Dimension::Entity => meta.entity_id.as_deref(),
+        Dimension::EventType => Some(meta.event_type.as_str()),
+        Dimension::Producer => Some(meta.producer_app.as_str()),
+        Dimension::Correlation => meta.correlation_id.as_deref(),
+        Dimension::Component => meta.component.as_deref(),
+        Dimension::Level => meta.level.as_deref(),
+        Dimension::Operation => meta.operation.as_deref(),
+        Dimension::Trace => meta.trace_id.as_deref(),
+        Dimension::Span => meta.span_id.as_deref(),
+        Dimension::Request => meta.request_id.as_deref(),
+        Dimension::Caller => meta.caller.as_deref(),
+        Dimension::Callee => meta.callee.as_deref(),
     }
 }
 
@@ -411,6 +550,7 @@ pub struct MultiDimIndex {
     snapshot_every: u64,
     since_snapshot: AtomicU64,
     journal: Option<Arc<DurableTemporalJournal>>,
+    recovery_report: Option<RecoveryReport>,
 }
 
 impl Default for MultiDimIndex {
@@ -429,28 +569,39 @@ impl MultiDimIndex {
             snapshot_every: 1024,
             since_snapshot: AtomicU64::new(0),
             journal: None,
+            recovery_report: None,
         }
     }
 
-    /// Open a durable projection backed by a `HotStore`. Recovery replays the
-    /// compact keyed journal; no monolithic projection snapshot is loaded.
+    /// Open a durable projection backed by a `HotStore`. Recovery streams the
+    /// compact keyed journal page-by-page into the index; it never materializes
+    /// the full 10M-event metadata vector and never sorts it. The journal
+    /// checkpoint supplies the authoritative cursor after replay.
     pub fn open_durable(store: Arc<dyn HotStore>, prefix: impl Into<String>) -> Self {
         let journal = Arc::new(DurableTemporalJournal::new(store, prefix));
         let mut index = Self::new();
-        if let Ok((metas, checkpoint)) = journal.recover() {
-            index.restore(&metas, &checkpoint);
+        {
+            let mut cp = index.inner.write().unwrap_or_else(|e| e.into_inner());
+            if let Ok((checkpoint, report)) = journal.recover_stream(|page| {
+                for meta in page {
+                    apply_meta(&mut cp, meta);
+                }
+                Ok(())
+            }) {
+                cp.applied_high_water = cp.applied_high_water.max(checkpoint.applied_sequence);
+                cp.schema_version = PROJECTION_SCHEMA_VERSION;
+                drop(cp);
+                index.recovery_report = Some(report);
+            }
         }
         index.journal = Some(journal);
         index
     }
 
-    fn restore(&self, metas: &[EventMeta], checkpoint: &JournalCheckpoint) {
-        let mut cp = self.inner.write().unwrap_or_else(|e| e.into_inner());
-        for meta in metas {
-            apply_meta(&mut cp, meta);
-        }
-        cp.applied_high_water = cp.applied_high_water.max(checkpoint.applied_sequence);
-        cp.schema_version = PROJECTION_SCHEMA_VERSION;
+    /// Phase timings from the last durable recovery, if this index was opened
+    /// with `open_durable`. Intended for acceptance diagnostics.
+    pub fn recovery_report(&self) -> Option<&RecoveryReport> {
+        self.recovery_report.as_ref()
     }
 
     /// Open an index with a DURABLE checkpoint: restore `applied_high_water` +
@@ -480,6 +631,7 @@ impl MultiDimIndex {
             snapshot_every: 1024,
             since_snapshot: AtomicU64::new(0),
             journal: None,
+            recovery_report: None,
         };
         m
     }
@@ -552,11 +704,17 @@ impl MultiDimIndex {
         let journal = self.journal.clone();
         if n >= self.snapshot_every {
             self.since_snapshot.store(0, Ordering::Relaxed);
-            // Persist under a clone so we never hold the write lock during I/O.
-            let cp_snapshot = cp.clone();
-            drop(cp);
-            if let Some(p) = &self.checkpoint_path {
-                let _ = Self::persist(p, &cp_snapshot);
+            // Only clone when there is a file to persist. The durable-journal
+            // path has no `checkpoint_path`, and cloning the whole in-memory
+            // checkpoint every `snapshot_every` events is O(N) per clone:
+            // at 1M events that is hundreds of MB copied per second and the
+            // projection becomes superlinear (observed: 17s -> 620s per 100k).
+            if let Some(path) = &self.checkpoint_path {
+                let cp_snapshot = cp.clone();
+                drop(cp);
+                let _ = Self::persist(path, &cp_snapshot);
+            } else {
+                drop(cp);
             }
         } else {
             drop(cp);
@@ -761,6 +919,175 @@ impl MultiDimIndex {
             }
         }
         out
+    }
+
+    /// Exact bucketed aggregation over the materialized index.
+    ///
+    /// A window is required: aggregation never guesses one. Every bucket in the
+    /// requested range is returned, including explicit zero buckets, so a chart
+    /// can distinguish "no data" from "not requested". Counts are exact; there
+    /// is no sampling and no approximate statistic. Late events (ingested after
+    /// their bucket closed) are counted in their source-time bucket and also
+    /// surfaced as `late_count`, so the correction is visible.
+    pub fn aggregate(&self, query: &AggregationQuery) -> AggregationResult {
+        const AGGREGATION_SCHEMA: u32 = 1;
+        let cp = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        let (Some(from), Some(to)) = (query.since_ms, query.until_ms) else {
+            return AggregationResult {
+                schema: AGGREGATION_SCHEMA,
+                truncated: true,
+                exact: true,
+                applied_sequence: cp.applied_high_water,
+                ..Default::default()
+            };
+        };
+        let bucket_ms = query.bucket_ms.max(1);
+        let max_buckets = query.max_buckets.clamp(1, 10_000);
+        let max_groups = query.max_groups.clamp(1, 256);
+        let mut result = AggregationResult {
+            schema: AGGREGATION_SCHEMA,
+            from_ms: from,
+            until_ms: to,
+            bucket_ms,
+            applied_sequence: cp.applied_high_water,
+            exact: true,
+            ..Default::default()
+        };
+        if from > to {
+            return result;
+        }
+
+        // Pick the narrowest available dimension row; the post-filter below
+        // enforces every remaining predicate exactly.
+        let mut candidates: Vec<u64> = Vec::new();
+        if let Some(value) = query.component.as_deref().filter(|value| !value.is_empty()) {
+            if let Some(row) = cp.by_component.get(value) {
+                collect_row(row, from, to, &mut candidates);
+            }
+        } else if let Some(value) = query.namespace.as_deref().filter(|value| !value.is_empty()) {
+            if let Some(row) = cp.by_namespace.get(value) {
+                collect_row(row, from, to, &mut candidates);
+            }
+        } else if let Some(value) = query.event_type.as_deref().filter(|value| !value.is_empty()) {
+            if let Some(row) = cp.by_event_type.get(value) {
+                collect_row(row, from, to, &mut candidates);
+            }
+        } else if let Some(value) = query.operation.as_deref().filter(|value| !value.is_empty()) {
+            if let Some(row) = cp.by_operation.get(value) {
+                collect_row(row, from, to, &mut candidates);
+            }
+        } else {
+            let (first_bucket, last_bucket) = (time_bucket(from), time_bucket(to));
+            for (_, row) in cp.by_time_bucket.range(first_bucket..=last_bucket) {
+                collect_row(row, from, to, &mut candidates);
+            }
+        }
+        candidates.sort_unstable();
+
+        let filter = EventQuery {
+            since_ms: Some(from),
+            until_ms: Some(to),
+            namespace: query.namespace.clone(),
+            component: query.component.clone(),
+            event_type: query.event_type.clone(),
+            operation: query.operation.clone(),
+            level_min: query.level_min.clone(),
+            ..Default::default()
+        };
+
+        let first_bucket_start = from.div_euclid(bucket_ms).saturating_mul(bucket_ms);
+        let last_bucket_start = to.div_euclid(bucket_ms).saturating_mul(bucket_ms);
+        let bucket_count = ((last_bucket_start - first_bucket_start) / bucket_ms)
+            .saturating_add(1) as usize;
+        let mut buckets: BTreeMap<i64, AggregationBucket> = BTreeMap::new();
+        if bucket_count <= max_buckets {
+            for index in 0..bucket_count {
+                let start = first_bucket_start + index as i64 * bucket_ms;
+                buckets.insert(
+                    start,
+                    AggregationBucket {
+                        bucket_start_ms: start,
+                        bucket_end_ms: start + bucket_ms,
+                        ..Default::default()
+                    },
+                );
+            }
+        } else {
+            result.truncated = true;
+        }
+
+        let mut groups: BTreeMap<String, AggregationGroup> = BTreeMap::new();
+        for seq in candidates {
+            let Some(meta) = cp.events.get(&seq) else {
+                continue;
+            };
+            if !meta_matches(meta, &filter) {
+                continue;
+            }
+            result.total += 1;
+            let level = meta.level.as_deref().unwrap_or("");
+            let is_error = level == "error";
+            let is_warn = level == "warn" || level == "warning";
+            if is_error {
+                result.error_count += 1;
+            }
+            if is_warn {
+                result.warn_count += 1;
+            }
+            let start = meta.ts_ms.div_euclid(bucket_ms).saturating_mul(bucket_ms);
+            let late = meta.ingest_ts_ms > start + bucket_ms;
+            if late {
+                result.late_events += 1;
+            }
+            if let Some(bucket) = buckets.get_mut(&start) {
+                bucket.count += 1;
+                bucket.observed = true;
+                if is_error {
+                    bucket.error_count += 1;
+                }
+                if is_warn {
+                    bucket.warn_count += 1;
+                }
+                if late {
+                    bucket.late_count += 1;
+                }
+                bucket.first_ts_ms = Some(
+                    bucket
+                        .first_ts_ms
+                        .map_or(meta.ts_ms, |value| value.min(meta.ts_ms)),
+                );
+                bucket.last_ts_ms = Some(
+                    bucket
+                        .last_ts_ms
+                        .map_or(meta.ts_ms, |value| value.max(meta.ts_ms)),
+                );
+            }
+            if let Some(dimension) = query.group_by {
+                let key = dimension_value(meta, dimension)
+                    .unwrap_or("(none)")
+                    .to_string();
+                if let Some(group) = groups.get_mut(&key) {
+                    group.count += 1;
+                    if is_error {
+                        group.error_count += 1;
+                    }
+                } else if groups.len() < max_groups {
+                    groups.insert(
+                        key.clone(),
+                        AggregationGroup {
+                            key,
+                            count: 1,
+                            error_count: u64::from(is_error),
+                        },
+                    );
+                } else {
+                    result.truncated = true;
+                }
+            }
+        }
+        result.buckets = buckets.into_values().collect();
+        result.groups = groups.into_values().collect();
+        result
     }
 
     /// Coverage snapshot for a query result: the frozen high-water plus the
@@ -1147,4 +1474,91 @@ fn index_beats_linear_scan() {
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
+
+    #[test]
+    fn aggregation_is_exact_bucketed_and_marks_missing_and_late() {
+        let mut events = vec![
+            sample_event(1, 1_000, "ns", "log.record"),
+            sample_event(2, 2_000, "ns", "log.record"),
+            sample_event(3, 3_000, "ns", "log.record"),
+            sample_event(4, 61_000, "ns", "log.record"),
+        ];
+        events[0].payload_bytes =
+            serde_json::to_vec(&serde_json::json!({"ts_ms": 1_000, "level": "info"})).unwrap();
+        events[1].payload_bytes =
+            serde_json::to_vec(&serde_json::json!({"ts_ms": 2_000, "level": "error"})).unwrap();
+        events[2].payload_bytes =
+            serde_json::to_vec(&serde_json::json!({"ts_ms": 3_000, "level": "warn"})).unwrap();
+        events[3].payload_bytes =
+            serde_json::to_vec(&serde_json::json!({"ts_ms": 61_000, "level": "info"})).unwrap();
+        // Event 2 was ingested after its bucket closed: source time still
+        // decides the bucket, and the correction is surfaced explicitly.
+        events[1].timestamp_utc_ms = 90_000;
+        let (index, _) = ledgery(events);
+
+        let result = index.aggregate(&AggregationQuery {
+            since_ms: Some(0),
+            until_ms: Some(119_999),
+            bucket_ms: 60_000,
+            max_buckets: 10,
+            ..Default::default()
+        });
+        assert_eq!(result.buckets.len(), 2);
+        assert_eq!(result.total, 4);
+        assert_eq!(result.error_count, 1);
+        assert_eq!(result.warn_count, 1);
+        assert_eq!(result.late_events, 1);
+        assert_eq!(result.buckets[0].count, 3);
+        assert_eq!(result.buckets[0].error_count, 1);
+        assert_eq!(result.buckets[0].warn_count, 1);
+        assert_eq!(result.buckets[0].late_count, 1);
+        assert!(result.buckets[0].observed);
+        assert_eq!(result.buckets[1].count, 1);
+        assert!(result.exact);
+        assert!(result.latency.is_none());
+
+        let sparse = index.aggregate(&AggregationQuery {
+            since_ms: Some(0),
+            until_ms: Some(179_999),
+            bucket_ms: 60_000,
+            max_buckets: 10,
+            ..Default::default()
+        });
+        assert_eq!(sparse.buckets.len(), 3);
+        assert_eq!(sparse.buckets[2].count, 0);
+        assert!(!sparse.buckets[2].observed);
+
+        let grouped = index.aggregate(&AggregationQuery {
+            since_ms: Some(0),
+            until_ms: Some(119_999),
+            bucket_ms: 60_000,
+            group_by: Some(Dimension::Level),
+            max_buckets: 10,
+            max_groups: 10,
+            ..Default::default()
+        });
+        assert_eq!(
+            grouped.groups.iter().find(|group| group.key == "info").unwrap().count,
+            2
+        );
+        assert_eq!(
+            grouped.groups.iter().find(|group| group.key == "error").unwrap().error_count,
+            1
+        );
+
+        let truncated = index.aggregate(&AggregationQuery {
+            since_ms: Some(0),
+            until_ms: Some(600_000),
+            bucket_ms: 1_000,
+            max_buckets: 10,
+            ..Default::default()
+        });
+        assert!(truncated.truncated);
+        assert!(truncated.buckets.is_empty());
+        assert_eq!(truncated.total, 4, "totals stay exact when buckets truncate");
+    }
 }
+
+
+
+

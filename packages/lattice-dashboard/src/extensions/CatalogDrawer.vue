@@ -12,9 +12,50 @@ import { APP_CONTEXT_KEY } from '../app-context';
 import type { CatalogModule, ExtensionModuleDescriptor } from './catalog';
 import ModuleConfigForm from './ModuleConfigForm.vue';
 import { LATTICE_VERSION } from '../version';
+import { appearanceController } from '../theme/appearance';
+import {
+  MODULE_FAMILY_LABELS,
+  moduleFamilyForBuiltin,
+  moduleFamilyForExtension,
+  type ModuleFamily,
+} from '../theme/saigon';
 
 const props = defineProps<{ open: boolean }>();
-const emit = defineEmits<{ close: []; openModule: [module: CatalogModule] }>();
+const emit = defineEmits<{
+  close: [];
+  openModule: [module: CatalogModule];
+  dragModule: [module: CatalogModule, event: PointerEvent];
+}>();
+
+function familyOf(module: CatalogModule): ModuleFamily {
+  return module.kind === 'builtin'
+    ? moduleFamilyForBuiltin(module.moduleType)
+    : moduleFamilyForExtension(module.id, module.product);
+}
+
+function accentOf(module: CatalogModule): string {
+  return appearanceController.settings.value.moduleFamilies[familyOf(module)].accent;
+}
+
+function surfaceOf(module: CatalogModule): string {
+  return appearanceController.settings.value.moduleFamilies[familyOf(module)].surface;
+}
+
+function familyLabelOf(module: CatalogModule): string {
+  return MODULE_FAMILY_LABELS[familyOf(module)];
+}
+
+function monogram(module: CatalogModule): string {
+  const source = module.kind === 'builtin' ? module.name : module.vendor.name || module.name;
+  const letters = source.replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toUpperCase();
+  return letters.length > 0 ? letters : 'NA';
+}
+
+function startDrag(module: CatalogModule, event: PointerEvent): void {
+  if (event.button !== 0) return;
+  if (module.kind === 'extension' && !module.loadable) return;
+  emit('dragModule', module, event);
+}
 
 const context = inject(APP_CONTEXT_KEY);
 if (context === undefined) throw new Error('catalog context is missing');
@@ -73,7 +114,7 @@ function statusOf(module: ExtensionModuleDescriptor): {
 } {
   if (module.loadable && module.active) return { label: 'ACTIVE', tone: 'ok' };
   if (module.loadable && module.recommended) return { label: 'RECOMMENDED', tone: 'ok' };
-  if (module.loadable && module.rollbackRetained) return { label: 'ROLLBACK RETAINED', tone: 'muted' };
+  if (module.loadable && module.rollbackRetained) return { label: 'RETAINED', tone: 'muted' };
   if (module.loadable) return { label: 'LOADABLE', tone: 'ok' };
   if (!module.publisher.verified) return { label: 'UNSIGNED', tone: 'bad' };
   if (!module.hostLoadable) return { label: 'INTEGRITY FAILED', tone: 'bad' };
@@ -134,10 +175,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
 </script>
 
 <template>
-  <div v-if="open" class="catalog-overlay" @click.self="close">
-    <section class="catalog-drawer" role="dialog" aria-modal="true" aria-label="Module catalog">
+  <Transition name="nai-fade">
+    <div v-if="open" class="catalog-overlay" @click.self="close">
+      <Transition name="nai-surface" appear>
+        <section class="catalog-drawer" role="dialog" aria-modal="true" aria-label="Module catalog">
       <header class="catalog-header">
         <div class="catalog-title">
+          <span class="catalog-kicker">SAIGON WORKSPACE COMPOSITION</span>
           <strong>MODULE CATALOG</strong>
           <span>{{ loadableCount }}/{{ installedCount }} installed extensions loadable · Lattice {{ LATTICE_VERSION }}</span>
         </div>
@@ -170,14 +214,33 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
       <div class="catalog-scroll">
         <section class="catalog-section">
           <h3>FIRST-PARTY ANALYTICAL MODULES</h3>
-          <article v-for="module in builtins" :key="module.key" class="catalog-row">
-            <div class="catalog-row-main">
+          <article
+            v-for="module in builtins"
+            :key="module.key"
+            class="catalog-row"
+            :data-family="familyOf(module)"
+            :style="{ '--catalog-accent': accentOf(module), '--catalog-surface': surfaceOf(module) }"
+          >
+            <div class="catalog-identity" aria-hidden="true">
+              <span class="catalog-identity__mark">{{ monogram(module) }}</span>
+              <span class="catalog-drag" title="Drag into the workspace" @pointerdown="startDrag(module, $event)">
+                <svg viewBox="0 0 10 16" focusable="false">
+                  <circle cx="3" cy="4" r="1" /><circle cx="7" cy="4" r="1" />
+                  <circle cx="3" cy="8" r="1" /><circle cx="7" cy="8" r="1" />
+                  <circle cx="3" cy="12" r="1" /><circle cx="7" cy="12" r="1" />
+                </svg>
+              </span>
+            </div>
+            <div class="catalog-row-main" @pointerdown="startDrag(module, $event)">
               <div class="catalog-row-title">
                 <span class="catalog-kind">BUILT-IN</span>
                 <strong>{{ module.name }}</strong>
                 <span class="catalog-version">v{{ module.version }}</span>
               </div>
-              <div class="catalog-row-meta">{{ module.vendor.name }} · {{ module.id }}</div>
+              <div class="catalog-row-meta">
+                {{ module.vendor.name }} · {{ module.id }}
+                <span class="catalog-family">{{ familyLabelOf(module) }}</span>
+              </div>
               <p>{{ module.description }}</p>
               <div v-if="module.intents.length > 0" class="catalog-badges">
                 <span v-for="intent in module.intents" :key="intent" class="catalog-chip">{{ intent }}</span>
@@ -185,6 +248,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
             </div>
             <div class="catalog-row-actions">
               <button type="button" @click="addModule(module)">OPEN</button>
+              <span class="catalog-managed">DRAG OR OPEN</span>
             </div>
           </article>
         </section>
@@ -199,8 +263,20 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
             :key="module.key"
             class="catalog-row"
             :class="{ 'catalog-row--blocked': !module.loadable }"
+            :data-family="familyOf(module)"
+            :style="{ '--catalog-accent': accentOf(module), '--catalog-surface': surfaceOf(module) }"
           >
-            <div class="catalog-row-main">
+            <div class="catalog-identity" aria-hidden="true">
+              <span class="catalog-identity__mark">{{ monogram(module) }}</span>
+              <span class="catalog-drag" :class="{ 'catalog-drag--disabled': !module.loadable }" title="Drag into the workspace" @pointerdown="startDrag(module, $event)">
+                <svg viewBox="0 0 10 16" focusable="false">
+                  <circle cx="3" cy="4" r="1" /><circle cx="7" cy="4" r="1" />
+                  <circle cx="3" cy="8" r="1" /><circle cx="7" cy="8" r="1" />
+                  <circle cx="3" cy="12" r="1" /><circle cx="7" cy="12" r="1" />
+                </svg>
+              </span>
+            </div>
+            <div class="catalog-row-main" @pointerdown="startDrag(module, $event)">
               <div class="catalog-row-title">
                 <span class="catalog-kind catalog-kind--extension">EXTENSION</span>
                 <strong>{{ module.name }}</strong>
@@ -212,6 +288,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
               <div class="catalog-row-meta">
                 {{ module.vendor.name || 'unknown vendor' }} · {{ module.id }}
                 <span v-if="module.product.length > 0"> · {{ module.product }}</span>
+                <span class="catalog-family">{{ familyLabelOf(module) }}</span>
               </div>
               <p v-if="module.description.length > 0">{{ module.description }}</p>
               <div class="catalog-badges">
@@ -287,11 +364,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
       </div>
 
       <footer class="catalog-footer">
-        <span>Extensions execute in a sandboxed iframe with <code>connect-src 'none'</code>; telemetry is brokered.</span>
-        <span>Installation is owned by NAI OS / the product installer.</span>
+        <span>Drag a module onto a tab or pane edge; OPEN stays the keyboard/click fallback.</span>
+        <span>Extensions execute sandboxed (<code>connect-src 'none'</code>); installation stays installer-owned.</span>
       </footer>
-    </section>
-  </div>
+        </section>
+      </Transition>
+    </div>
+  </Transition>
 </template>
 
 <style scoped>
@@ -308,11 +387,19 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
 .catalog-drawer {
   display: flex;
   flex-direction: column;
-  width: min(760px, 92vw);
+  width: min(780px, 92vw);
   height: 100%;
-  border-left: var(--nai-hairline) solid var(--nai-line-strong);
+  border-left: 1px solid color-mix(in srgb, var(--nai-module-beehive) 46%, var(--nai-line-strong));
+  border-top: 2px solid var(--nai-module-beehive);
   background: var(--nai-panel);
   box-shadow: var(--nai-shadow);
+}
+
+.catalog-kicker {
+  color: var(--nai-module-beehive);
+  font-family: var(--nai-font-mono);
+  font-size: 8px;
+  letter-spacing: 1.1px;
 }
 
 .catalog-header {
@@ -332,7 +419,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
 }
 
 .catalog-title strong {
-  color: var(--nai-fg);
+  color: var(--nai-module-beehive);
+  font-family: var(--nai-font-ui);
   font-size: var(--nai-font-size-sm);
   letter-spacing: 0.8px;
 }
@@ -469,11 +557,23 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
 }
 
 .catalog-row {
-  display: flex;
-  gap: var(--nai-space-5);
+  display: grid;
+  grid-template-columns: 42px minmax(0, 1fr) 148px;
+  align-items: start;
+  gap: var(--nai-space-4);
   padding: var(--nai-space-4);
   border: var(--nai-hairline) solid var(--nai-line);
+  border-left: 2px solid var(--catalog-accent, var(--nai-line-strong));
   background: var(--nai-panel-2);
+  transition:
+    border-color var(--nai-motion-hover) var(--nai-ease-out),
+    background-color var(--nai-motion-hover) var(--nai-ease-out),
+    transform var(--nai-motion-press) var(--nai-ease-out);
+}
+
+.catalog-row:hover {
+  border-color: color-mix(in srgb, var(--catalog-accent, var(--nai-accent)) 42%, var(--nai-line));
+  background: color-mix(in srgb, var(--catalog-surface, transparent) 28%, var(--nai-panel-2));
 }
 
 .catalog-row + .catalog-row {
@@ -484,9 +584,65 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
   border-left: 2px solid var(--nai-warn);
 }
 
+.catalog-identity {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--nai-space-3);
+}
+
+.catalog-identity__mark {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 1px solid color-mix(in srgb, var(--catalog-accent, var(--nai-accent)) 55%, var(--nai-line));
+  border-radius: var(--nai-tab-radius);
+  background: var(--catalog-surface, var(--nai-hover));
+  color: var(--catalog-accent, var(--nai-accent));
+  font-family: var(--nai-font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+}
+
+.catalog-drag {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 14px;
+  color: var(--nai-dim);
+  cursor: grab;
+}
+
+.catalog-drag svg {
+  width: 10px;
+  height: 16px;
+  fill: currentColor;
+}
+
+.catalog-drag--disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
 .catalog-row-main {
-  flex: 1 1 auto;
   min-width: 0;
+  cursor: grab;
+}
+
+.catalog-row-main:active {
+  cursor: grabbing;
+}
+
+.catalog-family {
+  display: inline-block;
+  margin-left: var(--nai-space-2);
+  padding: 0 4px;
+  border: 1px solid color-mix(in srgb, var(--catalog-accent, var(--nai-accent)) 35%, var(--nai-line));
+  color: var(--catalog-accent, var(--nai-accent));
+  font-size: 8px;
+  letter-spacing: 0.2px;
 }
 
 .catalog-row-title {
@@ -630,3 +786,4 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
   letter-spacing: 0.2px;
 }
 </style>
+

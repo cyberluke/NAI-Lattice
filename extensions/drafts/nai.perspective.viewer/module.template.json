@@ -1,0 +1,94 @@
+{
+  "schema": "nai.module.v1",
+  "id": "nai.perspective.viewer",
+  "name": "Perspective Viewer",
+  "description": "Read-only Perspective analytical viewer for bounded Lattice telemetry query results. Rows are held in memory for the live panel only; this module is not a durable database and never writes records.",
+  "version": "0.1.0-draft",
+  "vendor": {
+    "id": "nanotrik",
+    "name": "NANOTRIK.AI"
+  },
+  "product": "perspective-viewer",
+  "minLatticeVersion": "0.1.5",
+  "sdk": {
+    "protocol": "nai.module.sdk.v1",
+    "minVersion": 1
+  },
+  "entry": "index.html",
+  "integrity": {
+    "algorithm": "sha256",
+    "files": {}
+  },
+  "themeContract": "nai.theme.v1",
+  "minSize": {
+    "width": 640,
+    "height": 420
+  },
+  "capabilities": [
+    "telemetry.read",
+    "investigation.read",
+    "workspace.config"
+  ],
+  "fdc3": {
+    "contexts": {
+      "publishes": [],
+      "subscribes": []
+    },
+    "intents": {
+      "raises": [],
+      "handles": []
+    }
+  },
+  "dataSources": [
+    {
+      "id": "lattice.telemetry",
+      "required": true,
+      "detail": "Bounded telemetry.query pages from the Lattice host; no network egress and no second store."
+    }
+  ],
+  "lifecycle": {
+    "activation": "lazy"
+  },
+  "config": {
+    "schema": {
+      "type": "object",
+      "properties": {
+        "windowMinutes": {
+          "type": "enum",
+          "title": "Window",
+          "description": "Bounded query window. The shared investigation window is the default.",
+          "values": [
+            "15",
+            "60",
+            "360",
+            "1440"
+          ],
+          "default": "15"
+        },
+        "component": {
+          "type": "string",
+          "title": "Component",
+          "description": "Optional exact component filter.",
+          "default": "",
+          "maxLength": 120
+        },
+        "q": {
+          "type": "string",
+          "title": "Search",
+          "description": "Optional substring filter applied by the host query.",
+          "default": "",
+          "maxLength": 240
+        },
+        "limit": {
+          "type": "number",
+          "title": "Row bound",
+          "description": "Maximum rows loaded into the in-memory Perspective table.",
+          "default": 5000,
+          "min": 100,
+          "max": 20000
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

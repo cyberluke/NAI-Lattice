@@ -17,8 +17,22 @@ use nai_lattice_hotstore::{HotKey, HotStore, HotStoreError, HotValue};
 use surrealkv::{Durability, LSMIterator, Tree, TreeBuilder};
 
 /// SurrealKV hot-store adapter.
+///
+/// ## Shutdown contract
+///
+/// The store owns a SurrealKV `Tree` and the Tokio runtime that drives it.
+/// Both are destroyed on a dedicated closer thread started at `open()` time,
+/// never on whichever thread happens to release the store: dropping a runtime
+/// from inside an async executor panics, and SurrealKV's own `Tree::drop`
+/// schedules its cleanup on the *current* runtime. Closing is synchronous and
+/// observable — when `close()` (or `drop`) returns, admitted commits have been
+/// drained, the tree is released and the database directory can be reopened
+/// immediately.
 pub struct SurrealKvHotStore {
-    worker: Arc<Worker>,
+    /// Unique owner. It is never shared, so final-owner detection is plain
+    /// ownership rather than an `Arc::strong_count` check-then-act.
+    worker: Option<Worker>,
+    closer: Option<WorkerCloser>,
     /// When true every commit requests `Durability::Immediate`.
     durable: bool,
 }
@@ -26,6 +40,121 @@ pub struct SurrealKvHotStore {
 struct Worker {
     rt: tokio::runtime::Runtime,
     tree: Arc<Tree>,
+}
+
+impl Worker {
+    /// Drain admitted commits and close SurrealKV before its runtime dies.
+    ///
+    /// Ordering is load-bearing: `Tree::drop` schedules its cleanup with
+    /// `rt::try_spawn` on the current runtime. Dropping the runtime first
+    /// leaves that spawn without a reactor ("No runtime available for closing
+    /// the store correctly") and the directory unreleased. So the tree is
+    /// closed explicitly and dropped while `rt` is still alive.
+    fn close(self) {
+        let Worker { rt, tree } = self;
+        let close_result = rt.block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(15), tree.close()).await
+        });
+        match close_result {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => tracing::error!(%error, "SurrealKV tree close failed"),
+            Err(_elapsed) => {
+                tracing::warn!(
+                    "SurrealKV graceful close timed out after 15s; abandoning background compactions"
+                );
+                tree.abandon();
+            }
+        }
+        // `Tree::drop` now observes `is_closed` and does not schedule again.
+        drop(tree);
+        drop(rt);
+    }
+}
+
+struct CloseRequest {
+    worker: Worker,
+    done: mpsc::SyncSender<()>,
+}
+
+/// Dedicated OS thread that performs the final SurrealKV/Tokio destruction.
+///
+/// It is created in `open()` so thread-spawn failure is reported while the
+/// store is being constructed, not while resources are being released. The
+/// thread exits when the channel closes and `close()` joins it, which gives
+/// shutdown a deterministic completion boundary.
+struct WorkerCloser {
+    tx: Option<mpsc::Sender<CloseRequest>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl WorkerCloser {
+    fn start() -> std::io::Result<Self> {
+        let (tx, rx) = mpsc::channel::<CloseRequest>();
+        let thread = std::thread::Builder::new()
+            .name("surrealkv-worker-close".to_string())
+            .spawn(move || {
+                while let Ok(request) = rx.recv() {
+                    request.worker.close();
+                    let _ = request.done.send(());
+                }
+            })?;
+        Ok(Self {
+            tx: Some(tx),
+            thread: Some(thread),
+        })
+    }
+
+    /// Ship the worker to the closer thread and wait for destruction to finish.
+    /// The worker is returned only when the closer thread is unavailable.
+    fn close(&mut self, worker: Worker) -> Result<(), Worker> {
+        let Some(tx) = self.tx.take() else {
+            return Err(worker);
+        };
+        let (done_tx, done_rx) = mpsc::sync_channel::<()>(0);
+        let result = match tx.send(CloseRequest {
+            worker,
+            done: done_tx,
+        }) {
+            Ok(()) => {
+                let _ = done_rx.recv();
+                Ok(())
+            }
+            Err(mpsc::SendError(request)) => Err(request.worker),
+        };
+        drop(tx);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        result
+    }
+}
+
+impl Drop for WorkerCloser {
+    fn drop(&mut self) {
+        // Closing the channel makes the thread exit; joining proves it did.
+        drop(self.tx.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Destroy a worker without ever dropping its runtime on an async executor.
+///
+/// Last-resort path, used only when the closer thread could not be created or
+/// died. Leaking is deliberate: it cannot panic and preserves the invariant
+/// that a Tokio runtime is never dropped inside another runtime.
+fn dispose_without_executor(worker: Worker) -> Result<(), HotStoreError> {
+    if tokio::runtime::Handle::try_current().is_ok() {
+        tracing::error!("cannot close SurrealKV on an async executor; worker leaked");
+        std::mem::forget(worker);
+        Err(HotStoreError::Backend(
+            "SurrealKV close unavailable on an async executor".to_string(),
+        ))
+    } else {
+        worker.close();
+        Ok(())
+    }
 }
 
 impl fmt::Debug for SurrealKvHotStore {
@@ -38,21 +167,8 @@ impl fmt::Debug for SurrealKvHotStore {
 
 impl Drop for SurrealKvHotStore {
     fn drop(&mut self) {
-        // The backend owns a Tokio runtime. The last reference can be released
-        // from inside another Tokio worker (for example when a cancelled
-        // projection task drops its journal). Dropping a runtime there panics.
-        // Hand the final worker owner to a dedicated OS thread so runtime
-        // destruction is explicit and never happens in an async context.
-        let worker = self.worker.clone();
-        let spawned = std::thread::Builder::new()
-            .name("surrealkv-worker-drop".to_string())
-            .spawn(move || {
-                drop(worker);
-            });
-        if spawned.is_err() {
-            // Last-resort: let the normal field drop run. This can only happen
-            // if the OS refuses a thread; do not hide a second failure.
-            tracing::error!("failed to spawn SurrealKV worker-drop thread");
+        if let Err(error) = self.close() {
+            tracing::error!(%error, "SurrealKV hot store closed without releasing its worker");
         }
     }
 }
@@ -76,51 +192,87 @@ impl SurrealKvHotStore {
         std::fs::create_dir_all(&opts.path).map_err(HotStoreError::Io)?;
 
         // Cross a thread boundary so we never create a runtime while another
-        // runtime is active on the caller thread. Build the tree there.
+        // runtime is active on the caller thread. Build the tree there, and
+        // surface a spawn failure as an error instead of panicking.
         let path = opts.path.clone();
         let (tx, rx): (mpsc::Sender<Result<Worker, String>>, mpsc::Receiver<Result<Worker, String>>) =
             mpsc::channel();
-        std::thread::scope(move |scope| {
-            scope.spawn(move || {
-                let rt = match tokio::runtime::Builder::new_multi_thread()
-                    .enable_all()
-                    .build()
-                {
-                    Ok(rt) => rt,
-                    Err(e) => {
-                        let _ = tx.send(Err(format!("rt: {e}")));
-                        return;
+        let tx_for_error = tx.clone();
+        std::thread::scope(|scope| {
+            let spawned = std::thread::Builder::new()
+                .name("surrealkv-worker-open".to_string())
+                .spawn_scoped(scope, move || {
+                    let rt = match tokio::runtime::Builder::new_multi_thread()
+                        .enable_all()
+                        .build()
+                    {
+                        Ok(rt) => rt,
+                        Err(e) => {
+                            let _ = tx.send(Err(format!("rt: {e}")));
+                            return;
+                        }
+                    };
+                    let tree = rt.block_on(async move {
+                        TreeBuilder::new()
+                            .with_path(path)
+                            .build_async()
+                            .await
+                            .map_err(|e| format!("{e}"))
+                    });
+                    match tree {
+                        Ok(tree) => {
+                            let _ = tx.send(Ok(Worker {
+                                rt,
+                                tree: Arc::new(tree),
+                            }));
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Err(e));
+                        }
                     }
-                };
-                let tree = rt.block_on(async move {
-                    TreeBuilder::new()
-                        .with_path(path)
-                        .build_async()
-                        .await
-                        .map_err(|e| format!("{e}"))
                 });
-                match tree {
-                    Ok(tree) => {
-                        let _ = tx.send(Ok(Worker {
-                            rt,
-                            tree: Arc::new(tree),
-                        }));
-                    }
-                    Err(e) => {
-                        let _ = tx.send(Err(e));
-                    }
-                }
-            });
+            if let Err(error) = spawned {
+                let _ = tx_for_error.send(Err(format!("open worker thread: {error}")));
+            }
         });
         let worker = rx
             .recv()
             .map_err(|e| HotStoreError::Backend(format!("open channel: {e}")))?
             .map_err(HotStoreError::Backend)?;
 
+        // The closer thread is part of the open contract: if it cannot be
+        // created now, fail here rather than discovering it at shutdown.
+        let closer = match WorkerCloser::start() {
+            Ok(closer) => closer,
+            Err(error) => {
+                let _ = dispose_without_executor(worker);
+                return Err(HotStoreError::Backend(format!("closer thread: {error}")));
+            }
+        };
+
         Ok(Self {
-            worker: Arc::new(worker),
+            worker: Some(worker),
+            closer: Some(closer),
             durable: opts.durable,
         })
+    }
+
+    /// Close the store and wait until SurrealKV has released the database.
+    ///
+    /// Idempotent. Once it returns, the same directory can be reopened in this
+    /// process — including on Windows, where the database files are locked
+    /// while the tree is open.
+    pub fn close(&mut self) -> Result<(), HotStoreError> {
+        let Some(worker) = self.worker.take() else {
+            return Ok(());
+        };
+        match self.closer.as_mut() {
+            Some(closer) => match closer.close(worker) {
+                Ok(()) => Ok(()),
+                Err(worker) => dispose_without_executor(worker),
+            },
+            None => dispose_without_executor(worker),
+        }
     }
 }
 
@@ -134,7 +286,10 @@ impl SurrealKvHotStore {
         Fut: std::future::Future<Output = Result<T, surrealkv::Error>> + Send,
         T: Send,
     {
-        let worker = self.worker.clone();
+        let worker = self
+            .worker
+            .as_ref()
+            .ok_or_else(|| HotStoreError::Backend("hot store is closed".to_string()))?;
         let out = std::thread::scope(|s| {
             s.spawn(move || {
                 let tree = worker.tree.clone();
@@ -317,7 +472,10 @@ impl HotStore for SurrealKvHotStore {
     }
 
     fn flush(&self) -> Result<(), HotStoreError> {
-        Ok(())
+        // `Eventual` commits are admitted but not fsynced. `flush` is the
+        // documented barrier for `BatchedDurable` callers: sync the WAL so a
+        // subsequent crash cannot lose an acknowledged batch.
+        self.on_worker(|tree| async move { tree.flush_wal(true) })
     }
 }
 

@@ -266,6 +266,18 @@ onBeforeUnmount(() => {
   background: var(--nai-panel);
   box-shadow: var(--nai-shadow);
   outline: none;
+  animation: inspector-in var(--nai-motion-surface) var(--nai-ease-out);
+}
+
+@keyframes inspector-in {
+  from {
+    opacity: 0;
+    transform: translateX(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
 }
 
 .inspector-head {
@@ -304,6 +316,7 @@ onBeforeUnmount(() => {
   overflow: auto;
   scrollbar-gutter: stable;
   padding: var(--nai-space-4);
+  font-family: var(--nai-font-mono);
 }
 
 .field-list {

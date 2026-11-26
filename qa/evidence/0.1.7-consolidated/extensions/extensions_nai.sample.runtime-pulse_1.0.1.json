@@ -1,0 +1,10 @@
+{
+  "package": "extensions/nai.sample.runtime-pulse/1.0.1",
+  "id": "nai.sample.runtime-pulse",
+  "version": "1.0.1",
+  "signatureVerified": true,
+  "integrityVerified": true,
+  "integrityFailures": [],
+  "keyId": "nai-lattice-release-2026-11",
+  "fingerprintSha256": "6b6a5d54f0dcadb9df06968b00e6c3ea95cafa7788db4f27d2a7d0934a3c1bbc"
+}

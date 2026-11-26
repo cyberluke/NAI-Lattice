@@ -16,14 +16,23 @@ import type { LogRecord } from '../telemetry/types';
 import type { TickerPublicHost, TickerPublicState } from '../ticker/public';
 import { LOG_LEVELS } from '../telemetry/types';
 import type { QueryClient } from '../query/client';
+import { SignalError, type SignalClient } from '../signal/client';
 import type { LatticeInteropHub } from '../interop/hub';
-import type { Context } from './contracts';
+import { sanitizeAppMetadata } from '../interop/metadata';
+import { validateRemoteAppUrl } from '../interop/remote-url';
+import type {
+  AppIdentifier,
+  AppProvidableContextMetadata,
+  Context,
+  ContextMetadata,
+} from './contracts';
 import { LATTICE_CONTEXTS, isValidContextType, isValidIntentName, validateContext } from './contracts';
 import type { ExtensionManifest } from './manifest';
 import { validateModuleConfig } from './manifest';
 import {
   MAX_TELEMETRY_BATCH,
   MAX_TELEMETRY_ROWS,
+  SIGNAL_REQUEST_ENDPOINTS,
   capabilityForMethod,
   parseModuleMessage,
   type DirectoryResult,
@@ -31,6 +40,9 @@ import {
   type ModuleToHostMessage,
   type ModuleRequestMethod,
   type RaiseIntentParams,
+  type SignalPinParams,
+  type SignalRequestParams,
+  type SignalSearchParams,
   type TelemetryFilter,
   type TelemetryQueryParams,
   type TelemetryRecentParams,
@@ -56,8 +68,12 @@ export interface ExtensionBridgeOptions {
   telemetry: ExtensionTelemetryBus;
   queryClient: QueryClient;
   ticker: TickerPublicHost;
+  /** Shared same-origin SIGNAL client; the host owns HTTPS and credentials. */
+  signal: SignalClient;
   onConfigSaved: (config: Record<string, unknown>) => void;
   onOpenModule: (moduleId: string) => void;
+  /** Opens a validated https source in the user's browser (no host fetch). */
+  onOpenExternal?: (url: string) => boolean;
   onState: (state: ExtensionRuntimeState) => void;
 }
 
@@ -205,6 +221,8 @@ export class ExtensionBridge {
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly unsubscribeBus: () => void;
   private readonly unsubscribeTicker: (() => void) | null;
+  private readonly signalKeys = new Set<string>();
+  private signalNonce = 0;
 
   constructor(options: ExtensionBridgeOptions) {
     this.options = options;
@@ -261,7 +279,7 @@ export class ExtensionBridge {
         return;
       case 'context':
         try {
-          this.broadcastFromModule(message.context);
+          this.broadcastFromModule(message.context, message.metadata);
         } catch (error) {
           this.options.onState({
             status: 'degraded',
@@ -298,14 +316,45 @@ export class ExtensionBridge {
     });
   }
 
-  pushIntent(intent: string, context: Context): void {
+  pushIntent(
+    intent: string,
+    context: Context,
+    metadata?: ContextMetadata | null,
+  ): void {
     if (!this.initialised) return;
-    this.post({ v: 1, kind: 'event', event: 'intent', data: { intent, context } });
+    this.post({
+      v: 1,
+      kind: 'event',
+      event: 'intent',
+      data: {
+        intent,
+        context,
+        ...(metadata !== null && metadata !== undefined ? { metadata } : {}),
+      },
+    });
   }
 
-  pushContext(context: Context): void {
+  pushContext(context: Context, metadata?: ContextMetadata | null): void {
     if (!this.initialised) return;
-    this.post({ v: 1, kind: 'event', event: 'context', data: { context } });
+    this.post({
+      v: 1,
+      kind: 'event',
+      event: 'context',
+      data: {
+        context,
+        ...(metadata !== null && metadata !== undefined ? { metadata } : {}),
+      },
+    });
+  }
+
+  pushContextCleared(channelId: string, contextType: string | null): void {
+    if (!this.initialised) return;
+    this.post({
+      v: 1,
+      kind: 'event',
+      event: 'context-cleared',
+      data: { channelId, contextType },
+    });
   }
 
   pushWindow(): void {
@@ -342,6 +391,8 @@ export class ExtensionBridge {
     this.subscriptions.clear();
     this.unsubscribeBus();
     this.unsubscribeTicker?.();
+    for (const key of this.signalKeys) this.options.signal.cancel(key);
+    this.signalKeys.clear();
     this.post({ v: 1, kind: 'event', event: 'dispose' });
     if (this.listener !== null) {
       this.options.hostWindow.removeEventListener('message', this.listener);
@@ -376,6 +427,13 @@ export class ExtensionBridge {
           subscribes: [...manifest.fdc3.contexts.subscribes],
         },
         currentContexts: this.options.hub.currentContextsSnapshot(),
+        metadata: {
+          contract: 'fdc3.contextMetadata',
+          version: '3.0-subset',
+          source: true,
+          trace: true,
+        },
+        currentContextsMetadata: this.options.hub.currentMetadataSnapshot(),
       },
       ...(manifest.capabilities.includes('ticker.read')
         ? { ticker: this.options.ticker.getPublicState() }
@@ -400,7 +458,12 @@ export class ExtensionBridge {
       const result = await this.execute(message.method, message.params);
       this.post({ v: 1, kind: 'response', id: message.id, ok: true, result });
     } catch (error) {
-      const code = error instanceof BridgeError ? error.code : 'internal_error';
+      const code =
+        error instanceof BridgeError
+          ? error.code
+          : error instanceof SignalError
+            ? error.code
+            : 'internal_error';
       const messageText = error instanceof Error ? error.message : 'request failed';
       this.post({
         v: 1,
@@ -460,7 +523,8 @@ export class ExtensionBridge {
         if (!isRecord(params) || params['context'] === undefined) {
           throw new BridgeError('invalid_params', 'context is required');
         }
-        const context = this.broadcastFromModule(params['context']);
+        const metadata = this.parseMetadata(params['metadata']);
+        const context = this.broadcastFromModule(params['context'], metadata);
         return { delivered: true, type: context.type };
       }
       case 'fdc3.raiseIntent': {
@@ -474,13 +538,28 @@ export class ExtensionBridge {
         if (!isValidIntentName(input.intent)) {
           throw new BridgeError('invalid_params', 'invalid intent name');
         }
-        const resolution = await this.options.hub.raiseIntent(input.intent, input.context);
+        const metadata = this.parseMetadata(input.metadata);
+        const resolution = await this.options.hub.raiseIntent(input.intent, input.context, undefined, {
+          source: this.moduleIdentifier(),
+          metadata,
+        });
         return { handled: true, source: resolution.source };
+      }
+      case 'fdc3.clearContext': {
+        const contextType =
+          isRecord(params) && typeof params['contextType'] === 'string'
+            ? params['contextType']
+            : undefined;
+        if (contextType !== undefined && !isValidContextType(contextType)) {
+          throw new BridgeError('invalid_params', 'contextType is invalid');
+        }
+        return this.options.hub.clearContext(contextType);
       }
       case 'investigation.get':
         return {
           window: this.options.hub.getWindow(),
           contexts: this.options.hub.currentContextsSnapshot(),
+          metadata: this.options.hub.currentMetadataSnapshot(),
         };
       case 'investigation.setTimeRange': {
         const parsed = parseTimeRange(params);
@@ -536,6 +615,121 @@ export class ExtensionBridge {
         this.options.ticker.setGlobalPaused(params['paused']);
         return { paused: this.options.ticker.isGlobalPaused() };
       }
+      case 'signal.request': {
+        const input = params as SignalRequestParams;
+        if (!isRecord(input) || typeof input.endpoint !== 'string') {
+          throw new BridgeError('invalid_params', 'endpoint is required');
+        }
+        if (!(SIGNAL_REQUEST_ENDPOINTS as readonly string[]).includes(input.endpoint)) {
+          throw new BridgeError('invalid_params', `unknown SIGNAL endpoint: ${input.endpoint}`);
+        }
+        const requestParams = isRecord(input.params) ? input.params : {};
+        if (Object.keys(requestParams).length > 20) {
+          throw new BridgeError('invalid_params', 'too many SIGNAL parameters');
+        }
+        const key = this.scopedSignalKey(input.key);
+        try {
+          const result = await this.options.signal.request(input.endpoint, requestParams, {
+            key,
+            ...(this.signalInvestigation(input.investigationId) !== undefined
+              ? { investigationId: this.signalInvestigation(input.investigationId) }
+              : {}),
+            ...(typeof input.timeoutMs === 'number' && Number.isFinite(input.timeoutMs)
+              ? { timeoutMs: Math.min(120_000, Math.max(1_000, Math.trunc(input.timeoutMs))) }
+              : {}),
+          });
+          return result;
+        } finally {
+          this.signalKeys.delete(key);
+        }
+      }
+      case 'signal.search': {
+        const input = params as SignalSearchParams;
+        if (!isRecord(input) || typeof input.query !== 'string') {
+          throw new BridgeError('invalid_params', 'query is required');
+        }
+        const query = input.query.trim();
+        if (query.length === 0 || query.length > 600) {
+          throw new BridgeError('invalid_params', 'query must have 1 to 600 characters');
+        }
+        const language = input.language === 'cs' || input.language === 'en' ? input.language : 'en';
+        const key = this.scopedSignalKey(input.key);
+        try {
+          return await this.options.signal.search(query, {
+            language,
+            page: clampInt(input.page, 1, 20, 1),
+            key,
+            maxEvents: clampInt(input.maxEvents, 10, 1_000, 400),
+            ...(this.signalInvestigation(input.investigationId) !== undefined
+              ? { investigationId: this.signalInvestigation(input.investigationId) }
+              : {}),
+          });
+        } finally {
+          this.signalKeys.delete(key);
+        }
+      }
+      case 'signal.pin': {
+        const input = params as SignalPinParams;
+        if (!isRecord(input) || typeof input.kind !== 'string') {
+          throw new BridgeError('invalid_params', 'pin kind is required');
+        }
+        const allowed = ['article', 'dossier', 'relation', 'research', 'snapshot', 'media'];
+        if (!allowed.includes(input.kind)) {
+          throw new BridgeError('invalid_params', 'pin kind is invalid');
+        }
+        const body: Record<string, unknown> = {
+          kind: input.kind,
+          ...(typeof input.title === 'string' ? { title: input.title.slice(0, 500) } : {}),
+          ...(typeof input.query === 'string' ? { query: input.query.slice(0, 600) } : {}),
+          ...(typeof input.snapshotId === 'string' ? { snapshotId: input.snapshotId } : {}),
+          ...(typeof input.relationId === 'string' ? { relationId: input.relationId } : {}),
+          ...(typeof input.documentId === 'string' ? { documentId: input.documentId } : {}),
+          ...(typeof input.url === 'string' ? { url: input.url.slice(0, 2_048) } : {}),
+          ...(input.payload !== undefined ? { payload: input.payload } : {}),
+        };
+        let encoded: string;
+        try {
+          encoded = JSON.stringify(body);
+        } catch {
+          throw new BridgeError('invalid_params', 'pin payload must be JSON-serializable');
+        }
+        if (encoded.length > 512 * 1024) {
+          throw new BridgeError('invalid_params', 'pin payload exceeds 512 KiB');
+        }
+        const key = input.key !== undefined ? this.scopedSignalKey(input.key) : undefined;
+        try {
+          return await this.options.signal.pin(body, {
+            ...(key !== undefined ? { key } : {}),
+          });
+        } finally {
+          if (key !== undefined) this.signalKeys.delete(key);
+        }
+      }
+      case 'signal.status':
+        return this.options.signal.status();
+      case 'signal.cancel': {
+        if (!isRecord(params) || typeof params['key'] !== 'string') {
+          throw new BridgeError('invalid_params', 'key is required');
+        }
+        const key = this.scopedSignalKey(params['key']);
+        this.options.signal.cancel(key);
+        this.signalKeys.delete(key);
+        return { cancelled: true };
+      }
+      case 'external.open': {
+        if (!isRecord(params) || typeof params['url'] !== 'string') {
+          throw new BridgeError('invalid_params', 'url is required');
+        }
+        const validated = validateRemoteAppUrl(params['url']);
+        if (!validated.ok) {
+          throw new BridgeError('invalid_params', validated.error);
+        }
+        if (this.options.onOpenExternal === undefined) {
+          throw new BridgeError('unavailable', 'external links are unavailable in this shell');
+        }
+        const opened = this.options.onOpenExternal(validated.url.toString());
+        return { opened, origin: validated.origin };
+      }
       case 'host.status':
         return {
           connection: this.options.telemetry.connectionState(),
@@ -547,7 +741,50 @@ export class ExtensionBridge {
     }
   }
 
-  private broadcastFromModule(raw: unknown): Context {
+  private moduleIdentifier(): AppIdentifier {
+    return { appId: this.options.manifest.id, instanceId: this.options.instanceId };
+  }
+
+  /**
+   * SIGNAL cancellation keys are scoped per Dockview instance so two Peer Mesh
+   * panels cannot cancel each other's remote requests. A caller-visible key is
+   * only a label; the wire key carries module + instance identity.
+   */
+  private scopedSignalKey(key?: string): string {
+    const raw =
+      typeof key === 'string' && key.trim().length > 0
+        ? key.trim().slice(0, 80)
+        : `auto-${++this.signalNonce}`;
+    const scoped = `${this.options.manifest.id}@${this.options.instanceId}:${raw}`;
+    this.signalKeys.add(scoped);
+    return scoped;
+  }
+
+  private signalInvestigation(value?: string): string | undefined {
+    if (typeof value !== 'string') return undefined;
+    const trimmed = value.trim();
+    if (
+      trimmed.length === 0 ||
+      trimmed.length > 80 ||
+      !/^[A-Za-z0-9:_.-]+$/.test(trimmed)
+    ) {
+      return undefined;
+    }
+    return trimmed;
+  }
+
+  /**
+   * Sanitizes app-provided metadata at the sandbox boundary. The hub only
+   * accepts a validated shape; an invalid field is a request error, not a
+   * silently dropped value.
+   */
+  private parseMetadata(raw: unknown): AppProvidableContextMetadata | undefined {
+    const sanitized = sanitizeAppMetadata(raw);
+    if (!sanitized.ok) throw new BridgeError('invalid_params', sanitized.error);
+    return Object.keys(sanitized.metadata).length > 0 ? sanitized.metadata : undefined;
+  }
+
+  private broadcastFromModule(raw: unknown, metadata?: AppProvidableContextMetadata): Context {
     const validated = validateContext(raw);
     if (!validated.ok) throw new BridgeError('invalid_params', validated.error);
     const context = validated.context;
@@ -557,7 +794,11 @@ export class ExtensionBridge {
         `context type ${context.type} is not declared in fdc3.contexts.publishes`,
       );
     }
-    return this.options.hub.broadcast(context, { origin: 'module' });
+    return this.options.hub.broadcast(context, {
+      origin: 'module',
+      source: this.moduleIdentifier(),
+      ...(metadata !== undefined ? { metadata } : {}),
+    });
   }
 
   private async queryTelemetry(

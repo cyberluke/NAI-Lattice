@@ -55,7 +55,7 @@ Cheap: bounded recent window only.
     "protocolMax": 1,
     "storageSchema": 1
   },
-  "features": ["activation", "execution_chain_api", "extensions_api", "fabric_log_projection", "gpu_metrics", "host_metrics", "shutdown_if_idle", "maintenance_api", "search_api", "sse_resume", "storage_api", "topology_api"]
+  "features": ["activation", "execution_chain_api", "extensions_api", "fabric_log_projection", "gpu_metrics", "host_metrics", "shutdown_if_idle", "maintenance_api", "search_api", "signal_api", "signal_stream", "signal_pins", "signal_renderer", "sse_resume", "storage_api", "topology_api"]
 }
 ```
 
@@ -141,6 +141,67 @@ Response:
 - `exhausted` is true when the scan reached the current ledger end.
 - Filtering happens before pagination: a page contains up to `limit` matching
   records, and `scanned` counts examined records.
+
+### 2.1 `GET /lattice/api/aggregate`
+
+Exact bucketed aggregation over the materialized multi-dimensional index. The
+host picks the temporal resolution from the requested window and display
+density; raw events are never transported for chart aggregation.
+
+| Param | Type | Default | Meaning |
+|---|---|---|---|
+| `since_ms` | i64 | `until_ms - 15m` | inclusive source-time lower bound |
+| `until_ms` | i64 | now | inclusive source-time upper bound |
+| `bucket_ms` | i64 | auto | 1s..=1d; auto keeps at most 240 buckets |
+| `component`, `namespace`, `event_type`, `operation` | string | – | exact filters |
+| `level` / `level_min` | enum | – | minimum severity |
+| `group_by` | enum | – | `component`, `level`, `event_type`, `operation`, … |
+
+Response schema `nai.lattice.aggregate.v1`:
+
+```json
+{
+  "schema": "nai.lattice.aggregate.v1",
+  "source": "multi_dim_index",
+  "window": { "since_ms": 0, "until_ms": 600000, "bucket_ms": 60000 },
+  "projection": { "applied_sequence": 123, "ledger_high_water": 123, "state": "READY" },
+  "exact": true,
+  "truncated": false,
+  "total": 42,
+  "error_count": 3,
+  "warn_count": 5,
+  "error_rate": 0.0714,
+  "late_events": 1,
+  "latency": null,
+  "latency_unavailable_reason": "canonical events do not index a duration field yet",
+  "buckets": [
+    { "bucket_start_ms": 0, "bucket_end_ms": 60000, "count": 40,
+      "error_count": 3, "warn_count": 5, "late_count": 0,
+      "first_ts_ms": 1, "last_ts_ms": 59999, "observed": true },
+    { "bucket_start_ms": 60000, "bucket_end_ms": 120000, "count": 0,
+      "error_count": 0, "warn_count": 0, "late_count": 0,
+      "first_ts_ms": null, "last_ts_ms": null, "observed": false }
+  ],
+  "groups": [ { "key": "comp-a", "count": 40, "error_count": 3 } ]
+}
+```
+
+Semantics:
+
+- Every bucket in `[since_ms, until_ms]` is present, including explicit zero
+  buckets (`observed: false`). A partial first/last bucket is represented at its
+  aligned start.
+- `total` / `error_count` / `warn_count` are exact materialized-index counts,
+  not samples. `error_rate = error_count / total` (0 when total is 0).
+- A late event (ingested after its source bucket closed) is counted in its
+  source-time bucket and surfaced in `late_count` / `late_events`.
+- `projection.state` is `READY` only when the index cursor reached the ledger
+  high-water at request time; otherwise `CATCHING_UP`. The response is never
+  labelled current while the projection is behind.
+- `truncated: true` means the requested bucket count exceeded the 2000-bucket
+  bound (choose a coarser `bucket_ms`) or the 32-group cap. Totals remain exact.
+- `latency` is null until canonical events index a duration field; no sampled or
+  guessed percentile is returned in its place.
 
 ## 3. `GET /lattice/api/traces`
 
@@ -280,13 +341,119 @@ when the endpoint is served and `gpu_metrics` only after a real GPU sample
 succeeds.
 
 The payload also carries the full device inventory: `gpus` is an array of every
-real adapter (`id`, `vendor`, `name`, `source`, nullable metrics, `detail`), and
-`npu` is the Windows ComputeAccelerator (for example Intel AI Boost) or `null`.
-NVIDIA entries come from `nvidia-smi`; other adapters and the NPU come from a
-one-time Windows inventory and keep utilization/memory `null` with an explicit
-`detail` when the host API does not expose them. `source` is
-`nvidia-smi+windows` when both are present. `gpu` remains the primary NVIDIA
-sample for older readers.
+real adapter, and `npu` is the Windows ComputeAccelerator (for example Intel AI
+Boost) or `null`. `source` is `nvidia-smi+windows` when both sources are present.
+`gpu` remains the primary NVIDIA sample for older readers; when no NVIDIA GPU
+exists it is the first measured Windows adapter.
+
+### 8.1 First-class GPU/NPU extension (additive, schema 1)
+
+The host exposes Intel GPUs (Arc and integrated) and Intel NPUs as measured
+devices; they are no longer generic Windows rows with a blanket "not exposed"
+message. All fields below are additive within schema `1`; older readers ignore
+them.
+
+Every device entry now carries:
+
+| Field | Meaning |
+|---|---|
+| `backend` | Real collector chain, e.g. `windows-pdh+dxgi+level-zero` or `windows-pdh+openvino-process` |
+| `utilizationPct` | PDH `GPU Engine` busiest-engine percentage (`engtype_neural` for an NPU) |
+| `memoryUsedBytes` | `GPU Adapter Memory` usage; scope is `memoryUsedScope` (`system-wide` for PDH, `device-wide` for nvidia-smi) |
+| `memoryCapacityBytes` / `memoryTotalBytes` | Hardware capacity from the adapter description (`memoryTotalBytes` is the legacy alias); `memoryCapacityScope` = `adapter` |
+| `memoryBudgetBytes` | Dynamic WDDM budget from `IDXGIAdapter3::QueryVideoMemoryInfo`; scope is `memoryBudgetScope` = `calling-process`, never capacity |
+| `memoryBudgetUsageBytes` | Calling-process usage for that WDDM segment; never system-wide usage |
+| `memoryBudgetSegment` | `local`, `non-local`, or `local-unified` (Intel iGPU unified memory) |
+| `memoryBudgetProcessId` / `memoryBudgetProcessName` | Calling process that owns the budget/usage sample |
+| `memoryBudgetSource` | `dxgi-query-video-memory-info:calling-process` |
+| `memoryKind` | `dedicated` or `shared` |
+| `dedicatedMemory*` / `sharedMemory*` | Both pools when the counters expose them |
+| `temperatureC` | Intel GPU: Level Zero Sysman; NVIDIA: `nvidia-smi` |
+| `driverVersion` | Windows display inventory / PNP driver version, only when the adapter-to-PNP mapping is unique |
+| `status` | Windows device status when the inventory reports one |
+| `pnpDeviceId` / `persistentId` | Persistent Windows PNP instance id only for a unique mapping; LUID is only a per-boot/session id |
+| `identityMapping` / `identityMappingReason` | `unique`, `ambiguous`, or `unmatched`; ambiguity is preserved rather than resolved by enumeration order |
+| `architectureFamily` | OS name is preserved in `name`; family is separate and filled only when the active Intel display-driver INF names the device section (e.g. `ARLS_IG` -> Arrow Lake-S) |
+| `architectureCode` / `architectureSource` | Raw INF section code and exact provenance |
+| `sampledAt` | Unix ms of this device reading |
+| `availability` | Per-metric `{state, source, reason}` map |
+
+`availability` uses `state` = `measured`, `partial`, or `unavailable`, with a
+non-null `reason` whenever the value is missing. A missing metric is therefore
+specific: for example, an Intel GPU with real utilization and memory but no
+temperature reports a temperature reason naming Level Zero Sysman's zero
+sensors, while utilization and memory stay measured. The dashboard must render
+the reason per metric, not replace the whole device with "not exposed".
+
+### Memory capacity versus dynamic budget
+
+`memoryCapacityBytes` is the adapter-reported capacity (DXGI adapter
+description). `memoryBudgetBytes` is the current WDDM budget for the calling
+process (DXGI `QueryVideoMemoryInfo`), not system-wide occupancy and not a hard
+total. For GPU entries with a DXGI segment, `memoryBudgetScope` is
+`calling-process`, and `memoryBudgetProcessId`/`memoryBudgetProcessName`
+identify that process; NPU/unavailable entries keep these fields `null`.
+`memoryBudgetUsageBytes` is that process's segment usage; it is not
+`memoryUsedBytes`, which is the system-wide/device-wide usage source named by
+`memoryUsedScope`. On an integrated Intel GPU the **LOCAL** segment is the
+unified-memory budget (the large shared pool) and `NON_LOCAL` is zero; on a
+discrete GPU LOCAL is dedicated VRAM and NON_LOCAL is the shared system-memory
+budget. The host reports the segment explicitly. An NPU has no DXGI segment, so
+capacity, budget, process id and scope remain `null` with explicit reasons;
+shared usage is still measured via PDH.
+
+### Persistent identity versus LUID
+
+DXGI LUIDs are per boot/driver session and are not proof of a distinct physical
+adapter. `pnpDeviceId`/`persistentId` carry the Windows PNP instance id only
+when the mapping is exact and unique. The host matches DXGI vendor/device/
+subsystem/revision against the PNP PCI identity; it does **not** assign PNP
+identities by DXGI enumeration order and does not use a physical-device count as
+an identity proof. If multiple DXGI adapters or multiple PNP devices share the
+same PCI identity (identical cards, or virtual/indirect clones), the mapping is
+`ambiguous`; if no PNP candidate matches, it is `unmatched`. In both cases the
+adapter keeps its measured metrics but `pnpDeviceId`, `persistentId`,
+`driverVersion`, and `architectureFamily` stay `null` with an availability
+reason. This preserves the ambiguity instead of silently attributing a physical
+card to the wrong row.
+
+The NPU block adds the identity of the **actual NPU execution path**, with the
+three compiler states kept separate:
+
+| Field | Meaning |
+|---|---|
+| `runtimeVersion` | OpenVINO `openvino.dll` version loaded by the active NPU process |
+| `runtimePluginVersion` | OpenVINO Intel NPU plugin version |
+| `runtimeSource` | Process id + module path that proved the runtime |
+| `installedCompilerVersion` | Compiler present in the active NPU DriverStore package |
+| `installedCompilerLoaderVersion` | Compiler loader present in that package |
+| `installedCompilerSource` | Installed package provenance |
+| `loadedCompilerVersion` | Compiler module actually loaded in the observed NPU process; never back-filled from installed |
+| `loadedCompilerLoaderVersion` / `loadedCompilerSource` | Loaded loader and its process/module provenance |
+| `modelCompilerProvenanceOwner` | Always `lusi-execution-telemetry`; the host does not instrument inference |
+| `modelCompilerType` / `modelCompilerVersion` / `modelCompilerDriverVersion` | Per-model compilation identity owned by LUSI execution telemetry; host value is `null` |
+| `modelCompilerSource` | LUSI-owned provenance; host value is `null` |
+| `compilerVersion`, `compilerLoaderVersion`, `compilerSource` | Deprecated aliases for the installed compiler only |
+| `firmwareVersion` | `null` when Windows PNP does not publish one; `firmwareImages` lists the active driver package images |
+| `luid` | Adapter LUID whose `engtype_neural` PDH counters supplied utilization/memory |
+
+Per-model compiler provenance is owned by **LUSI execution telemetry**
+(`NPU_COMPILER_TYPE` / `NPU_COMPILER_VERSION` from the compiled model), not by
+a loaded DLL, not by the installed DriverStore package, and not by this host.
+The host does not read another process's compiled-model properties and does not
+introduce a second inference instrumentation mechanism; it reports
+`modelCompiler*` as unavailable with that ownership reason. It must not relabel
+installed or loaded identity as model-compilation identity.
+
+PDH aggregation follows the verified Files/NAI semantics: process instances on
+the same engine are summed, then the adapter's busiest engine is used; engine
+types are not summed. The sample cache is 2 s, Level Zero temperature is cached
+for 5 s, NPU process-module identity for 10 s, and the PNP/INF inventory runs
+once in the background.
+
+Host features are conditional: `gpu_metrics` requires a real GPU sample,
+`intel_gpu_metrics` requires a DXGI Intel adapter, and `npu_metrics` requires a
+real Windows neural-engine counter.
 
 ## 9. Topology — `GET /lattice/api/topology?window=4000`
 
@@ -435,3 +602,48 @@ projects to `debug`; everything else to `info`. The original fabric payload is
 preserved, so domain extensions read the producer contract rather than a
 lossy copy. The same projection feeds `/lattice/api/query`, `/lattice/events`
 and the compact summary.
+
+## 15. NAI SIGNAL remote adapter
+
+Features: `signal_api`, `signal_stream`, `signal_pins`, `signal_renderer`.
+Authoritative detail: `docs/NAI-SIGNAL-INTEGRATION.md`.
+
+Routes (loopback, same Host/Origin guard):
+
+| Route | Shape |
+|---|---|
+| `GET /lattice/api/signal/status` | sanitized service status + renderer pin + pin count |
+| `GET /lattice/api/signal/health` | remote `/api/health` |
+| `GET /lattice/api/signal/search` | remote `/api/search` |
+| `GET /lattice/api/signal/search/stream` | remote NDJSON (`application/x-ndjson`) |
+| `GET /lattice/api/signal/discover` | remote `/api/discover` |
+| `GET /lattice/api/signal/trends` | remote `/api/trends` |
+| `GET /lattice/api/signal/mesh` | remote `/api/mesh` (research relationship field) |
+| `GET /lattice/api/signal/mesh/field` | remote `/api/mesh/field` |
+| `GET /lattice/api/signal/mesh/connections` | remote `/api/mesh/connections` |
+| `GET /lattice/api/signal/mesh/analytics` | remote `/api/mesh/analytics` |
+| `GET /lattice/api/signal/mesh/relation` | remote `/api/mesh/relation` |
+| `GET /lattice/api/signal/mesh/document` | remote `/api/mesh/document` |
+| `GET /lattice/api/signal/mesh/observations` | remote `/api/mesh/observations` |
+| `POST /lattice/api/signal/pin` | explicit user-pinned evidence |
+| `GET /lattice/api/signal/pins` | pin metadata only |
+| `GET /lattice/api/signal/pins/<sha256>` | one explicit pin |
+| `GET /lattice/api/signal/renderer/manifest` | pinned renderer release metadata |
+| `GET /lattice/api/signal/renderer/<file>` | SHA-256-verified renderer asset |
+| `GET /vendor/three.module.js` | exact pinned vendor module |
+| `GET /vendor/RoundedBoxGeometry.js` | exact pinned vendor module |
+
+JSON responses carry the remote body unchanged plus:
+
+- `X-NAI-Signal-Endpoint`, `X-NAI-Signal-Cache: hit|miss`,
+  `X-NAI-Signal-Stale: 0|1`, `X-NAI-Signal-Trace`;
+- `X-NAI-Signal-Meta`: a bounded JSON object with `cached`, `stale`,
+  `fetchedAtUnixMs`, `expiresAtUnixMs`, `latencyMs`, `attempts`, `bytes`,
+  `snapshotId`, `remoteGeneratedAtUnixMs`, `remoteProcessingMs`, `language`,
+  `endpoint`, `traceId` and `error` when relevant.
+
+A stale response is a verified cached body served during an upstream outage;
+it is never a synthesized fresh result. With no cache entry the route returns
+503 and `available:false`. The dashboard `SignalClient` parses these headers;
+sandboxed modules receive the same data through the capability-gated bridge.
+

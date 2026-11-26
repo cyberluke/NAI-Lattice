@@ -11,13 +11,13 @@ use windows::core::PWSTR;
 #[cfg(windows)]
 use windows::Win32::Foundation::{CloseHandle, LocalFree, HANDLE};
 #[cfg(windows)]
-use windows::Win32::Security::{
-    GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_ACCESS_MASK, TOKEN_USER,
-    TokenUser,
-};
-#[cfg(windows)]
 use windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
+#[cfg(windows)]
+use windows::Win32::Security::{
+    GetTokenInformation, TokenUser, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_ACCESS_MASK,
+    TOKEN_USER,
 };
 #[cfg(windows)]
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
@@ -83,7 +83,9 @@ struct ProcessTokenGuard(HANDLE);
 #[cfg(windows)]
 impl Drop for ProcessTokenGuard {
     fn drop(&mut self) {
-        unsafe { let _ = CloseHandle(self.0); }
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
     }
 }
 
@@ -109,7 +111,9 @@ pub(crate) fn singleton_mutex_name(sid: &str, instance: Option<&str>) -> String 
 /// native Windows process identity; stale owners (crashed) are auto-released by
 /// the OS.
 #[cfg(windows)]
-pub(crate) fn acquire_singleton(instance: Option<&str>) -> Option<windows::Win32::Foundation::HANDLE> {
+pub(crate) fn acquire_singleton(
+    instance: Option<&str>,
+) -> Option<windows::Win32::Foundation::HANDLE> {
     use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
     use windows::Win32::System::Threading::CreateMutexW;
     let sid = current_user_sid_string()?;
@@ -138,7 +142,9 @@ pub(crate) struct SingletonGuard(pub(crate) windows::Win32::Foundation::HANDLE);
 impl Drop for SingletonGuard {
     fn drop(&mut self) {
         use windows::Win32::Foundation::CloseHandle;
-        unsafe { let _ = CloseHandle(self.0); }
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
     }
 }
 
@@ -210,10 +216,7 @@ impl Drop for ManagerGuard {
 /// `CREATE_NEW` (never overwrites an existing token) and returns an
 /// `AlreadyExists` error so the caller can read the existing secret.
 #[cfg(windows)]
-pub(crate) fn create_new_user_only(
-    path: &std::path::Path,
-    bytes: &[u8],
-) -> std::io::Result<()> {
+pub(crate) fn create_new_user_only(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
     use std::os::windows::ffi::OsStrExt as _;
     use windows::Win32::Foundation::HANDLE;
@@ -233,7 +236,10 @@ pub(crate) fn create_new_user_only(
         )
     })?;
     let attrs = security_attributes_for(sd).ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::PermissionDenied, "invalid security descriptor")
+        std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "invalid security descriptor",
+        )
     })?;
     let wide: Vec<u16> = path
         .as_os_str()
@@ -271,7 +277,6 @@ pub(crate) fn create_new_user_only(
     file.sync_all()?;
     Ok(())
 }
-
 
 /// A security descriptor granting GENERIC_ALL access ONLY to `sid_string`
 /// (current user), used as the pipe's `lpSecurityAttributes`.
@@ -322,9 +327,9 @@ mod tests {
     #[allow(unused_imports)]
     use windows::core::PWSTR;
     #[allow(unused_imports)]
-    use windows::Win32::Security::PSECURITY_DESCRIPTOR;
-    #[allow(unused_imports)]
     use windows::Win32::Security::Authorization::SDDL_REVISION_1;
+    #[allow(unused_imports)]
+    use windows::Win32::Security::PSECURITY_DESCRIPTOR;
 
     #[test]
     fn singleton_mutex_name_is_sid_scoped_and_instance_isolated() {
@@ -367,7 +372,10 @@ mod tests {
         if let Some(s) = sid {
             assert!(s.starts_with("S-1-"), "expected a SID, got {s}");
             assert!(s.len() > 8, "SID too short: {s}");
-            assert!(!s.to_lowercase().starts_with("user"), "must be SID, not username: {s}");
+            assert!(
+                !s.to_lowercase().starts_with("user"),
+                "must be SID, not username: {s}"
+            );
         }
     }
 
@@ -396,7 +404,10 @@ mod tests {
             };
             crate::win_acl::free_security_descriptor(sd);
             assert!(!text.is_empty(), "failed to stringify descriptor");
-            assert!(text.contains(&sid), "descriptor lacks owner SID grant: {text}");
+            assert!(
+                text.contains(&sid),
+                "descriptor lacks owner SID grant: {text}"
+            );
         }
     }
 }

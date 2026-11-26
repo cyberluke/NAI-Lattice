@@ -1,5 +1,8 @@
 import type { SerializedDockview } from 'dockview-core';
 import { isValidModuleId, isValidSemver } from '../extensions/manifest';
+import { isApprovedFdc3App, type ApprovedFdc3App } from '../interop/fdc3-web/identity';
+import { normalizeAppIdentifier } from '../interop/metadata';
+import { validateRemoteAppUrl } from '../interop/remote-url';
 
 export const WORKSPACE_STORAGE_KEY = 'nai.lattice.workspace.v1';
 export const WORKSPACE_CORRUPT_KEY = `${WORKSPACE_STORAGE_KEY}.corrupt`;
@@ -26,6 +29,15 @@ export const MODULE_TYPES = [
   'host',
   'topology',
   'execution-chain',
+  'interop-directory',
+  'interop-inspector',
+  'remote-app',
+  'fdc3-app',
+  'markets-watchlist',
+  'markets-chart',
+  'markets-company',
+  'markets-news',
+  'markets-research',
 ] as const;
 export type ModuleType = (typeof MODULE_TYPES)[number];
 
@@ -41,15 +53,56 @@ export const MODULE_TITLES: Record<ModuleType, string> = {
   host: 'Host & GPU',
   topology: 'Topology',
   'execution-chain': 'Execution Chain',
+  'interop-directory': 'FINOS Interop Directory',
+  'interop-inspector': 'FDC3 Interop Inspector',
+  'remote-app': 'Remote FDC3 App',
+  'fdc3-app': 'Approved FDC3 App',
+  'markets-watchlist': 'Markets Watchlist',
+  'markets-chart': 'Markets Chart',
+  'markets-company': 'Company Profile',
+  'markets-news': 'Financial News',
+  'markets-research': 'N-Pilot Research',
 };
 
 export const EXTENSION_MODULE_TYPE = 'extension' as const;
+
+/**
+ * A persisted remote FINOS web app. This is intentionally not a signed
+ * extension identity: it is third-party web content launched explicitly by the
+ * user in a cross-origin sandbox.
+ */
+export interface RemoteAppDescriptor {
+  /** FINOS App Directory appId, recorded for display and the external-agent path. */
+  appId: string;
+  title: string;
+  url: string;
+  origin: string;
+}
+
+export function isRemoteAppDescriptor(value: unknown): value is RemoteAppDescriptor {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const raw = value as Record<string, unknown>;
+  const identifier = normalizeAppIdentifier({ appId: raw['appId'] });
+  const title = raw['title'];
+  const url = raw['url'];
+  const origin = raw['origin'];
+  if (identifier === null || typeof title !== 'string' || title.trim().length === 0 || title.length > 200) {
+    return false;
+  }
+  if (typeof origin !== 'string' || origin.length === 0 || origin.length > 300) return false;
+  const checked = validateRemoteAppUrl(url);
+  return checked.ok && checked.origin === origin;
+}
 
 export interface BuiltinModuleParams {
   /** Stable module type; survives persistence and versioning. */
   moduleType: ModuleType;
   /** Unique panel instance; the Dockview panel id. */
   instanceId: string;
+  /** Present only for `remote-app`; the display-only remote descriptor. */
+  remote?: RemoteAppDescriptor;
+  /** Present only for `fdc3-app`; the approved interoperable descriptor. */
+  fdc3App?: ApprovedFdc3App;
 }
 
 /**
@@ -64,6 +117,10 @@ export interface ExtensionModuleParams {
   extensionName: string;
   extensionVersion: string;
   config?: Record<string, unknown>;
+  /** Immediate previous active version for an explicit rollback. */
+  previousVersion?: string;
+  /** Per-version configuration snapshots; never mutate old entries in place. */
+  versionConfigs?: Record<string, Record<string, unknown>>;
 }
 
 export type ModuleParams = BuiltinModuleParams | ExtensionModuleParams;
@@ -75,11 +132,16 @@ export function isModuleType(value: unknown): value is ModuleType {
 export function isBuiltinModuleParams(value: unknown): value is BuiltinModuleParams {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
   const raw = value as Record<string, unknown>;
-  return (
-    isModuleType(raw['moduleType']) &&
-    typeof raw['instanceId'] === 'string' &&
-    raw['instanceId'].length > 0
-  );
+  const moduleType = raw['moduleType'];
+  if (!isModuleType(moduleType)) return false;
+  if (typeof raw['instanceId'] !== 'string' || raw['instanceId'].length === 0) return false;
+  if (moduleType === 'remote-app') {
+    return raw['fdc3App'] === undefined && isRemoteAppDescriptor(raw['remote']);
+  }
+  if (moduleType === 'fdc3-app') {
+    return raw['remote'] === undefined && isApprovedFdc3App(raw['fdc3App']);
+  }
+  return raw['remote'] === undefined && raw['fdc3App'] === undefined;
 }
 
 export function isExtensionModuleParams(value: unknown): value is ExtensionModuleParams {
@@ -96,7 +158,20 @@ export function isExtensionModuleParams(value: unknown): value is ExtensionModul
     typeof raw['extensionVersion'] === 'string' &&
     isValidSemver(raw['extensionVersion']) &&
     (raw['config'] === undefined ||
-      (raw['config'] !== null && typeof raw['config'] === 'object' && !Array.isArray(raw['config'])))
+      (raw['config'] !== null && typeof raw['config'] === 'object' && !Array.isArray(raw['config']))) &&
+    (raw['previousVersion'] === undefined ||
+      (typeof raw['previousVersion'] === 'string' && isValidSemver(raw['previousVersion']))) &&
+    (raw['versionConfigs'] === undefined ||
+      (raw['versionConfigs'] !== null &&
+        typeof raw['versionConfigs'] === 'object' &&
+        !Array.isArray(raw['versionConfigs']) &&
+        Object.entries(raw['versionConfigs'] as Record<string, unknown>).every(
+          ([version, config]) =>
+            isValidSemver(version) &&
+            config !== null &&
+            typeof config === 'object' &&
+            !Array.isArray(config),
+        )))
   );
 }
 
@@ -238,3 +313,4 @@ export function encodeWorkspace(layout: SerializedDockview, savedAt: string): st
   const payload: PersistedWorkspace = { version: WORKSPACE_VERSION, savedAt, layout };
   return JSON.stringify(payload);
 }
+

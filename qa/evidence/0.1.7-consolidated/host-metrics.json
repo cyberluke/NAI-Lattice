@@ -1,0 +1,303 @@
+{
+  "cpu": {
+    "utilizationPct": 74.3
+  },
+  "generatedAt": 1795702185638,
+  "gpu": {
+    "memoryTotalBytes": 24146608128,
+    "memoryUsedBytes": 1622147072,
+    "name": "NVIDIA GeForce RTX 4090",
+    "temperatureC": 52.53,
+    "utilizationPct": 0
+  },
+  "gpus": [
+    {
+      "architectureCode": null,
+      "architectureFamily": null,
+      "architectureSource": null,
+      "availability": {
+        "architecture": {
+          "reason": "architecture family mapping is implemented for Intel display drivers only",
+          "source": "intel-display-inf",
+          "state": "unavailable"
+        },
+        "driver": {
+          "reason": null,
+          "source": "windows-inventory:unique-pnp",
+          "state": "measured"
+        },
+        "identity": {
+          "reason": null,
+          "source": "windows-pnp:unique",
+          "state": "measured"
+        },
+        "memory": {
+          "reason": null,
+          "source": "nvidia-smi:device-wide",
+          "state": "measured"
+        },
+        "memoryBudget": {
+          "reason": "DXGI QueryVideoMemoryInfo did not expose a unique local WDDM budget for this NVIDIA adapter",
+          "source": "dxgi-query-video-memory-info:calling-process",
+          "state": "unavailable"
+        },
+        "memoryCapacity": {
+          "reason": null,
+          "source": "nvidia-smi:device-capacity",
+          "state": "measured"
+        },
+        "temperature": {
+          "reason": null,
+          "source": "nvidia-smi",
+          "state": "measured"
+        },
+        "utilizationPct": {
+          "reason": null,
+          "source": "nvidia-smi",
+          "state": "measured"
+        }
+      },
+      "backend": "nvidia-smi+dxgi-budget",
+      "dedicatedMemoryTotalBytes": 24146608128,
+      "dedicatedMemoryUsedBytes": 1622147072,
+      "detail": "memory budget: DXGI QueryVideoMemoryInfo did not expose a unique local WDDM budget for this NVIDIA adapter",
+      "driverVersion": "32.0.16.2140",
+      "id": "nvidia-0",
+      "identityMapping": "unique",
+      "identityMappingReason": null,
+      "memoryBudgetBytes": null,
+      "memoryBudgetProcessId": 30876,
+      "memoryBudgetProcessName": "nai-fabric-host.exe",
+      "memoryBudgetScope": "calling-process",
+      "memoryBudgetSegment": null,
+      "memoryBudgetSource": "dxgi-query-video-memory-info:calling-process",
+      "memoryBudgetUsageBytes": null,
+      "memoryCapacityBytes": 24146608128,
+      "memoryCapacityScope": "adapter",
+      "memoryCapacitySource": "nvidia-smi:device-capacity",
+      "memoryKind": "dedicated",
+      "memoryTotalBytes": 24146608128,
+      "memoryUsedBytes": 1622147072,
+      "memoryUsedScope": "device-wide",
+      "name": "NVIDIA GeForce RTX 4090",
+      "persistentId": "PCI\\VEN_10DE&DEV_2684&SUBSYS_F29710B0&REV_A1\\4&29C98C66&0&0030",
+      "pnpDeviceId": "PCI\\VEN_10DE&DEV_2684&SUBSYS_F29710B0&REV_A1\\4&29C98C66&0&0030",
+      "sampledAt": 1795702185638,
+      "sharedMemoryTotalBytes": null,
+      "sharedMemoryUsedBytes": null,
+      "source": "nvidia-smi",
+      "status": null,
+      "temperatureC": 52.53,
+      "utilizationPct": 0,
+      "vendor": "nvidia"
+    },
+    {
+      "architectureCode": "ARLS",
+      "architectureFamily": "Arrow Lake-S",
+      "architectureSource": "Intel display driver INF (oem6.inf) section ARLS_IG",
+      "availability": {
+        "architecture": {
+          "reason": null,
+          "source": "intel-display-inf",
+          "state": "measured"
+        },
+        "driver": {
+          "reason": null,
+          "source": "windows-inventory:unique-pnp",
+          "state": "measured"
+        },
+        "identity": {
+          "reason": null,
+          "source": "windows-pnp:unique",
+          "state": "measured"
+        },
+        "memory": {
+          "reason": null,
+          "source": "pdh-gpu-adapter-memory:system-wide",
+          "state": "measured"
+        },
+        "memoryBudget": {
+          "reason": null,
+          "source": "dxgi-query-video-memory-info:calling-process",
+          "state": "measured"
+        },
+        "memoryCapacity": {
+          "reason": null,
+          "source": "dxgi-shared-capacity",
+          "state": "measured"
+        },
+        "temperature": {
+          "reason": "Level Zero Sysman exposed 0 temperature sensors for this Intel GPU",
+          "source": "level-zero-sysman",
+          "state": "unavailable"
+        },
+        "utilizationPct": {
+          "reason": null,
+          "source": "pdh-gpu-engine",
+          "state": "measured"
+        }
+      },
+      "backend": "windows-pdh+dxgi+level-zero",
+      "dedicatedMemoryTotalBytes": 134217728,
+      "dedicatedMemoryUsedBytes": 0,
+      "detail": "temperature: Level Zero Sysman exposed 0 temperature sensors for this Intel GPU",
+      "driverVersion": "32.0.101.8991",
+      "id": "intel-intel-r-graphics-0",
+      "identityMapping": "unique",
+      "identityMappingReason": null,
+      "memoryBudgetBytes": 108521603072,
+      "memoryBudgetProcessId": 30876,
+      "memoryBudgetProcessName": "nai-fabric-host.exe",
+      "memoryBudgetScope": "calling-process",
+      "memoryBudgetSegment": "local-unified",
+      "memoryBudgetSource": "dxgi-query-video-memory-info:calling-process",
+      "memoryBudgetUsageBytes": 32768,
+      "memoryCapacityBytes": 109326909440,
+      "memoryCapacityScope": "adapter",
+      "memoryCapacitySource": "dxgi-shared-capacity",
+      "memoryKind": "shared",
+      "memoryTotalBytes": 109326909440,
+      "memoryUsedBytes": 3401654272,
+      "memoryUsedScope": "system-wide",
+      "name": "Intel(R) Graphics",
+      "persistentId": "PCI\\VEN_8086&DEV_7D67&SUBSYS_88EF1043&REV_06\\3&11583659&0&10",
+      "pnpDeviceId": "PCI\\VEN_8086&DEV_7D67&SUBSYS_88EF1043&REV_06\\3&11583659&0&10",
+      "sampledAt": 1795702185638,
+      "sharedMemoryBudgetBytes": 108521603072,
+      "sharedMemoryTotalBytes": 109326909440,
+      "sharedMemoryUsedBytes": 3401654272,
+      "source": "pdh+dxgi",
+      "status": "OK",
+      "temperatureC": null,
+      "utilizationPct": 55.4,
+      "vendor": "intel"
+    }
+  ],
+  "memory": {
+    "availableBytes": 48886243328,
+    "totalBytes": 136658636800
+  },
+  "npu": {
+    "availability": {
+      "compiler": {
+        "reason": null,
+        "source": "intel-npu-driver-installed",
+        "state": "measured"
+      },
+      "compilerInstalled": {
+        "reason": null,
+        "source": "intel-npu-driver",
+        "state": "measured"
+      },
+      "compilerLoaded": {
+        "reason": "openvino_intel_npu_compiler.dll was not loaded in the active NPU process at the sample time",
+        "source": "openvino-process",
+        "state": "unavailable"
+      },
+      "compilerModel": {
+        "reason": "model-specific NPU compiler provenance is owned by LUSI execution telemetry; the host does not instrument inference",
+        "source": "lusi-execution-telemetry",
+        "state": "unavailable"
+      },
+      "driver": {
+        "reason": null,
+        "source": "windows-pnp",
+        "state": "measured"
+      },
+      "firmware": {
+        "reason": "Windows PnP does not publish an NPU firmware version; the active driver package ships firmware images",
+        "source": "windows-pnp",
+        "state": "unavailable"
+      },
+      "identity": {
+        "reason": null,
+        "source": "windows-pnp",
+        "state": "measured"
+      },
+      "memory": {
+        "reason": "NPU memory total is not exposed by Windows; used bytes are measured through PDH GPU Adapter Memory",
+        "source": "pdh-gpu-adapter-memory",
+        "state": "partial"
+      },
+      "memoryBudget": {
+        "reason": "NPU has no DXGI/WDDM memory segment or budget exposed to this host",
+        "source": "dxgi-query-video-memory-info",
+        "state": "unavailable"
+      },
+      "memoryCapacity": {
+        "reason": "NPU memory capacity is not exposed by Windows adapter-memory counters",
+        "source": "windows-pnp",
+        "state": "unavailable"
+      },
+      "runtime": {
+        "reason": null,
+        "source": "openvino-process",
+        "state": "measured"
+      },
+      "sample": {
+        "reason": null,
+        "source": "host-clock",
+        "state": "measured"
+      },
+      "utilizationPct": {
+        "reason": null,
+        "source": "pdh-gpu-engine:neural",
+        "state": "measured"
+      }
+    },
+    "backend": "windows-pdh+openvino-process",
+    "compilerLoaderVersion": "2026.4.0.1",
+    "compilerSource": "Intel NPU driver package (openvino_intel_npu_compiler.dll)",
+    "compilerVersion": "2026.4.0.1",
+    "detail": null,
+    "driverVersion": "32.0.100.5540",
+    "firmwareImages": [
+      "npu27_firmware.bin",
+      "npu4_firmware.bin",
+      "npu5_hws_firmware.bin",
+      "npu5_oss_firmware.bin"
+    ],
+    "firmwareVersion": null,
+    "id": "npu-0",
+    "identityMapping": "unique",
+    "identityMappingReason": null,
+    "installedCompilerLoaderVersion": "2026.4.0.1",
+    "installedCompilerSource": "Intel NPU driver package (openvino_intel_npu_compiler.dll)",
+    "installedCompilerVersion": "2026.4.0.1",
+    "loadedCompilerLoaderVersion": "2026.4.0.1",
+    "loadedCompilerSource": null,
+    "loadedCompilerVersion": null,
+    "luid": "luid_0x00000000_0x00022725",
+    "memoryBudgetBytes": null,
+    "memoryBudgetProcessId": null,
+    "memoryBudgetProcessName": null,
+    "memoryBudgetScope": null,
+    "memoryBudgetSegment": null,
+    "memoryBudgetSource": "unavailable",
+    "memoryCapacityBytes": null,
+    "memoryCapacityScope": "unavailable",
+    "memoryCapacitySource": "unavailable",
+    "memoryKind": "shared",
+    "memoryTotalBytes": null,
+    "memoryUsedBytes": 1684013056,
+    "memoryUsedScope": "system-wide",
+    "modelCompilerDriverVersion": null,
+    "modelCompilerProvenanceOwner": "lusi-execution-telemetry",
+    "modelCompilerSource": null,
+    "modelCompilerType": null,
+    "modelCompilerVersion": null,
+    "name": "Intel(R) AI Boost",
+    "persistentId": "PCI\\VEN_8086&DEV_AD1D&SUBSYS_88EF1043&REV_01\\3&11583659&0&58",
+    "pnpDeviceId": "PCI\\VEN_8086&DEV_AD1D&SUBSYS_88EF1043&REV_01\\3&11583659&0&58",
+    "runtimePluginVersion": "2026.4.1.22982",
+    "runtimeSource": "PID 23068 loaded C:\\Program Files\\WindowsApps\\Microsoft.WinML.Intel.OpenVINO.EP.Framework.2_2.1080.97.0_x64__8wekyb3d8bbwe\\ExecutionProvider\\openvino.dll",
+    "runtimeVersion": "2026.4.1.22982",
+    "sampledAt": 1795702185638,
+    "source": "pnp+pdh",
+    "status": "OK",
+    "utilizationPct": 41.5,
+    "vendor": "intel"
+  },
+  "schema": 1,
+  "source": "nvidia-smi+windows"
+}

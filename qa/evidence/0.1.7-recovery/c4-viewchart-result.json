@@ -1,0 +1,1 @@
+{"frame":{"id":"9EFFC78D271F27B3D2BE2EA31AA1BB6B","url":"https://fdc3.finos.org/toolbox/fdc3-workbench/","value":{"intent":"ViewChart","source":{"appId":"nai.lattice.markets-chart","instanceId":"local:nai.lattice.markets-chart"},"result":{"type":"fdc3.instrument","id":{"ticker":"AAPL"},"name":"Apple Inc."}},"exception":null,"error":null}}

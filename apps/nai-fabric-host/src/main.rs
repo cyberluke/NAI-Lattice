@@ -15,6 +15,7 @@
 // console window for the background host). The maintenance CLI stays a console
 // app.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![recursion_limit = "256"]
 
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -40,7 +41,9 @@ mod gastown_orto;
 mod dashboard_ui;
 mod lattice_dashboard;
 mod lattice_assets;
+mod lattice_interop;
 mod lattice_extensions;
+mod lattice_signal;
 mod lattice_broker;
 mod lattice_query;
 mod host_metrics;
@@ -729,7 +732,20 @@ fn run_worker_main() {
     if crate::host_metrics::gpu_available() {
         host_features.push("gpu_metrics");
     }
+    // First-class Intel GPU/NPU telemetry is advertised only when the real
+    // sources exist: a DXGI Intel adapter and the Windows neural-engine
+    // counter respectively.
+    if crate::host_metrics::intel_gpu_available() {
+        host_features.push("intel_gpu_metrics");
+    }
+    if crate::host_metrics::npu_available() {
+        host_features.push("npu_metrics");
+    }
     rt.register_host_features(&host_features);
+    // Static PNP/DriverStore metadata (NPU driver, compiler loader, firmware
+    // images) is gathered once in the background; host-metrics requests never
+    // block on PowerShell.
+    crate::host_metrics::start_inventory_probe();
     if crate::lattice_assets::bundle_present() {
         rt.set_dashboard_version(crate::lattice_assets::bundle_version());
     }

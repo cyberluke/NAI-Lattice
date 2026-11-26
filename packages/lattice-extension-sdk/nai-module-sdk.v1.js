@@ -96,7 +96,7 @@
       root.setAttribute('data-nai-theme', 'nai.theme.v1');
     }
 
-    function request(method, params) {
+    function request(method, params, options) {
       return new Promise(function (resolve, reject) {
         if (disposed) {
           reject(new Error('module is disposed'));
@@ -104,10 +104,14 @@
         }
         requestId += 1;
         var id = 'r' + requestId;
+        var timeoutMs = REQUEST_TIMEOUT_MS;
+        if (options && typeof options.timeoutMs === 'number' && isFinite(options.timeoutMs)) {
+          timeoutMs = Math.min(180000, Math.max(1000, Math.trunc(options.timeoutMs)));
+        }
         var timer = global.setTimeout(function () {
           pending.delete(id);
           reject(new Error('host request timed out: ' + method));
-        }, REQUEST_TIMEOUT_MS);
+        }, timeoutMs);
         pending.set(id, {
           resolve: function (value) {
             global.clearTimeout(timer);
@@ -148,10 +152,14 @@
       applyTokens(info.theme && info.theme.tokens);
       if (typeof opts.onInit === 'function') opts.onInit(info);
       if (safeObject(info.fdc3) && safeObject(info.fdc3.currentContexts)) {
+        var initialMetadata =
+          safeObject(info.fdc3.currentContextsMetadata) ? info.fdc3.currentContextsMetadata : {};
         if (typeof opts.onContext === 'function') {
           Object.keys(info.fdc3.currentContexts).forEach(function (type) {
             var context = info.fdc3.currentContexts[type];
-            if (safeObject(context)) opts.onContext(context);
+            if (safeObject(context)) {
+              opts.onContext(context, safeObject(initialMetadata[type]) ? initialMetadata[type] : null);
+            }
           });
         }
       }
@@ -189,12 +197,17 @@
           break;
         case 'context':
           if (safeObject(data) && safeObject(data.context) && typeof opts.onContext === 'function') {
-            opts.onContext(data.context);
+            opts.onContext(data.context, safeObject(data.metadata) ? data.metadata : null);
           }
           break;
         case 'intent':
           if (safeObject(data) && typeof opts.onIntent === 'function') {
-            opts.onIntent(data.intent, data.context);
+            opts.onIntent(data.intent, data.context, safeObject(data.metadata) ? data.metadata : null);
+          }
+          break;
+        case 'context-cleared':
+          if (safeObject(data) && typeof opts.onContextCleared === 'function') {
+            opts.onContextCleared(data);
           }
           break;
         case 'config':
@@ -245,7 +258,23 @@
       }
     }
 
+    function ensureScrollbarTheme() {
+      if (!global.document || !global.document.head) return;
+      if (global.document.getElementById('nai-sdk-scrollbars')) return;
+      var style = global.document.createElement('style');
+      style.id = 'nai-sdk-scrollbars';
+      style.textContent =
+        '*{scrollbar-width:thin;scrollbar-color:var(--nai-scrollbar-thumb,#566779) transparent;}' +
+        '*::-webkit-scrollbar{width:10px;height:10px;}' +
+        '*::-webkit-scrollbar-track{background:var(--nai-panel-2,#0d1117);}' +
+        '*::-webkit-scrollbar-thumb{border:1px solid var(--nai-panel-2,#0d1117);border-radius:0;background:var(--nai-scrollbar-thumb,#566779);}' +
+        '*::-webkit-scrollbar-thumb:hover{background:var(--nai-accent,#50d1ba);}' +
+        '*::-webkit-scrollbar-corner{background:transparent;}';
+      global.document.head.appendChild(style);
+    }
+
     global.addEventListener('message', onMessage);
+    ensureScrollbarTheme();
     hello();
 
     var api = {
@@ -294,11 +323,20 @@
           },
         };
       },
-      broadcast: function (context) {
-        return request('fdc3.broadcast', { context: context });
+      broadcast: function (context, metadata) {
+        var params = { context: context };
+        if (safeObject(metadata)) params.metadata = metadata;
+        return request('fdc3.broadcast', params);
       },
-      raiseIntent: function (intent, context) {
-        return request('fdc3.raiseIntent', { intent: intent, context: context });
+      raiseIntent: function (intent, context, metadata) {
+        var params = { intent: intent, context: context };
+        if (safeObject(metadata)) params.metadata = metadata;
+        return request('fdc3.raiseIntent', params);
+      },
+      clearContext: function (contextType) {
+        var params = {};
+        if (typeof contextType === 'string' && contextType.length > 0) params.contextType = contextType;
+        return request('fdc3.clearContext', params);
       },
       getDirectory: function () {
         return request('fdc3.getDirectory', {});
@@ -318,8 +356,45 @@
       openModule: function (moduleIdToOpen) {
         return request('catalog.open', { moduleId: moduleIdToOpen });
       },
+      /** Open a validated https source in the user's browser. */
+      openExternal: function (url) {
+        return request('external.open', { url: String(url || '') });
+      },
       status: function () {
         return request('host.status', {});
+      },
+      /**
+       * NAI SIGNAL is a remote service reached only through the host adapter.
+       * No URL, credential or fetch primitive is available inside the sandbox.
+       */
+      signal: {
+        status: function () {
+          return request('signal.status', {});
+        },
+        request: function (endpoint, params, options) {
+          return request(
+            'signal.request',
+            { endpoint: endpoint, params: safeObject(params) ? params : {} },
+            options,
+          );
+        },
+        search: function (query, options) {
+          var params = { query: query };
+          if (safeObject(options)) {
+            if (options.language === 'cs' || options.language === 'en') params.language = options.language;
+            if (typeof options.page === 'number') params.page = options.page;
+            if (typeof options.key === 'string') params.key = options.key;
+            if (typeof options.investigationId === 'string') params.investigationId = options.investigationId;
+            if (typeof options.maxEvents === 'number') params.maxEvents = options.maxEvents;
+          }
+          return request('signal.search', params, { timeoutMs: 150000 });
+        },
+        pin: function (pin, options) {
+          return request('signal.pin', safeObject(pin) ? pin : {}, options);
+        },
+        cancel: function (key) {
+          return request('signal.cancel', { key: String(key || '') });
+        },
       },
       ticker: {
         /** Last state received from the host; null until init/ticker.read data. */

@@ -354,6 +354,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown));
   border-radius: 0;
   background: var(--nai-panel-2);
   color: var(--nai-fg);
+  font-family: var(--nai-font-mono);
   font-size: var(--nai-font-size-sm);
   outline: none;
 }
@@ -417,7 +418,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown));
   padding: 1px var(--nai-space-3);
   border: var(--nai-hairline) solid var(--nai-line-strong);
   color: var(--nai-muted);
-  font-family: var(--nai-font-ui);
+  font-family: var(--nai-font-mono);
   font-size: 9px;
 }
 

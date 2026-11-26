@@ -1,0 +1,114 @@
+{
+  "schema": "nai.signal.renderer-provenance.v1",
+  "source": "Linux NAI SIGNAL released peer-mesh renderer",
+  "service": "https://web.nanotrik.ai",
+  "releaseId": "2f7a7b74f35c6d2ebc7f12a99161a49e45fe21065e7fd0e5c125498df6aada6b",
+  "semanticHash": "7d18563c4573015866a0f94e8a2eb09cdb8e8063d5bcf4d9a1fcf98db3337be9",
+  "renderer": "C@peer-field/9",
+  "contract": "peer-mesh-renderer/1",
+  "assets": [
+    {
+      "name": "app.css",
+      "bytes": 92987,
+      "sha256": "4d0e8da7d1e190bc673217d254fe4e47202e31152a01af4546ee86c6835fe736",
+      "role": "style"
+    },
+    {
+      "name": "iconsax-ui.js",
+      "bytes": 5669,
+      "sha256": "632d65699149c6928a48fa00065b86091c5a82580b101bac8257118a6438fa84",
+      "role": "shared"
+    },
+    {
+      "name": "mesh-safety.js",
+      "bytes": 1469,
+      "sha256": "021948fc0c77d868ae69e13a2ff6420873d9b2e044ab49aeefff1e8d3224376e",
+      "role": "shared"
+    },
+    {
+      "name": "peer-field-c3.css",
+      "bytes": 21089,
+      "sha256": "f75df31cf28f69379e32002c493ed428a8c0052221292a898f93f986f219d333",
+      "role": "style"
+    },
+    {
+      "name": "peer-field-c3.js",
+      "bytes": 241345,
+      "sha256": "548feaf2722b2fd0bef246da5fafdefaf82eac8e3de2649581670e9d3502cf3f",
+      "role": "renderer"
+    },
+    {
+      "name": "peer-field-kinematics.js",
+      "bytes": 50059,
+      "sha256": "c126d88c4baf8fd459b1d537256f64a87769cefd6138cb400ddc687d73eaabcd",
+      "role": "shared"
+    },
+    {
+      "name": "peer-field-reveal.js",
+      "bytes": 15887,
+      "sha256": "fd7f445dced08ac300485b2ef9a23fb6310b4db66179857956b46303f14339c7",
+      "role": "shared"
+    },
+    {
+      "name": "peer-field-topology.js",
+      "bytes": 48385,
+      "sha256": "cb236ea85b7ef9f793d8865853f7f9f5b5f5e22c81df97905ebc167bc526c4b0",
+      "role": "shared"
+    },
+    {
+      "name": "peer-mesh-analytics.js",
+      "bytes": 6047,
+      "sha256": "ea813e2c8a241d72428286c69292a44af965c0bd5aad539755dc59275bb556c4",
+      "role": "shared"
+    },
+    {
+      "name": "peer-mesh-contracts.js",
+      "bytes": 6542,
+      "sha256": "08808705f3ff513119f02f4532d5e941d17fa16582b2cb0abb21e5d85d41a018",
+      "role": "shared"
+    },
+    {
+      "name": "peer-mesh-data.js",
+      "bytes": 4304,
+      "sha256": "46adcf30e1f07a1d56e515f636d28db31187831b68029d4ab183b99d04622960",
+      "role": "data-port"
+    },
+    {
+      "name": "peer-mesh-events.js",
+      "bytes": 5046,
+      "sha256": "8677870ef5d329ac78c4a6eaf8f481240830c877f340f72a195074968b1af0fc",
+      "role": "events-port"
+    },
+    {
+      "name": "peer-mesh-models.js",
+      "bytes": 8090,
+      "sha256": "2ac3f17ec58eb69039f8f32b9eaeecbfbee333b3b464877284a8fb4e26503d27",
+      "role": "models-port"
+    },
+    {
+      "name": "peer-mesh.css",
+      "bytes": 19003,
+      "sha256": "2163de264a2c545e895834c130a2934fc71f9ef70c6d0b3b6ee0f9bf2a458781",
+      "role": "style"
+    },
+    {
+      "name": "peer-mesh.js",
+      "bytes": 48942,
+      "sha256": "a5f2d72a6c1bc60326a35274da10779a95c351b958f273727ff42324ad3d79d2",
+      "role": "shared"
+    },
+    {
+      "name": "vendor/RoundedBoxGeometry.js",
+      "bytes": 6482,
+      "sha256": "8b982e6cf69d31b81b41b4b314c1d198f02eb13528b0973993309ab76226df1a",
+      "role": "vendor"
+    },
+    {
+      "name": "vendor/three.module.js",
+      "bytes": 662772,
+      "sha256": "9052042d676cb0fdc1ddfefe193053f34b7ac0513a616fdac4535d49987812ea",
+      "role": "vendor"
+    }
+  ],
+  "note": "Loaded byte-for-byte through the Lattice host renderer namespace. The host verifies every asset against this release pin; the sandbox has connect-src none."
+}

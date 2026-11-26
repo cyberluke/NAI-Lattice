@@ -1,5 +1,5 @@
-import { mount } from '@vue/test-utils';
-import { shallowRef } from 'vue';
+import { enableAutoUnmount, mount } from '@vue/test-utils';
+import { shallowRef, nextTick } from 'vue';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { APP_CONTEXT_KEY, type LatticeAppContext } from '../src/app-context';
 import ShellChrome from '../src/shell/ShellChrome.vue';
@@ -58,13 +58,35 @@ function shellContext(): LatticeAppContext {
 
 function mountShell() {
   return mount(ShellChrome, {
-    global: { provide: { [APP_CONTEXT_KEY]: shellContext() } },
+    global: {
+      provide: { [APP_CONTEXT_KEY]: shellContext() },
+      // The workspace menu is teleported to <body>; render it in place so the
+      // DOM contract is inspectable without touching the global document.
+      stubs: { teleport: true },
+    },
   });
 }
 
-function buttonByText(wrapper: ReturnType<typeof mountShell>, label: string) {
-  return wrapper.findAll('button').find((candidate) => candidate.text() === label);
+type Wrapper = ReturnType<typeof mountShell>;
+
+function normalize(text: string): string {
+  return text.replace(/\s+/g, ' ').trim();
 }
+
+function buttonByText(wrapper: Wrapper, label: string) {
+  return wrapper.findAll('button').find((candidate) => normalize(candidate.text()) === label);
+}
+
+async function openWorkspaceMenu(wrapper: Wrapper): Promise<void> {
+  const trigger = wrapper
+    .findAll('button')
+    .find((candidate) => normalize(candidate.text()).startsWith('WORKSPACE'));
+  expect(trigger).toBeDefined();
+  await trigger?.trigger('click');
+  await nextTick();
+}
+
+enableAutoUnmount(afterEach);
 
 beforeEach(() => {
   window.history.replaceState({}, '', '/lattice/');
@@ -75,21 +97,41 @@ afterEach(() => {
 });
 
 describe('ShellChrome workspace controls', () => {
-  it('keeps all six KPI cards and the six header actions', () => {
+  it('keeps all six KPI cards and promotes MODULES + LAYOUT to primary actions', async () => {
     const wrapper = mountShell();
     expect(wrapper.findAll('.kpi')).toHaveLength(6);
-    expect(wrapper.findAll('.workspace-actions button')).toHaveLength(6);
+    expect(wrapper.findAll('.workspace-actions > button')).toHaveLength(2);
     expect(buttonByText(wrapper, 'MODULES')).toBeDefined();
-    expect(buttonByText(wrapper, 'RESET')).toBeDefined();
-    expect(buttonByText(wrapper, 'FLOAT')).toBeDefined();
-    expect(buttonByText(wrapper, 'POP')).toBeDefined();
-    expect(buttonByText(wrapper, 'MAX')).toBeDefined();
-    expect(buttonByText(wrapper, 'DUP')).toBeDefined();
+    expect(buttonByText(wrapper, 'LAYOUT')).toBeDefined();
+
+    await openWorkspaceMenu(wrapper);
+    expect(buttonByText(wrapper, 'FLOAT ACTIVE')).toBeDefined();
+    expect(buttonByText(wrapper, 'POP OUT ACTIVE')).toBeDefined();
+    expect(buttonByText(wrapper, 'MAXIMIZE / RESTORE')).toBeDefined();
+    expect(buttonByText(wrapper, 'DUPLICATE ACTIVE')).toBeDefined();
+    expect(buttonByText(wrapper, 'RESET LAYOUT')).toBeDefined();
+  });
+
+  it('emits the appearance request from the jade LAYOUT action', async () => {
+    const wrapper = mountShell();
+    await buttonByText(wrapper, 'LAYOUT')?.trigger('click');
+    expect(wrapper.emitted('appearance')).toEqual([[]]);
+  });
+
+  it('provides keyboard shortcuts for the two primary composition surfaces', () => {
+    const wrapper = mountShell();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', altKey: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', altKey: true }));
+    expect(wrapper.emitted('catalog')).toHaveLength(1);
+    expect(wrapper.emitted('appearance')).toHaveLength(1);
+    expect(buttonByText(wrapper, 'MODULES')?.attributes('aria-keyshortcuts')).toBe('Alt+M');
+    expect(buttonByText(wrapper, 'LAYOUT')?.attributes('aria-keyshortcuts')).toBe('Alt+L');
   });
 
   it('requires a second, explicit confirmation before resetting the layout', async () => {
     const wrapper = mountShell();
-    const reset = buttonByText(wrapper, 'RESET');
+    await openWorkspaceMenu(wrapper);
+    const reset = buttonByText(wrapper, 'RESET LAYOUT');
     expect(reset?.attributes('aria-label')).toBe('Reset workspace layout');
 
     await reset?.trigger('click');
@@ -104,37 +146,40 @@ describe('ShellChrome workspace controls', () => {
     await confirm?.trigger('click');
     expect(wrapper.emitted('action')).toEqual([['reset']]);
     expect(wrapper.text()).not.toContain('Discard layout?');
-    expect(buttonByText(wrapper, 'RESET')).toBeDefined();
+    expect(buttonByText(wrapper, 'RESET LAYOUT')).toBeDefined();
   });
 
   it('cancels a reset without emitting anything', async () => {
     const wrapper = mountShell();
-    await buttonByText(wrapper, 'RESET')?.trigger('click');
+    await openWorkspaceMenu(wrapper);
+    await buttonByText(wrapper, 'RESET LAYOUT')?.trigger('click');
     await buttonByText(wrapper, 'CANCEL')?.trigger('click');
 
     expect(wrapper.emitted('action')).toBeUndefined();
     expect(wrapper.text()).not.toContain('Discard layout?');
-    expect(buttonByText(wrapper, 'RESET')).toBeDefined();
+    expect(buttonByText(wrapper, 'RESET LAYOUT')).toBeDefined();
   });
 
-  it('keeps FLOAT/POP/MAX/DUP one-step and clears a pending reset', async () => {
+  it('keeps FLOAT/MAX/DUP one-step and clears a pending reset', async () => {
     const wrapper = mountShell();
-    await buttonByText(wrapper, 'RESET')?.trigger('click');
-    await buttonByText(wrapper, 'FLOAT')?.trigger('click');
+    await openWorkspaceMenu(wrapper);
+    await buttonByText(wrapper, 'RESET LAYOUT')?.trigger('click');
+    await buttonByText(wrapper, 'FLOAT ACTIVE')?.trigger('click');
 
     expect(wrapper.text()).not.toContain('Discard layout?');
     expect(wrapper.emitted('action')).toEqual([['float']]);
   });
 
-  it('hides POP in embed mode because NAI OS owns native windows', () => {
+  it('hides POP in embed mode because NAI OS owns native windows', async () => {
     window.history.replaceState({}, '', '/lattice/?embed=1');
     const wrapper = mountShell();
+    await openWorkspaceMenu(wrapper);
 
-    expect(buttonByText(wrapper, 'POP')).toBeUndefined();
-    expect(wrapper.text()).not.toContain('POP');
-    expect(buttonByText(wrapper, 'RESET')).toBeDefined();
-    expect(buttonByText(wrapper, 'FLOAT')).toBeDefined();
-    expect(buttonByText(wrapper, 'MAX')).toBeDefined();
-    expect(buttonByText(wrapper, 'DUP')).toBeDefined();
+    expect(buttonByText(wrapper, 'POP OUT ACTIVE')).toBeUndefined();
+    expect(wrapper.text()).not.toContain('POP OUT');
+    expect(buttonByText(wrapper, 'RESET LAYOUT')).toBeDefined();
+    expect(buttonByText(wrapper, 'FLOAT ACTIVE')).toBeDefined();
+    expect(buttonByText(wrapper, 'MAXIMIZE / RESTORE')).toBeDefined();
+    expect(buttonByText(wrapper, 'DUPLICATE ACTIVE')).toBeDefined();
   });
 });

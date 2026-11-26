@@ -25,7 +25,8 @@ use serde_json::Value;
 
 /// The Lattice dashboard icon (optimized 256px copy of "Neon Glass Network Hub").
 /// Embedded so the installed host always serves it regardless of repo path.
-pub(crate) const LATTICE_ICON_PNG: &[u8] = include_bytes!("../../../assets/icons/lattice-hub-256.png");
+pub(crate) const LATTICE_ICON_PNG: &[u8] =
+    include_bytes!("../../../assets/icons/lattice-hub-256.png");
 pub(crate) const LATTICE_ICON_MIME: &str = "image/png";
 
 /// Successful SSE data-event writes (the existing `SSE PUSHES` contract).
@@ -114,8 +115,14 @@ pub(crate) fn latest_logs_on(rt: &nai_lattice_runtime::LatticeRuntime, limit: us
     // Merge both namespaces into one newest-first stream by runtime sequence so a
     // stale `default` record never outranks a fresh canonical one (or vice versa).
     out.sort_by(|a, b| {
-        let sa = a.get("runtime_sequence").and_then(|s| s.as_u64()).unwrap_or(0);
-        let sb = b.get("runtime_sequence").and_then(|s| s.as_u64()).unwrap_or(0);
+        let sa = a
+            .get("runtime_sequence")
+            .and_then(|s| s.as_u64())
+            .unwrap_or(0);
+        let sb = b
+            .get("runtime_sequence")
+            .and_then(|s| s.as_u64())
+            .unwrap_or(0);
         sb.cmp(&sa)
     });
     out.truncate(limit.clamp(1, 4096));
@@ -162,8 +169,8 @@ fn aggregate_window(logs: &[Value]) -> WindowAggregate {
             }
         }
     }
-    let errors = levels.get("error").copied().unwrap_or(0)
-        + levels.get("warn").copied().unwrap_or(0);
+    let errors =
+        levels.get("error").copied().unwrap_or(0) + levels.get("warn").copied().unwrap_or(0);
     WindowAggregate {
         window: logs.len(),
         levels,
@@ -302,16 +309,20 @@ pub(crate) struct SearchOpts {
 /// (including `?...`) is passed in; `%20`-style escaping is decoded minimally.
 pub(crate) fn parse_lattice_search_opts(path: &str) -> SearchOpts {
     let mut o = SearchOpts::default();
-    let Some((_, qs)) = path.split_once('?') else { return o };
+    let Some((_, qs)) = path.split_once('?') else {
+        return o;
+    };
     for pair in qs.split('&') {
-        let Some((k, v)) = pair.split_once('=') else { continue };
+        let Some((k, v)) = pair.split_once('=') else {
+            continue;
+        };
         let val = percent_decode(v).unwrap_or_default();
         match k {
             "level" => o.level_min = (!val.is_empty()).then(|| val.clone()),
             "component" => o.component = (!val.is_empty()).then(|| val.clone()),
             "trace" => o.trace = (!val.is_empty()).then(|| val.clone()),
             "contains" => o.contains = (!val.is_empty()).then(|| val.clone()),
-            "limit" => o.limit = val.parse::<usize>().ok().map(|n| n.clamp(1,500)),
+            "limit" => o.limit = val.parse::<usize>().ok().map(|n| n.clamp(1, 500)),
             _ => {}
         }
     }
@@ -333,8 +344,14 @@ pub(crate) fn percent_decode(v: &str) -> Option<String> {
                 out.push(b);
                 i += 3;
             }
-            b'+' => { out.push(b' '); i += 1; }
-            b => { out.push(b); i += 1; }
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
         }
     }
     String::from_utf8(out).ok()
@@ -367,6 +384,12 @@ pub(crate) const HOST_FEATURES: &[&str] = &[
     // `nai.lattice.fabric` projection into the log plane.
     "extensions_api",
     "fabric_log_projection",
+    // NAI SIGNAL remote intelligence adapter: JSON, bounded NDJSON streaming,
+    // explicit pinned evidence, and the SHA-256-pinned peer-mesh renderer.
+    "signal_api",
+    "signal_stream",
+    "signal_pins",
+    "signal_renderer",
 ];
 
 fn health_summary(health: &Value) -> Value {
@@ -863,7 +886,10 @@ mod dashboard_parser_tests {
 
     #[test]
     fn percent_decoder_preserves_utf8_and_plus() {
-        assert_eq!(percent_decode("Praha+%C5%99%C3%ADjen"), Some("Praha říjen".into()));
+        assert_eq!(
+            percent_decode("Praha+%C5%99%C3%ADjen"),
+            Some("Praha říjen".into())
+        );
         assert_eq!(percent_decode("%E1%BB%87"), Some("ệ".into()));
         assert_eq!(percent_decode("%FF"), None);
     }
@@ -896,7 +922,12 @@ mod dashboard_parser_tests {
         (dir, rt)
     }
 
-    fn append(rt: &nai_lattice_runtime::LatticeRuntime, level: &str, component: &str, message: &str) {
+    fn append(
+        rt: &nai_lattice_runtime::LatticeRuntime,
+        level: &str,
+        component: &str,
+        message: &str,
+    ) {
         let args = serde_json::json!({
             "namespace": "observability.log.v1",
             "event_type": "log.record",
@@ -932,7 +963,10 @@ mod dashboard_parser_tests {
             id: Some(7),
             payload: std::sync::Arc::from("[{\"runtime_sequence\":7}]"),
         });
-        assert!(search.starts_with("id: 7\r\nevent: search\r\ndata: "), "{search}");
+        assert!(
+            search.starts_with("id: 7\r\nevent: search\r\ndata: "),
+            "{search}"
+        );
         assert!(search.ends_with("\r\n\r\n"), "event terminator");
 
         let log = render(BrokerMsg::Log {
@@ -959,11 +993,7 @@ mod dashboard_parser_tests {
         });
         assert!(status.starts_with("event: status\r\ndata: "), "{status}");
         assert!(!status.contains("id:"));
-        let body = status
-            .split("data: ")
-            .nth(1)
-            .unwrap_or_default()
-            .trim();
+        let body = status.split("data: ").nth(1).unwrap_or_default().trim();
         let v: Value = serde_json::from_str(body).expect("status json");
         assert_eq!(v["cursor"], 42);
         assert_eq!(v["subscribers"], 2);
@@ -981,7 +1011,13 @@ mod dashboard_parser_tests {
         append(&rt, "warn", "alpha", "two");
         append(&rt, "error", "beta", "three");
 
-        let out = search_on(&rt, &SearchOpts { limit: Some(2), ..Default::default() });
+        let out = search_on(
+            &rt,
+            &SearchOpts {
+                limit: Some(2),
+                ..Default::default()
+            },
+        );
         let obj = out.as_object().expect("legacy response is an object");
         let mut keys: Vec<&str> = obj.keys().map(String::as_str).collect();
         keys.sort_unstable();
@@ -996,7 +1032,13 @@ mod dashboard_parser_tests {
             .collect();
         assert!(seq[0] > seq[1], "legacy /lattice/api stays newest-first");
         for hit in hits {
-            for key in ["runtime_sequence", "timestamp_utc_ms", "level", "component", "message"] {
+            for key in [
+                "runtime_sequence",
+                "timestamp_utc_ms",
+                "level",
+                "component",
+                "message",
+            ] {
                 assert!(hit.get(key).is_some(), "legacy hit keeps {key}");
             }
         }
@@ -1004,7 +1046,11 @@ mod dashboard_parser_tests {
         // Filters keep their exact legacy semantics.
         let filtered = search_on(
             &rt,
-            &SearchOpts { component: Some("beta".into()), limit: Some(50), ..Default::default() },
+            &SearchOpts {
+                component: Some("beta".into()),
+                limit: Some(50),
+                ..Default::default()
+            },
         );
         assert_eq!(filtered["count"], 1);
         let stats = stats_on(&rt);
@@ -1100,7 +1146,14 @@ mod dashboard_parser_tests {
         let storage = out.get("storage").expect("summary exposes storage");
         assert_eq!(storage["schema"], 1);
         for class in [
-            "ledger", "cas", "hot", "search", "vector", "readModels", "logs", "backups",
+            "ledger",
+            "cas",
+            "hot",
+            "search",
+            "vector",
+            "readModels",
+            "logs",
+            "backups",
             "audit",
         ] {
             assert!(

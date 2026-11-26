@@ -1,0 +1,94 @@
+{
+  "schema": "nai.interop.fdc3.pin.v1",
+  "kind": "finos-workbench-deployment-snapshot",
+  "observedAt": "2026-11-26T05:43:32Z",
+  "observedBy": "NAI-Lattice shared-tree verification (read-only fetch; no build, package, install or deploy)",
+  "upstream": {
+    "repository": "https://github.com/finos/FDC3",
+    "tag": "v3.0",
+    "commit": "ddb820e4ba52e0c078f59bac90ea980cf54303e2",
+    "resolvedAt": "2026-11-26T05:43:00Z",
+    "resolution": "GET /repos/finos/FDC3/git/refs/tags/v3.0 returned object.type=commit (lightweight tag); no annotated-tag dereference needed"
+  },
+  "deployment": {
+    "url": "https://fdc3.finos.org/toolbox/fdc3-workbench/",
+    "origin": "https://fdc3.finos.org",
+    "index": {
+      "url": "https://fdc3.finos.org/toolbox/fdc3-workbench/",
+      "bytes": 2811,
+      "sha256": "59dfeb7d9008eb8cc6811e325bbab08975688176a7aa771480bb9557c084253c"
+    },
+    "assets": [
+      {
+        "asset": "assets/index-DEAVts1C.js",
+        "role": "module entry",
+        "bytes": 162389,
+        "sha256": "7c7f7fb6118303834d1c9b89ffcdd9afb028e0b75f387d49230b314d7389d9a5"
+      },
+      {
+        "asset": "assets/rolldown-runtime-BWaJ3C7D.js",
+        "role": "runtime",
+        "bytes": 911,
+        "sha256": "d0e9044430006c5bb48f477501a5af465f0a6377d2fcd7495aa215b8b75aaee3"
+      },
+      {
+        "asset": "assets/react-DjowaQk4.js",
+        "role": "react vendor",
+        "bytes": 129311,
+        "sha256": "b7bc2b7fd2a8e6217eeefda8153074910301affd696f904c2f6d3ea27dd9ecd4"
+      },
+      {
+        "asset": "assets/vendor-9DvfTFZg.js",
+        "role": "vendor",
+        "bytes": 597106,
+        "sha256": "7e7415faa00ead478ad8c319206237a0f8180bcdf0750dab4ff390ce16048d58"
+      },
+      {
+        "asset": "assets/mui-CzcmiJJh.js",
+        "role": "mui vendor",
+        "bytes": 337481,
+        "sha256": "88e7ab623d80b903729fa7d922db84376d03141f824a9c2b715acebbd7ac1f36"
+      },
+      {
+        "asset": "assets/vendor-DVfT6P5l.css",
+        "role": "vendor css",
+        "bytes": 22471,
+        "sha256": "6bf97b8d6ffccaa0dd09801f0571e1f8a678ace9fbe00a7261ef539be63ae95c"
+      },
+      {
+        "asset": "assets/index-Cckt7xJ1.css",
+        "role": "entry css",
+        "bytes": 351,
+        "sha256": "b10c4ada11ecc0541bee850b93471f0559762dbcc9b6681ac85f8da5d17ac2d8"
+      },
+      {
+        "asset": "assets/polyfills-legacy-kE-By6Ty.js",
+        "role": "legacy polyfills",
+        "bytes": 73551,
+        "sha256": "24eadd1f5e5725d9d02c82bbc826e118c500d24ee8f5efc36be2eb37b30b52a0"
+      },
+      {
+        "asset": "assets/index-legacy-ZU6A2nvK.js",
+        "role": "legacy entry",
+        "bytes": 162882,
+        "sha256": "217a1c5b4e7e4783e581e6e822976ff3a71457db8fb4bf9c221d902cfbe3c468"
+      }
+    ]
+  },
+  "hostPolicy": {
+    "frameSrcAllowlist": ["https://fdc3.finos.org"],
+    "blanketFrameSrc": false,
+    "sandbox": "allow-scripts allow-same-origin allow-forms",
+    "injectedApis": [],
+    "postMessageBridge": false,
+    "nativeCapability": false,
+    "dashboardConnectSrc": "'self'",
+    "directoryPath": "/lattice/api/interop/directory"
+  },
+  "notes": [
+    "The Workbench build output is not committed in finos/FDC3 at v3.0: /toolbox/fdc3-workbench/assets/* returns 404 from raw.githubusercontent.com. This pin records the deployed artifact, not a reproducible repository build.",
+    "Asset filenames and hashes can rotate when FINOS redeploys. Re-run the re-pin procedure in qa/fdc3/conformance-plan.md before each release and update this file; a mismatch is a review trigger, not an automatic block.",
+    "An earlier working note referenced index-D7b3pS3x.css and sha256 98ca9b26...; those bytes are not served today and were never verified. They are superseded by the measured values here.",
+    "Hashes are SHA-256 over the decoded response bytes as served to this workstation (HTTP content-encoding is removed by the client)."
+  ]
+}

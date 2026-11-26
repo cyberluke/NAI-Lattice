@@ -1095,6 +1095,7 @@ button:disabled {
   overflow-y: auto;
   outline: none;
   background: var(--nai-panel-2);
+  font-family: var(--nai-font-mono);
   font-size: 11.5px;
   line-height: 21px;
   scrollbar-gutter: stable;

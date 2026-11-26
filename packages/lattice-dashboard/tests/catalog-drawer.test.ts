@@ -33,6 +33,37 @@ describe('module catalog drawer', () => {
     const wrapper = mountDrawer(true);
     expect(wrapper.find('.catalog-overlay').exists()).toBe(true);
     expect(wrapper.text()).toContain('MODULE CATALOG');
+    expect(wrapper.text()).toContain('SAIGON WORKSPACE COMPOSITION');
     expect(wrapper.findAll('.catalog-row').length).toBeGreaterThan(5);
+  });
+
+  it('exposes module identity art, family accents and real pointer drag', async () => {
+    const wrapper = mountDrawer(true);
+    const row = wrapper.find('.catalog-row');
+    expect(row.find('.catalog-identity__mark').exists()).toBe(true);
+    expect(row.find('.catalog-drag').exists()).toBe(true);
+    expect(row.attributes('style')).toContain('--catalog-accent');
+    expect(row.find('.catalog-family').exists()).toBe(true);
+
+    await row.find('.catalog-row-main').trigger('pointerdown', { button: 0 });
+    const emitted = wrapper.emitted('dragModule');
+    expect(emitted).toHaveLength(1);
+    expect((emitted?.[0]?.[0] as { kind: string }).kind).toBe('builtin');
+    expect(emitted?.[0]?.[1]).toBeInstanceOf(Event);
+  });
+
+  it('keeps OPEN as the click fallback', async () => {
+    const wrapper = mountDrawer(true);
+    const open = wrapper.findAll('button').find((candidate) => candidate.text() === 'OPEN');
+    await open?.trigger('click');
+    expect(wrapper.emitted('openModule')).toHaveLength(1);
+  });
+
+  it('closes with Escape, leaving no drag surface behind', () => {
+    const wrapper = mountDrawer(true);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    expect(wrapper.emitted('close')).toHaveLength(1);
+    expect(document.body.classList.contains('nai-dragging-module')).toBe(false);
+    expect(document.querySelector('.nai-drag-ghost')).toBeNull();
   });
 });

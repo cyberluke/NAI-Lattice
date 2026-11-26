@@ -63,9 +63,20 @@ fn inbox_key(town_id: &str) -> String {
 pub fn derive_and_record(store: &OrchestrationStore, town_id: &str) -> Vec<Notification> {
     let events = store.events_for_town(town_id);
     let key = inbox_key(town_id);
-    let mut inbox: NotificationInbox = store.hot_get(&key.clone()).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-    let have: std::collections::HashSet<_> = inbox.entries.iter().map(|n| n.source_event_id.clone()).collect();
-    let fresh: Vec<Notification> = events.iter().filter(|e| !have.contains(&e.event_id)).filter_map(classify_event).collect();
+    let mut inbox: NotificationInbox = store
+        .hot_get(&key.clone())
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    let have: std::collections::HashSet<_> = inbox
+        .entries
+        .iter()
+        .map(|n| n.source_event_id.clone())
+        .collect();
+    let fresh: Vec<Notification> = events
+        .iter()
+        .filter(|e| !have.contains(&e.event_id))
+        .filter_map(classify_event)
+        .collect();
     if !fresh.is_empty() {
         inbox.entries.extend(fresh.iter().cloned());
         if let Ok(b) = serde_json::to_vec(&inbox) {
@@ -77,10 +88,16 @@ pub fn derive_and_record(store: &OrchestrationStore, town_id: &str) -> Vec<Notif
 
 /// Map a Gas Town event to an operator notification, or None if not actionable.
 /// Pure function over the event â€” the unit tests drive it directly.
-fn classify_event(ev: &nai_lattice_gastown::orchestration::state::BeadEvent) -> Option<Notification> {
+fn classify_event(
+    ev: &nai_lattice_gastown::orchestration::state::BeadEvent,
+) -> Option<Notification> {
     let msg = &ev.event;
     let data = &ev.data;
-    let target = ev.bead_id.clone().map(|b| format!("bead:{b}")).unwrap_or_default();
+    let target = ev
+        .bead_id
+        .clone()
+        .map(|b| format!("bead:{b}"))
+        .unwrap_or_default();
     if msg.contains("convoy") && data.get("status").and_then(|s| s.as_str()) == Some("closed") {
         let n = data.get("closed").and_then(|c| c.as_u64()).unwrap_or(0);
         let t = data.get("total").and_then(|c| c.as_u64()).unwrap_or(0);
@@ -97,12 +114,27 @@ fn classify_event(ev: &nai_lattice_gastown::orchestration::state::BeadEvent) -> 
     }
     if msg == "bead.status_changed" && data.get("to").and_then(|s| s.as_str()) == Some("failed") {
         let kind = data.get("type").and_then(|t| t.as_str()).unwrap_or("");
-        let sev = if kind == "convoy" { Severity::Critical } else { Severity::Warning };
+        let sev = if kind == "convoy" {
+            Severity::Critical
+        } else {
+            Severity::Warning
+        };
         return Some(Notification {
             id: format!("notif-{}", ev.event_id),
-            kind: if kind == "convoy" { NotificationKind::ConvoyFailed } else { NotificationKind::BeadFailed },
-            title: format!("{} failed", if kind == "convoy" { "Convoy" } else { "Bead" }),
-            body: data.get("reason").and_then(|r| r.as_str()).unwrap_or("no reason").to_string(),
+            kind: if kind == "convoy" {
+                NotificationKind::ConvoyFailed
+            } else {
+                NotificationKind::BeadFailed
+            },
+            title: format!(
+                "{} failed",
+                if kind == "convoy" { "Convoy" } else { "Bead" }
+            ),
+            body: data
+                .get("reason")
+                .and_then(|r| r.as_str())
+                .unwrap_or("no reason")
+                .to_string(),
             source_event_id: ev.event_id.clone(),
             target,
             severity: sev,
@@ -114,7 +146,11 @@ fn classify_event(ev: &nai_lattice_gastown::orchestration::state::BeadEvent) -> 
             id: format!("notif-{}", ev.event_id),
             kind: NotificationKind::Escalation,
             title: "Gas Town escalation".into(),
-            body: data.get("message").and_then(|m| m.as_str()).unwrap_or("agent escalated").to_string(),
+            body: data
+                .get("message")
+                .and_then(|m| m.as_str())
+                .unwrap_or("agent escalated")
+                .to_string(),
             source_event_id: ev.event_id.clone(),
             target,
             severity: Severity::Critical,
@@ -138,7 +174,8 @@ fn classify_event(ev: &nai_lattice_gastown::orchestration::state::BeadEvent) -> 
             id: format!("notif-{}", ev.event_id),
             kind: NotificationKind::ReviewCyclesExhausted,
             title: "Landing attempts exhausted".into(),
-            body: "The landing MR exhausted its allowed attempts; convoy failed, not faked done.".into(),
+            body: "The landing MR exhausted its allowed attempts; convoy failed, not faked done."
+                .into(),
             source_event_id: ev.event_id.clone(),
             target,
             severity: Severity::Critical,
@@ -182,7 +219,16 @@ pub fn fire_native_toasts(_n: &[Notification]) {
 pub fn register_native_toast_identity() -> bool {
     const KEY: &str = "HKCU\\Software\\Classes\\AppUserModelId\\NAI.GasTown.1";
     let _ = std::process::Command::new("reg")
-        .args(["add", KEY, "/ve", "/t", "REG_SZ", "/d", "NAI Gas Town", "/f"])
+        .args([
+            "add",
+            KEY,
+            "/ve",
+            "/t",
+            "REG_SZ",
+            "/d",
+            "NAI Gas Town",
+            "/f",
+        ])
         .creation_flags_quiet()
         .status();
     let probe = std::process::Command::new("reg")
@@ -259,17 +305,30 @@ mod tests {
     }
 
     fn store() -> OrchestrationStore {
-        OrchestrationStore::new(std::sync::Arc::new(MemHotStore::default()) as std::sync::Arc<dyn HotStore>)
+        OrchestrationStore::new(
+            std::sync::Arc::new(MemHotStore::default()) as std::sync::Arc<dyn HotStore>
+        )
     }
 
     fn ev(event: &str, bead: Option<&str>, data: serde_json::Value) -> BeadEvent {
-        BeadEvent::new(event, bead.map(str::to_string), None, Some("town-t".to_string()), None, data)
+        BeadEvent::new(
+            event,
+            bead.map(str::to_string),
+            None,
+            Some("town-t".to_string()),
+            None,
+            data,
+        )
     }
 
     #[test]
     fn convoy_completion_derives_notification() {
         let s = store();
-        s.emit_event(&ev("convoy.status_changed", Some("c1"), serde_json::json!({"status":"closed","closed":8,"total":8})));
+        s.emit_event(&ev(
+            "convoy.status_changed",
+            Some("c1"),
+            serde_json::json!({"status":"closed","closed":8,"total":8}),
+        ));
         let n = derive_and_record(&s, "town-t");
         assert_eq!(n.len(), 1);
         assert_eq!(n[0].kind, NotificationKind::ConvoyCompleted);
@@ -281,22 +340,41 @@ mod tests {
     #[test]
     fn dedup_derives_each_event_once() {
         let s = store();
-        s.emit_event(&ev("convoy.status_changed", Some("c1"), serde_json::json!({"status":"closed","closed":2,"total":2})));
+        s.emit_event(&ev(
+            "convoy.status_changed",
+            Some("c1"),
+            serde_json::json!({"status":"closed","closed":2,"total":2}),
+        ));
         let first = derive_and_record(&s, "town-t");
         let second = derive_and_record(&s, "town-t"); // same events again
         assert_eq!(first.len(), 1);
-        assert!(second.is_empty(), "dedup: same events yield no new notification");
+        assert!(
+            second.is_empty(),
+            "dedup: same events yield no new notification"
+        );
         assert_eq!(read_inbox(&s, "town-t").len(), 1);
     }
 
     #[test]
     fn failed_bead_and_escalation_map() {
         let s = store();
-        s.emit_event(&ev("bead.status_changed", Some("b1"), serde_json::json!({"to":"failed","type":"issue","reason":"boom"})));
-        s.emit_event(&ev("escalation.created", Some("e1"), serde_json::json!({"message":"merge conflict"})));
+        s.emit_event(&ev(
+            "bead.status_changed",
+            Some("b1"),
+            serde_json::json!({"to":"failed","type":"issue","reason":"boom"}),
+        ));
+        s.emit_event(&ev(
+            "escalation.created",
+            Some("e1"),
+            serde_json::json!({"message":"merge conflict"}),
+        ));
         let n = derive_and_record(&s, "town-t");
         assert_eq!(n.len(), 2);
-        assert!(n.iter().any(|x| x.kind == NotificationKind::BeadFailed && x.body == "boom"));
-        assert!(n.iter().any(|x| x.kind == NotificationKind::Escalation && x.body == "merge conflict"));
+        assert!(n
+            .iter()
+            .any(|x| x.kind == NotificationKind::BeadFailed && x.body == "boom"));
+        assert!(n
+            .iter()
+            .any(|x| x.kind == NotificationKind::Escalation && x.body == "merge conflict"));
     }
 }

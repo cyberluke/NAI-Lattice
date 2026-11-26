@@ -20,16 +20,57 @@ export interface HostMemoryMetrics {
   availableBytes: number | null;
 }
 
+export type HostAvailabilityState = 'measured' | 'partial' | 'unavailable' | 'unknown';
+
+/** Per-metric provenance; a reason is mandatory whenever data is not measured. */
+export interface HostMetricAvailability {
+  state: HostAvailabilityState;
+  source: string | null;
+  reason: string | null;
+}
+
+export type HostAvailability = Record<string, HostMetricAvailability>;
+
 export interface HostGpuMetrics {
   id: string | null;
   vendor: string | null;
   source: string | null;
+  backend: string | null;
   name: string | null;
   utilizationPct: number | null;
   memoryUsedBytes: number | null;
+  /** Legacy alias for hardware capacity, never the dynamic WDDM budget. */
   memoryTotalBytes: number | null;
+  memoryCapacityBytes: number | null;
+  memoryCapacitySource: string | null;
+  memoryCapacityScope: string | null;
+  memoryUsedScope: string | null;
+  memoryBudgetBytes: number | null;
+  memoryBudgetUsageBytes: number | null;
+  memoryBudgetSegment: string | null;
+  memoryBudgetSource: string | null;
+  memoryBudgetScope: string | null;
+  memoryBudgetProcessId: number | null;
+  memoryBudgetProcessName: string | null;
+  memoryKind: string | null;
+  dedicatedMemoryUsedBytes: number | null;
+  dedicatedMemoryTotalBytes: number | null;
+  sharedMemoryUsedBytes: number | null;
+  sharedMemoryTotalBytes: number | null;
+  sharedMemoryBudgetBytes: number | null;
   temperatureC: number | null;
+  driverVersion: string | null;
+  status: string | null;
+  pnpDeviceId: string | null;
+  persistentId: string | null;
+  identityMapping: string | null;
+  identityMappingReason: string | null;
+  architectureFamily: string | null;
+  architectureCode: string | null;
+  architectureSource: string | null;
+  sampledAt: number | null;
   detail: string | null;
+  availability: HostAvailability;
 }
 
 export interface HostNpuMetrics {
@@ -37,9 +78,51 @@ export interface HostNpuMetrics {
   vendor: string | null;
   name: string | null;
   source: string | null;
+  backend: string | null;
   status: string | null;
+  luid: string | null;
+  pnpDeviceId: string | null;
+  persistentId: string | null;
+  identityMapping: string | null;
+  identityMappingReason: string | null;
   utilizationPct: number | null;
+  memoryUsedBytes: number | null;
+  memoryTotalBytes: number | null;
+  memoryCapacityBytes: number | null;
+  memoryCapacitySource: string | null;
+  memoryCapacityScope: string | null;
+  memoryUsedScope: string | null;
+  memoryBudgetBytes: number | null;
+  memoryBudgetSegment: string | null;
+  memoryBudgetSource: string | null;
+  memoryBudgetScope: string | null;
+  memoryBudgetProcessId: number | null;
+  memoryBudgetProcessName: string | null;
+  memoryKind: string | null;
+  driverVersion: string | null;
+  firmwareVersion: string | null;
+  firmwareImages: string[];
+  runtimeVersion: string | null;
+  runtimePluginVersion: string | null;
+  runtimeSource: string | null;
+  /** Installed DriverStore compiler (deprecated alias for compatibility). */
+  compilerVersion: string | null;
+  compilerLoaderVersion: string | null;
+  compilerSource: string | null;
+  installedCompilerVersion: string | null;
+  installedCompilerLoaderVersion: string | null;
+  installedCompilerSource: string | null;
+  loadedCompilerVersion: string | null;
+  loadedCompilerLoaderVersion: string | null;
+  loadedCompilerSource: string | null;
+  modelCompilerProvenanceOwner: string | null;
+  modelCompilerType: string | null;
+  modelCompilerVersion: string | null;
+  modelCompilerDriverVersion: string | null;
+  modelCompilerSource: string | null;
+  sampledAt: number | null;
   detail: string | null;
+  availability: HostAvailability;
 }
 
 export interface HostMetrics {
@@ -97,6 +180,36 @@ function parseMemory(value: unknown): HostMemoryMetrics | null {
   };
 }
 
+function parseAvailability(value: unknown): HostAvailability {
+  if (!isRecord(value)) return {};
+  const out: HostAvailability = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (!isRecord(entry)) continue;
+    const state = entry['state'];
+    if (
+      state !== 'measured' &&
+      state !== 'partial' &&
+      state !== 'unavailable' &&
+      state !== 'unknown'
+    ) {
+      continue;
+    }
+    out[key] = {
+      state,
+      source: nonEmptyStringOrNull(entry['source']),
+      reason: nonEmptyStringOrNull(entry['reason']),
+    };
+  }
+  return out;
+}
+
+function parseStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(
+    (entry): entry is string => typeof entry === 'string' && entry.length > 0,
+  );
+}
+
 function parseGpu(value: unknown): HostGpuMetrics | null {
   // Explicit null (or an absent field) is the honest "no sampler" state.
   if (value === null || value === undefined) return null;
@@ -105,12 +218,41 @@ function parseGpu(value: unknown): HostGpuMetrics | null {
     id: nonEmptyStringOrNull(value['id']),
     vendor: nonEmptyStringOrNull(value['vendor']),
     source: nonEmptyStringOrNull(value['source']),
+    backend: nonEmptyStringOrNull(value['backend']),
     name: nonEmptyStringOrNull(value['name']),
     utilizationPct: nonNegativeOrNull(value['utilizationPct']),
     memoryUsedBytes: nonNegativeOrNull(value['memoryUsedBytes']),
     memoryTotalBytes: nonNegativeOrNull(value['memoryTotalBytes']),
+    memoryCapacityBytes: nonNegativeOrNull(value['memoryCapacityBytes']),
+    memoryCapacitySource: nonEmptyStringOrNull(value['memoryCapacitySource']),
+    memoryCapacityScope: nonEmptyStringOrNull(value['memoryCapacityScope']),
+    memoryUsedScope: nonEmptyStringOrNull(value['memoryUsedScope']),
+    memoryBudgetBytes: nonNegativeOrNull(value['memoryBudgetBytes']),
+    memoryBudgetUsageBytes: nonNegativeOrNull(value['memoryBudgetUsageBytes']),
+    memoryBudgetSegment: nonEmptyStringOrNull(value['memoryBudgetSegment']),
+    memoryBudgetSource: nonEmptyStringOrNull(value['memoryBudgetSource']),
+    memoryBudgetScope: nonEmptyStringOrNull(value['memoryBudgetScope']),
+    memoryBudgetProcessId: nonNegativeOrNull(value['memoryBudgetProcessId']),
+    memoryBudgetProcessName: nonEmptyStringOrNull(value['memoryBudgetProcessName']),
+    memoryKind: nonEmptyStringOrNull(value['memoryKind']),
+    dedicatedMemoryUsedBytes: nonNegativeOrNull(value['dedicatedMemoryUsedBytes']),
+    dedicatedMemoryTotalBytes: nonNegativeOrNull(value['dedicatedMemoryTotalBytes']),
+    sharedMemoryUsedBytes: nonNegativeOrNull(value['sharedMemoryUsedBytes']),
+    sharedMemoryTotalBytes: nonNegativeOrNull(value['sharedMemoryTotalBytes']),
+    sharedMemoryBudgetBytes: nonNegativeOrNull(value['sharedMemoryBudgetBytes']),
     temperatureC: numberOrNull(value['temperatureC']),
+    driverVersion: nonEmptyStringOrNull(value['driverVersion']),
+    status: nonEmptyStringOrNull(value['status']),
+    pnpDeviceId: nonEmptyStringOrNull(value['pnpDeviceId']),
+    persistentId: nonEmptyStringOrNull(value['persistentId']),
+    identityMapping: nonEmptyStringOrNull(value['identityMapping']),
+    identityMappingReason: nonEmptyStringOrNull(value['identityMappingReason']),
+    architectureFamily: nonEmptyStringOrNull(value['architectureFamily']),
+    architectureCode: nonEmptyStringOrNull(value['architectureCode']),
+    architectureSource: nonEmptyStringOrNull(value['architectureSource']),
+    sampledAt: numberOrNull(value['sampledAt']),
     detail: nonEmptyStringOrNull(value['detail']),
+    availability: parseAvailability(value['availability']),
   };
 }
 
@@ -122,9 +264,58 @@ function parseNpu(value: unknown): HostNpuMetrics | null {
     vendor: nonEmptyStringOrNull(value['vendor']),
     name: nonEmptyStringOrNull(value['name']),
     source: nonEmptyStringOrNull(value['source']),
+    backend: nonEmptyStringOrNull(value['backend']),
     status: nonEmptyStringOrNull(value['status']),
+    luid: nonEmptyStringOrNull(value['luid']),
+    pnpDeviceId: nonEmptyStringOrNull(value['pnpDeviceId']),
+    persistentId: nonEmptyStringOrNull(value['persistentId']),
+    identityMapping: nonEmptyStringOrNull(value['identityMapping']),
+    identityMappingReason: nonEmptyStringOrNull(value['identityMappingReason']),
     utilizationPct: nonNegativeOrNull(value['utilizationPct']),
+    memoryUsedBytes: nonNegativeOrNull(value['memoryUsedBytes']),
+    memoryTotalBytes: nonNegativeOrNull(value['memoryTotalBytes']),
+    memoryCapacityBytes: nonNegativeOrNull(value['memoryCapacityBytes']),
+    memoryCapacitySource: nonEmptyStringOrNull(value['memoryCapacitySource']),
+    memoryCapacityScope: nonEmptyStringOrNull(value['memoryCapacityScope']),
+    memoryUsedScope: nonEmptyStringOrNull(value['memoryUsedScope']),
+    memoryBudgetBytes: nonNegativeOrNull(value['memoryBudgetBytes']),
+    memoryBudgetSegment: nonEmptyStringOrNull(value['memoryBudgetSegment']),
+    memoryBudgetSource: nonEmptyStringOrNull(value['memoryBudgetSource']),
+    memoryBudgetScope: nonEmptyStringOrNull(value['memoryBudgetScope']),
+    memoryBudgetProcessId: nonNegativeOrNull(value['memoryBudgetProcessId']),
+    memoryBudgetProcessName: nonEmptyStringOrNull(value['memoryBudgetProcessName']),
+    memoryKind: nonEmptyStringOrNull(value['memoryKind']),
+    driverVersion: nonEmptyStringOrNull(value['driverVersion']),
+    firmwareVersion: nonEmptyStringOrNull(value['firmwareVersion']),
+    firmwareImages: parseStringArray(value['firmwareImages']),
+    runtimeVersion: nonEmptyStringOrNull(value['runtimeVersion']),
+    runtimePluginVersion: nonEmptyStringOrNull(value['runtimePluginVersion']),
+    runtimeSource: nonEmptyStringOrNull(value['runtimeSource']),
+    compilerVersion: nonEmptyStringOrNull(value['compilerVersion']),
+    compilerLoaderVersion: nonEmptyStringOrNull(value['compilerLoaderVersion']),
+    compilerSource: nonEmptyStringOrNull(value['compilerSource']),
+    installedCompilerVersion: nonEmptyStringOrNull(value['installedCompilerVersion']),
+    installedCompilerLoaderVersion: nonEmptyStringOrNull(
+      value['installedCompilerLoaderVersion'],
+    ),
+    installedCompilerSource: nonEmptyStringOrNull(value['installedCompilerSource']),
+    loadedCompilerVersion: nonEmptyStringOrNull(value['loadedCompilerVersion']),
+    loadedCompilerLoaderVersion: nonEmptyStringOrNull(
+      value['loadedCompilerLoaderVersion'],
+    ),
+    loadedCompilerSource: nonEmptyStringOrNull(value['loadedCompilerSource']),
+    modelCompilerProvenanceOwner: nonEmptyStringOrNull(
+      value['modelCompilerProvenanceOwner'],
+    ),
+    modelCompilerType: nonEmptyStringOrNull(value['modelCompilerType']),
+    modelCompilerVersion: nonEmptyStringOrNull(value['modelCompilerVersion']),
+    modelCompilerDriverVersion: nonEmptyStringOrNull(
+      value['modelCompilerDriverVersion'],
+    ),
+    modelCompilerSource: nonEmptyStringOrNull(value['modelCompilerSource']),
+    sampledAt: numberOrNull(value['sampledAt']),
     detail: nonEmptyStringOrNull(value['detail']),
+    availability: parseAvailability(value['availability']),
   };
 }
 
@@ -155,7 +346,7 @@ export function parseHostMetrics(payload: unknown): HostMetrics {
 export function gpuMemoryPercent(gpu: HostGpuMetrics | null): number | null {
   if (gpu === null) return null;
   const used = gpu.memoryUsedBytes;
-  const total = gpu.memoryTotalBytes;
+  const total = gpu.memoryCapacityBytes ?? gpu.memoryTotalBytes;
   if (used === null || total === null || total <= 0) return null;
   return (used / total) * 100;
 }

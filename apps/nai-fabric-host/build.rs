@@ -406,7 +406,10 @@ mod tests {
         ));
 
         // File entry without a path.
-        write_manifest(&dist, &serde_json::json!({"schema": 1, "files": [{"bytes": 1}]}));
+        write_manifest(
+            &dist,
+            &serde_json::json!({"schema": 1, "files": [{"bytes": 1}]}),
+        );
         assert!(matches!(
             load_bundle(&dist).expect("pathless entry falls back"),
             BundleLoad::Absent(_)
@@ -490,7 +493,10 @@ mod tests {
         assert_eq!(bundle.version, "0.1.0");
         assert_eq!(bundle.entries.len(), 2);
         assert_eq!(bundle.entries[0].content_type, "text/html; charset=utf-8");
-        assert_eq!(bundle.entries[1].content_type, "text/javascript; charset=utf-8");
+        assert_eq!(
+            bundle.entries[1].content_type,
+            "text/javascript; charset=utf-8"
+        );
         let _ = std::fs::remove_dir_all(&dist);
     }
 }
