@@ -23,6 +23,25 @@ body {
   overflow: hidden;
 }
 
+/* Data typography: logs, traces, measurements, identifiers, timestamps and
+   query expressions keep the mono face; everything else uses the NAI UI face. */
+code,
+kbd,
+pre,
+samp,
+.nai-mono,
+.nai-numbers {
+  font-family: var(--nai-font-mono);
+}
+
+.nai-numbers {
+  font-variant-numeric: var(--nai-tabular);
+}
+
+.nai-ui {
+  font-family: var(--nai-font-ui);
+}
+
 button,
 input,
 select,
@@ -165,6 +184,44 @@ textarea::placeholder {
   border: 0;
 }
 
+/* Shared surface motion: catalog, appearance studio, notices and contextual
+   popovers. Transform/opacity only; never layout-thrashing height animations. */
+.nai-surface-enter-active,
+.nai-surface-leave-active {
+  transition:
+    opacity var(--nai-motion-surface) var(--nai-ease-out),
+    transform var(--nai-motion-surface) var(--nai-ease-out);
+}
+
+.nai-surface-enter-from,
+.nai-surface-leave-to {
+  opacity: 0;
+  transform: translateX(18px);
+}
+
+.nai-fade-enter-active,
+.nai-fade-leave-active {
+  transition: opacity var(--nai-motion-overlay) var(--nai-ease-standard);
+}
+
+.nai-fade-enter-from,
+.nai-fade-leave-to {
+  opacity: 0;
+}
+
+.nai-pop-enter-active,
+.nai-pop-leave-active {
+  transition:
+    opacity var(--nai-motion-overlay) var(--nai-ease-out),
+    transform var(--nai-motion-overlay) var(--nai-ease-out);
+}
+
+.nai-pop-enter-from,
+.nai-pop-leave-to {
+  opacity: 0;
+  transform: translateY(-4px) scale(0.98);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -174,6 +231,15 @@ textarea::placeholder {
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+}
+
+[data-nai-motion="reduced"] *,
+[data-nai-motion="reduced"] *::before,
+[data-nai-motion="reduced"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
 }
 
 /* DockviewVue's root is a child-component root and does not receive the parent's

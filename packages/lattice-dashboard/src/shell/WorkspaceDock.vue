@@ -19,6 +19,7 @@ import {
 import { WorkspaceStore } from '../workspace/store';
 import type { WorkspaceAction } from './workspace-actions';
 import { popoutActivePanel, type PopoutCapableApi, type PopoutOutcome } from './popout';
+import LatticeTab from './LatticeTab.vue';
 import PanelHost from './PanelHost.vue';
 
 interface Disposable {
@@ -41,6 +42,10 @@ let noticeTimer: ReturnType<typeof setTimeout> | null = null;
 const components = markRaw({
   module: PanelHost,
 }) as unknown as Record<string, VueComponent>;
+
+// dockview-vue's prop type is narrower than Vue's generated component type;
+// the runtime component contract is unchanged.
+const tabComponent = markRaw(LatticeTab) as unknown as VueComponent;
 
 /**
  * Dockview's default theme is abyss (Nord-like surfaces and translucent tab
@@ -474,6 +479,7 @@ defineExpose({ perform, activateModule, addExtension, maximizedLabel });
       style="width: 100%; height: 100%; min-height: 0"
       :theme="dockviewTheme"
       :components="components"
+      :default-tab-component="tabComponent"
       :floating-group-bounds="'boundedWithinViewport'"
       :floating-group-drag-handle="'titlebar'"
       :proportional-layout="true"

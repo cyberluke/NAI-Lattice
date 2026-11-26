@@ -13,6 +13,7 @@ import { QueryClient } from './query/client';
 import { TracesClient } from './query/traces';
 import { parseDeepLinks } from './shell/deeplinks';
 import GlobalToolbar from './shell/GlobalToolbar.vue';
+import AppearanceStudio from './shell/AppearanceStudio.vue';
 import ShellChrome from './shell/ShellChrome.vue';
 import WorkspaceDock from './shell/WorkspaceDock.vue';
 import type { WorkspaceAction } from './shell/workspace-actions';
@@ -64,6 +65,7 @@ provide(TIME_CONTEXT_KEY, timeContext);
 
 const dock = ref<InstanceType<typeof WorkspaceDock> | null>(null);
 const catalogOpen = ref(false);
+const appearanceOpen = ref(false);
 let unsubscribeFocus: (() => void) | null = null;
 let unsubscribeExternalContext: (() => void) | null = null;
 let unsubscribeHubTrace: (() => void) | null = null;
@@ -297,7 +299,12 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="lattice-app" :class="{ 'lattice-app--embed': embed }">
-    <ShellChrome v-if="!embed" @action="onWorkspaceAction" @catalog="catalogOpen = true" />
+    <ShellChrome
+      v-if="!embed"
+      @action="onWorkspaceAction"
+      @catalog="catalogOpen = true"
+      @appearance="appearanceOpen = true"
+    />
     <GlobalToolbar v-if="!embed" />
     <main class="lattice-workspace" aria-label="NAI Lattice workspace">
       <WorkspaceDock ref="dock" />
@@ -307,6 +314,7 @@ onBeforeUnmount(() => {
       @close="catalogOpen = false"
       @open-module="onCatalogOpenModule"
     />
+    <AppearanceStudio v-if="!embed" :open="appearanceOpen" @close="appearanceOpen = false" />
   </div>
 </template>
 

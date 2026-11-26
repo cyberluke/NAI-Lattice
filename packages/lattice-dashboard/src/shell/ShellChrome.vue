@@ -8,7 +8,7 @@ import { parseDeepLinks } from './deeplinks';
 import { useNow } from './useNow';
 import type { WorkspaceAction } from './workspace-actions';
 
-const emit = defineEmits<{ action: [action: WorkspaceAction]; catalog: [] }>();
+const emit = defineEmits<{ action: [action: WorkspaceAction]; catalog: []; appearance: [] }>();
 
 const context = inject(APP_CONTEXT_KEY);
 if (context === undefined) throw new Error('shell context is missing');
@@ -366,6 +366,15 @@ const summaryAge = computed(() => formatAge(lastFetchedAt.value, now.value));
         @click="emit('catalog')"
       >
         MODULES
+      </button>
+      <button
+        type="button"
+        class="modules-action"
+        title="Open layout and appearance"
+        aria-label="Open layout and appearance"
+        @click="emit('appearance')"
+      >
+        LAYOUT
       </button>
       <template v-if="!resetArmed">
         <button

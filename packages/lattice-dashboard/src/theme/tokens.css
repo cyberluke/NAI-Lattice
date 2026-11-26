@@ -1,45 +1,114 @@
 /*
  * Single source of truth for NAI Lattice visual tokens.
- * Dark, dense, monospace, cyan/graphite. Radius 0. State color only.
+ *
+ * Layer 0 — Saigon primitive palette (CTO-supplied, exact hex, never
+ * approximated). Layer 1 — semantic tokens on a graphite analytical canvas.
+ * The runtime AppearanceController writes the same variables as inline custom
+ * properties on :root, so these declarations are the no-JS/default state and
+ * the documented contract for components and extensions.
  */
 :root {
+  /* SAIGON · SIGNATURE PALETTE */
+  --saigon-glacial-cyan: #CCF5FE;
+  --saigon-silk-neutral: #D5D1CB;
+  --saigon-coral-red: #EF5368;
+  --saigon-golden-silk: #FEEB80;
+  --saigon-vietnam-luxury-gold: #EBC201;
+  --saigon-deep-jade: #036D59;
+  --saigon-jade-light: #95FFEB;
+  --saigon-turquoise: #50D1BA;
+  --saigon-ao-dai-violet: #B950C1;
+  --saigon-orchid-silk: #FDB7FF;
+  --saigon-tangerine-silk: #FF9263;
+  --saigon-burnt-lacquer: #BA4008;
+  --saigon-deep-rose-lacquer: #7C0A41;
+  --saigon-rose-silk: #FEA2D0;
+  --saigon-luxury-rose: #D8448C;
+
+  /* Analytical canvas */
   --nai-bg: #0a0d12;
   --nai-panel: #11151c;
   --nai-panel-2: #0d1117;
   --nai-panel-3: #151b24;
-  --nai-line: #1f2630;
+  --nai-line: #1f2a2e;
   /* Interactive boundaries need >= 3:1 against the panel; structural
-     hairlines stay at --nai-line so the NAI composition remains quiet. */
-  --nai-line-strong: #566779;
-  --nai-fg: #e6edf3;
-  --nai-muted: #8b98a5;
+     hairlines stay at --nai-line so the composition remains quiet. */
+  --nai-line-strong: #4f6a6b;
+  --nai-fg: #d9f6fb;
+  --nai-muted: #9aa8a8;
   /* Secondary text uses the canonical muted color. Hierarchy comes from size,
      weight and letter-spacing, not from unreadable dimming. */
-  --nai-dim: #8b98a5;
-  --nai-accent: #19c2d8;
-  --nai-accent-strong: #52e0ef;
-  --nai-ok: #26de81;
-  --nai-warn: #ffce54;
-  --nai-bad: #ff6b6b;
-  --nai-search: #f7b731;
+  --nai-dim: #7d8b8b;
+  --nai-accent: #50d1ba;
+  --nai-accent-strong: #95ffeb;
+  --nai-ok: #95ffeb;
+  --nai-warn: #feeb80;
+  --nai-bad: #ef5368;
+  --nai-search: #ebc201;
 
-  --nai-hover: rgba(25, 194, 216, 0.08);
-  --nai-selected: rgba(25, 194, 216, 0.16);
-  --nai-focus: #52e0ef;
-  --nai-shadow: 0 18px 44px rgba(0, 0, 0, 0.55);
+  --nai-hover: rgba(80, 209, 186, 0.08);
+  --nai-selected: rgba(80, 209, 186, 0.16);
+  --nai-focus: #95ffeb;
+  --nai-shadow: 0 22px 52px rgba(0, 0, 0, 0.58);
 
-  --nai-scrollbar-thumb: #566779;
-  --nai-kpi-border: #23505a;
-  --nai-kpi-bg-end: #0a1720;
-  --nai-row-line: #141a22;
-  --nai-warn-bg: #15130c;
-  --nai-accent-bg: #0a1519;
-  --nai-bar-track: #1a222c;
-  --nai-bar-start: #147f8e;
-  --nai-fg-soft: #9fb2c2;
+  --nai-scrollbar-thumb: #4f6a6b;
+  --nai-kpi-border: rgba(80, 209, 186, 0.34);
+  --nai-kpi-bg-end: #0a1514;
+  --nai-row-line: #16211f;
+  --nai-warn-bg: #1a170d;
+  --nai-accent-bg: #0a1a17;
+  --nai-bar-track: #182322;
+  --nai-bar-start: #036d59;
+  --nai-fg-soft: #a9c9c5;
 
-  --nai-font-ui: ui-monospace, "Cascadia Mono", "Cascadia Code", Consolas,
-    "SFMono-Regular", Menlo, monospace;
+  /* Module identity accents (never semantic status). */
+  --nai-module-observability: #ccf5fe;
+  --nai-module-observability-surface: rgba(204, 245, 254, 0.1);
+  --nai-module-host: #50d1ba;
+  --nai-module-host-surface: rgba(80, 209, 186, 0.12);
+  --nai-module-execution: #b950c1;
+  --nai-module-execution-surface: rgba(185, 80, 193, 0.12);
+  --nai-module-lusi: #d8448c;
+  --nai-module-lusi-surface: rgba(216, 68, 140, 0.12);
+  --nai-module-beehive: #ebc201;
+  --nai-module-beehive-surface: rgba(235, 194, 1, 0.12);
+  --nai-module-agentic: #95ffeb;
+  --nai-module-agentic-surface: rgba(149, 255, 235, 0.1);
+  --nai-module-financial: #feeb80;
+  --nai-module-financial-surface: rgba(254, 235, 128, 0.12);
+  --nai-module-storage: #ff9263;
+  --nai-module-storage-surface: rgba(255, 146, 99, 0.1);
+  --nai-module-error: #ba4008;
+  --nai-module-error-surface: rgba(186, 64, 8, 0.14);
+
+  /* Professional chart series, intentionally the same contract as the
+     extension SDK and the Appearance studio. */
+  --nai-chart-1: #50d1ba;
+  --nai-chart-2: #ccf5fe;
+  --nai-chart-3: #feeb80;
+  --nai-chart-4: #b950c1;
+  --nai-chart-5: #ff9263;
+  --nai-chart-6: #d8448c;
+  --nai-chart-7: #95ffeb;
+  --nai-chart-8: #d5d1cb;
+  --nai-chart-9: #fdb7ff;
+  --nai-chart-10: #fea2d0;
+
+  /* Active/inactive group boundaries and DnD feedback. */
+  --nai-active-outline: #50d1ba;
+  --nai-inactive-outline: #2a3a3c;
+  --nai-outline-alpha: 0.55;
+  --nai-drag-overlay: rgba(80, 209, 186, 0.18);
+  --nai-drag-ghost-scale: 1.02;
+  --nai-floating-opacity: 0.57;
+
+  /* Typography: the NAI product UI face for navigation and presentation;
+     monospace is reserved for data, identifiers, logs and code. */
+  --nai-font-ui: "Segoe UI Variable Text", "Segoe UI", Inter, system-ui, -apple-system,
+    sans-serif;
+  --nai-font-sans: var(--nai-font-ui);
+  --nai-font-mono: "Cascadia Mono", "Cascadia Code", Consolas, "SFMono-Regular", Menlo,
+    ui-monospace, monospace;
   --nai-font-size: 12px;
   --nai-font-size-sm: 11px;
   --nai-font-size-xs: 10px;
@@ -54,14 +123,31 @@
   --nai-space-6: 16px;
 
   --nai-hairline: 1px;
-  --nai-header-h: 38px;
+  --nai-header-h: 40px;
   --nai-kpi-h: 54px;
   --nai-toolbar-h: 32px;
   --nai-row-h: 22px;
-  --nai-radius: 0px;
+  --nai-radius: 2px;
 
-  --nai-header-bg: linear-gradient(180deg, #121821 0%, #0d1219 100%);
-  --nai-accent-glow: 0 0 14px rgba(25, 194, 216, 0.32);
+  /* Dockview / workspace geometry (Appearance studio overrides live). */
+  --nai-tab-height: 32px;
+  --nai-tab-radius: 2px;
+  --nai-group-radius: 4px;
+  --nai-workspace-padding: 8px;
+  --nai-group-gap: 3px;
+
+  --nai-header-bg: linear-gradient(180deg, #151b24 0%, #0d1117 100%);
+  --nai-accent-glow: 0 0 16px rgba(80, 209, 186, 0.34);
+
+  /* Motion contract. Durations are starting values tuned against native
+     interaction; reduced motion collapses them via base.css. */
+  --nai-motion-hover: 120ms;
+  --nai-motion-press: 84ms;
+  --nai-motion-tab: 180ms;
+  --nai-motion-overlay: 150ms;
+  --nai-motion-surface: 220ms;
+  --nai-ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --nai-ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
 
   color-scheme: dark;
 }
