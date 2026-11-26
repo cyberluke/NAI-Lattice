@@ -27,6 +27,13 @@ export const EXTENSION_CAPABILITIES = [
   'catalog.open',
   'ticker.read',
   'ticker.control',
+  // NAI SIGNAL is remote. A sandbox never receives a URL, token or fetch
+  // primitive; these capabilities gate typed host methods only.
+  'signal.read',
+  'signal.stream',
+  'signal.pin',
+  'signal.render',
+  'external.open',
 ] as const;
 
 export type ExtensionCapability = (typeof EXTENSION_CAPABILITIES)[number];
@@ -76,6 +83,25 @@ export interface ExtensionDataSource {
   detail?: string;
 }
 
+/**
+ * Optional vendor wordmark rendered in the module's Dockview tab. Paths are
+ * package-relative, must be listed in `integrity.files` and must be a
+ * transparency-capable image. The shell only renders artwork whose manifest
+ * passed both integrity and publisher verification.
+ */
+export interface ExtensionTabArtwork {
+  /** Used when no theme-specific variant is supplied. */
+  default?: string;
+  /** Variant authored for a light workspace background. */
+  light?: string;
+  /** Variant authored for a dark workspace background. */
+  dark?: string;
+}
+
+export interface ExtensionBranding {
+  tabArtwork?: ExtensionTabArtwork;
+}
+
 export interface ExtensionManifest {
   schema: typeof MODULE_MANIFEST_SCHEMA;
   id: string;
@@ -91,12 +117,23 @@ export interface ExtensionManifest {
   sdk?: { protocol: string; minVersion: number };
   /** Native host features the module requires (not shell capabilities). */
   requiresHostCapabilities: string[];
+  /**
+   * NAI SIGNAL declaration. `service` is fixed; `renderer` names the released
+   * peer-mesh renderer profile the module loads through the host's pinned
+   * renderer namespace. The sandbox itself still has `connect-src 'none'`.
+   */
+  signal?: {
+    service: 'nai.signal';
+    renderer?: string;
+  };
   entry: string;
   integrity: {
     algorithm: 'sha256';
     files: Record<string, string>;
   };
   themeContract: typeof MODULE_THEME_CONTRACT;
+  /** Optional tab wordmark; absent means the textual title is the only title. */
+  branding?: ExtensionBranding;
   minSize: { width: number; height: number };
   capabilities: ExtensionCapability[];
   fdc3: {
@@ -118,6 +155,7 @@ const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const CONTEXT_RE = /^[A-Za-z][A-Za-z0-9.-]*$/;
 const INTENT_RE = /^[A-Z][A-Za-z0-9]*$/;
 const SHA256_RE = /^[a-f0-9]{64}$/;
+const ARTWORK_EXTENSION_RE = /\.(png|svg|webp)$/;
 const MAX_FILES = 256;
 const MAX_ENTRY_LENGTH = 260;
 
@@ -383,6 +421,65 @@ export function validateModuleConfig(
 }
 
 /**
+ * `branding` is optional, but when present it is strict: unknown fields,
+ * unhashed artwork paths and non-transparent formats are manifest errors. A
+ * cosmetic typo must be visible to the publisher instead of silently producing
+ * a tab with a broken image.
+ */
+function validateBranding(
+  raw: unknown,
+  files: Record<string, string>,
+  errors: string[],
+): ExtensionBranding | undefined {
+  if (raw === undefined) return undefined;
+  if (!isRecord(raw)) {
+    errors.push('branding must be an object');
+    return undefined;
+  }
+  for (const key of Object.keys(raw)) {
+    if (key !== 'tabArtwork') errors.push(`branding has unsupported field: ${key}`);
+  }
+  const artworkRaw = raw['tabArtwork'];
+  if (artworkRaw === undefined) return {};
+  if (!isRecord(artworkRaw)) {
+    errors.push('branding.tabArtwork must be an object');
+    return undefined;
+  }
+  const tabArtwork: ExtensionTabArtwork = {};
+  let supplied = 0;
+  for (const variant of ['default', 'light', 'dark'] as const) {
+    const value = artworkRaw[variant];
+    if (value === undefined) continue;
+    const path = asString(value);
+    if (path === null || !isSafePackagePath(path)) {
+      errors.push(`branding.tabArtwork.${variant} must be a package-relative path`);
+      continue;
+    }
+    if (!ARTWORK_EXTENSION_RE.test(path)) {
+      errors.push(
+        `branding.tabArtwork.${variant} must be a transparent .png, .svg or .webp`,
+      );
+      continue;
+    }
+    if (!(path in files)) {
+      errors.push(`branding.tabArtwork.${variant} must be listed in integrity.files`);
+      continue;
+    }
+    tabArtwork[variant] = path;
+    supplied += 1;
+  }
+  for (const key of Object.keys(artworkRaw)) {
+    if (key !== 'default' && key !== 'light' && key !== 'dark') {
+      errors.push(`branding.tabArtwork has unsupported variant: ${key}`);
+    }
+  }
+  if (supplied === 0 && Object.keys(artworkRaw).length === 0) {
+    errors.push('branding.tabArtwork must supply at least one of default, light or dark');
+  }
+  return { tabArtwork };
+}
+
+/**
  * Validates an untrusted manifest. Unknown top-level keys are ignored (forward
  * compatible); unknown capabilities are not.
  */
@@ -520,6 +617,8 @@ export function validateManifest(input: unknown): ManifestValidation {
     errors.push('entry must be listed in integrity.files');
   }
 
+  const branding = validateBranding(input['branding'], files, errors);
+
   const themeContract = asString(input['themeContract']);
   if (themeContract !== MODULE_THEME_CONTRACT) {
     errors.push(`themeContract must be ${MODULE_THEME_CONTRACT}`);
@@ -551,6 +650,50 @@ export function validateManifest(input: unknown): ManifestValidation {
         capabilities.push(capability as ExtensionCapability);
       }
     }
+  }
+
+  let signal: { service: 'nai.signal'; renderer?: string } | undefined;
+  const signalRaw = input['signal'];
+  if (signalRaw !== undefined) {
+    if (!isRecord(signalRaw)) {
+      errors.push('signal must be an object');
+    } else {
+      for (const key of Object.keys(signalRaw)) {
+        if (key !== 'service' && key !== 'renderer') {
+          errors.push(`signal has unsupported field: ${key}`);
+        }
+      }
+      const service = asString(signalRaw['service']);
+      if (service !== 'nai.signal') errors.push('signal.service must be "nai.signal"');
+      const rendererRaw = signalRaw['renderer'];
+      let renderer: string | undefined;
+      if (rendererRaw !== undefined && rendererRaw !== null) {
+        if (typeof rendererRaw !== 'string' || !/^[a-z0-9-]{1,48}\/\d{1,4}$/.test(rendererRaw)) {
+          errors.push('signal.renderer must look like peer-field/9');
+        } else {
+          renderer = rendererRaw;
+        }
+      }
+      if (errors.length === 0) {
+        signal = { service: 'nai.signal', ...(renderer !== undefined ? { renderer } : {}) };
+      }
+    }
+  }
+  const hasSignalCapability = capabilities.some((capability) => capability.startsWith('signal.'));
+  if (hasSignalCapability && signal === undefined) {
+    errors.push('signal capabilities require a signal block');
+  }
+  if (signal !== undefined && !hasSignalCapability) {
+    errors.push('a signal block must be accompanied by signal capabilities');
+  }
+  if (capabilities.includes('signal.stream') && !capabilities.includes('signal.read')) {
+    errors.push('signal.stream requires signal.read');
+  }
+  if (capabilities.includes('signal.render') && signal?.renderer === undefined) {
+    errors.push('signal.render requires signal.renderer');
+  }
+  if (signal?.renderer !== undefined && !capabilities.includes('signal.render')) {
+    errors.push('signal.renderer requires the signal.render capability');
   }
 
   const fdc3Raw = input['fdc3'];
@@ -646,9 +789,11 @@ export function validateManifest(input: unknown): ManifestValidation {
       minLatticeVersion,
       ...(sdk !== undefined ? { sdk } : {}),
       requiresHostCapabilities,
+      ...(signal !== undefined ? { signal } : {}),
       entry,
       integrity: { algorithm: 'sha256', files },
       themeContract: MODULE_THEME_CONTRACT,
+      ...(branding !== undefined ? { branding } : {}),
       minSize: { width, height },
       capabilities,
       fdc3: { contexts, intents },

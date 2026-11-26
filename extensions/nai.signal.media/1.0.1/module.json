@@ -1,0 +1,120 @@
+{
+  "schema": "nai.module.v1",
+  "id": "nai.signal.media",
+  "name": "SIGNAL Media",
+  "description": "Video and image references returned by NAI SIGNAL, linked to the selected instrument. Media is never embedded or fetched by the sandbox.",
+  "version": "1.0.1",
+  "vendor": {
+    "id": "nanotrik",
+    "name": "NANOTRIK.AI"
+  },
+  "publisher": {
+    "vendorId": "nanotrik",
+    "keyId": "nai-lattice-release-2026-11",
+    "algorithm": "ed25519"
+  },
+  "product": "signal-media",
+  "minLatticeVersion": "0.1.0",
+  "sdk": {
+    "protocol": "nai.module.sdk.v1",
+    "minVersion": 1
+  },
+  "requiresHostCapabilities": [
+    "signal_api",
+    "signal_pins"
+  ],
+  "entry": "index.html",
+  "integrity": {
+    "algorithm": "sha256",
+    "files": {
+      "app.css": "c217fa414293075802dcc219bf785c79171f1d2d004e29b9c36a6a0204537603",
+      "branding/tab-artwork.png": "2c410a555d1be8d750b9f256a6f68e7087503174f2a8ae382ba98c9b0b2f65f9",
+      "index.html": "a3156ab1c82adc16cad460816a0de98be6b08d83a0cc869b2d8b5f327d8c4508",
+      "sdk.js": "a3555dfc93ee7c3d4e1d4cf89433a5ba1a0b10eb76519946ee1c503cc3619bd5",
+      "signal.js": "0cd859ce95d94f11f9aa662e40ac782b00c93b0a659250dd6b0b05dcea76d114",
+      "view.js": "53012207133fb332f0c71985113a1f3516925a2140fae59b8768085f6b52ae3e"
+    }
+  },
+  "themeContract": "nai.theme.v1",
+  "branding": {
+    "tabArtwork": {
+      "default": "branding/tab-artwork.png"
+    }
+  },
+  "minSize": {
+    "width": 420,
+    "height": 460
+  },
+  "capabilities": [
+    "signal.read",
+    "workspace.config",
+    "fdc3.broadcast",
+    "fdc3.intent",
+    "catalog.open",
+    "external.open",
+    "signal.stream",
+    "signal.pin"
+  ],
+  "signal": {
+    "service": "nai.signal"
+  },
+  "fdc3": {
+    "contexts": {
+      "publishes": [
+        "nai.signal.media"
+      ],
+      "subscribes": [
+        "fdc3.instrument",
+        "fdc3.organization"
+      ]
+    },
+    "intents": {
+      "raises": [],
+      "handles": [
+        "ViewSignalMedia"
+      ]
+    }
+  },
+  "dataSources": [
+    {
+      "id": "signal.remote",
+      "required": true,
+      "detail": "NAI SIGNAL HTTPS API through the native Lattice host adapter; no sandbox network."
+    }
+  ],
+  "lifecycle": {
+    "activation": "lazy"
+  },
+  "config": {
+    "schema": {
+      "type": "object",
+      "properties": {
+        "language": {
+          "type": "enum",
+          "title": "Language",
+          "description": "News/research language. Translation is performed by the remote NAI SIGNAL service; Lattice does not run a second translation cascade.",
+          "values": [
+            "cs",
+            "en"
+          ],
+          "default": "en"
+        },
+        "query": {
+          "type": "string",
+          "title": "Initial query",
+          "description": "Optional query. Empty means the current FDC3 instrument is used.",
+          "default": "",
+          "maxLength": 600
+        },
+        "pinned": {
+          "type": "string",
+          "title": "Pinned investigation",
+          "description": "Internal compact reference for a user-pinned SIGNAL investigation. The canonical pin lives in the Lattice host evidence store.",
+          "default": "",
+          "maxLength": 12000
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

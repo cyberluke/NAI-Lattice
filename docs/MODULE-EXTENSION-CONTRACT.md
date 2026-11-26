@@ -85,10 +85,16 @@ The dashboard reads state and never deletes or rewrites package files.
     "algorithm": "sha256",
     "files": {
       "index.html": "<64 lowercase hex>",
-      "app.js": "<64 lowercase hex>"
+      "app.js": "<64 lowercase hex>",
+      "branding/tab-artwork.png": "<64 lowercase hex>"
     }
   },
   "themeContract": "nai.theme.v1",
+  "branding": {
+    "tabArtwork": {
+      "default": "branding/tab-artwork.png"
+    }
+  },
   "minSize": { "width": 420, "height": 320 },
   "capabilities": [
     "telemetry.read",
@@ -145,8 +151,17 @@ The dashboard reads state and never deletes or rewrites package files.
   `module.json` bytes (see §4). `module.sig` is not listed in
   `integrity.files` and is never served as an asset.
 - `capabilities` must be a subset of the v1 allowlist. An unknown capability
-  makes the manifest invalid; it is never silently granted.
+  makes the manifest invalid; it is never silently granted. The additive NAI
+  SIGNAL capabilities are `signal.read`, `signal.stream`, `signal.pin` and
+  `signal.render`; they require a `signal` block (see §14). `external.open`
+  opens a validated https source in the user's browser and is not network
+  egress from the frame.
 - `themeContract` must be `nai.theme.v1`.
+- `branding.tabArtwork` is optional. It accepts `default`, `light` and `dark`
+  package-relative paths (at least one). Every path must use a
+  transparency-capable format (`.png`, `.svg` or `.webp`) and must be listed in
+  `integrity.files`. The textual title always remains the accessible name; the
+  wordmark is a visual layer only. See §15.
 - `minSize` is enforced as a Dockview panel constraint where available and is
   displayed by the catalog.
 - `config.schema` is a small, intentional subset: `string`, `number`, `boolean`
@@ -473,6 +488,49 @@ Actions:
 A profile is local to the browser profile, not a server-side installation
 mutation.
 
+### 10.1 Version identities and authority
+
+These identities move independently and must not be substituted for one
+another:
+
+- native Lattice host version (the authority for host compatibility);
+- dashboard bundle version;
+- extension SDK protocol and version (`nai.module.sdk.v1`, currently 1);
+- manifest schema (`nai.module.v1`);
+- extension package identity (`id@version`);
+- external product runtime (the manifest `product` field).
+
+The native host publishes its identity and a per-module compatibility decision
+in `GET /lattice/api/extensions` (`host`, `identities`, and
+`modules[].compatibility`). The decision covers the host version, required SDK,
+required host capabilities, publisher authenticity and file integrity. The
+dashboard consumes that decision; it does not reinterpret `minLatticeVersion`
+against its own package version. A dashboard may separately reject a frontend
+SDK it cannot implement, but it must not silently turn an unresolved host
+identity into a compatible one.
+
+### 10.2 Version resolution and lifecycle
+
+The dashboard groups installed versions by module id and resolves versions
+semantically (not lexicographically). It distinguishes:
+
+- **installed** — every discovered `id@version`;
+- **compatible** — the host decision is compatible and the dashboard SDK can
+  implement it;
+- **active** — the profile's explicit active version when loadable, otherwise
+  the highest loadable version;
+- **pinned** — a workspace panel's exact `extensionVersion`; exact pins are
+  never silently replaced;
+- **recommended upgrade** — a newer loadable version offered explicitly;
+- **disabled** — profile state, per id@version;
+- **rollback retained** — older installed versions kept for explicit rollback.
+
+An upgrade or rollback changes only the panel's version/name and migrates its
+configuration through the target manifest schema. It preserves the Dockview
+instance id, panel position/popout membership, workspace persistence, the
+shared investigation window, current FDC3 contexts and the target's FDC3
+listeners. Package files are never deleted by the dashboard.
+
 ## 11. One-click product provisioning (NAI OS)
 
 The combined LUSI + Lattice + Beehive installation remains owned by NAI OS:
@@ -503,3 +561,124 @@ separate observable states.
 - The reference packages were exercised with QA fixture telemetry in an
   isolated host; a production LUSI inference workload and a signed release
   batch remain separate acceptance steps.
+
+## 13. FDC3 3.0 metadata pass-through (v1 additive)
+
+Protocol v1 remains the supported contract; metadata fields are additive and
+older modules that ignore them continue to work. A module may send:
+
+- `fdc3.broadcast` / `fdc3.raiseIntent` `metadata`:
+  `{ traceId?, signature?, antiReplay?, custom? }`;
+- a `context` message with optional `metadata`.
+
+The bridge applies the same validation as the local hub: unknown metadata keys
+are rejected; `traceId` is bounded; `signature` and `antiReplay` must be
+provided together and are preserved **opaque, not verified**; `custom` is
+bounded JSON. The host generates the delivered `source`, `timestamp` and a
+guaranteed `traceId` when absent. The FDC3 workflow trace id is deliberately
+separate from the Lattice trace id carried in `nai.lattice.trace`.
+
+New SDK v1 surface:
+
+- `fdc3.broadcast(context, metadata?)`
+- `fdc3.raiseIntent(intent, context, metadata?)`
+- `fdc3.clearContext(contextType?)` (requires `fdc3.broadcast`)
+- `onContext(context, metadata)`, `onIntent(intent, context, metadata)` and
+  `onContextCleared({ channelId, contextType })`
+- `init.fdc3.currentContextsMetadata` supplies metadata for current contexts.
+
+`Channel.clearContext` is implemented only for the local `nai.lattice` app
+channel. WCP/DACP, private channels, intent result payloads and external
+app-directory federation remain outside the local hub. No FDC3 conformance is
+claimed; conformance belongs to an external Desktop Agent and the official
+harness.
+
+## 14. NAI SIGNAL remote capability (v1 additive)
+
+A module may consume the remote NAI SIGNAL service only through the native host
+adapter. It never receives a remote URL, credential or fetch primitive, and its
+CSP keeps `connect-src 'none'`.
+
+```json
+"capabilities": ["signal.read", "signal.stream", "signal.pin"],
+"signal": { "service": "nai.signal" }
+```
+
+Rules:
+
+- `signal.service` must be the literal `nai.signal`.
+- `signal.read` requires the block; `signal.stream` additionally requires
+  `signal.read`; `signal.pin` gates host evidence pins.
+- `signal.render` requires `signal.renderer` (a released profile such as
+  `peer-field/9`) and adds the host's pinned renderer namespace plus the two
+  exact vendor module paths to `script-src`/`style-src`. This is a narrow,
+  signed-manifest-declared exception; it is never a wildcard and never enables
+  `connect-src`.
+- The host reports the module incompatible when its pinned renderer profile
+  differs. A release change requires a new module version and pin.
+
+Bridge methods (host protocol v1 additive):
+
+| Method | Capability | Result |
+|---|---|---|
+| `signal.request` | `signal.read` | `{data, meta}` for one allowlisted JSON endpoint |
+| `signal.search` | `signal.stream` | bounded NDJSON summary (`modules`, `translations`, `done`, `truncated`, `meta`) |
+| `signal.pin` | `signal.pin` | content-addressed pin + ledger evidence |
+| `signal.status` | none | sanitized service/renderer status |
+| `signal.cancel` | none | abort this instance's request key |
+| `external.open` | `external.open` | open a validated https source in the user's browser |
+
+`external.open` is not network egress from the frame: it rejects schemes other
+than `https`, embedded credentials and loopback/private hosts. The iframe keeps
+`connect-src 'none'` and its popup sandbox unchanged.
+
+Cancellation keys are scoped by module id + Dockview instance. Remote limits,
+cache/stale semantics, pin policy and the renderer pin are documented in
+`docs/NAI-SIGNAL-INTEGRATION.md`.
+
+
+## 15. Tab branding (v1 additive)
+
+`branding.tabArtwork` lets a vendor replace the tab's plain text with its own
+wordmark (symbol + product typography) without changing Dockview geometry,
+headers, controls or lifecycle.
+
+```json
+"branding": {
+  "tabArtwork": {
+    "default": "branding/tab-artwork.png",
+    "light": "branding/tab-artwork-light.png",
+    "dark": "branding/tab-artwork-dark.png"
+  }
+}
+```
+
+Rules:
+
+- At least one of `default`, `light`, `dark`; unknown fields and unknown
+  variants are manifest errors.
+- Paths are package-relative, transparency-capable (`.png`, `.svg`, `.webp`)
+  and listed in `integrity.files`; otherwise the package is not loadable.
+- The host verifies the artwork digest like every other asset. The shell
+  renders it only when both `integrity.verified` and `publisher.verified` are
+  true, so unsigned or tampered artwork falls back to text.
+- The variant is selected from the tab surface luminance (`dark` for a dark
+  workspace, `light` for a light one), then `default`, then the other variant.
+- The artwork is rendered `pointer-events: none` inside the existing tab drag
+  surface and is height-constrained by the configured tab height, so it never
+  adds a header row or changes tab/workspace geometry.
+- The textual title stays in the DOM (visually hidden while the wordmark is
+  shown) and remains the accessible name and close-button label.
+- Products that ship several modules with the same wordmark keep a compact
+  module identifier beside it (for example `NAI SIGNAL` + `NEWSWIRE`), derived
+  from the shared leading words of the module names. Duplicate-panel suffixes
+  are preserved.
+- The Appearance Studio exposes visibility, scale, maximum width and spacing.
+  Verified artwork is shown by default.
+- The iframe, sandbox and docking lifecycle are untouched.
+
+Reference implementations: all `nai.signal.*` 1.0.1 packages and
+`nai.lusi.engine` 1.1.3 ship `branding/tab-artwork.png`; the SIGNAL 1.0.0
+packages remain the frozen pre-wordmark release. Prepare a vendor image
+with `scripts/extensions/prepare-tab-artwork.ps1` (crops transparent padding,
+preserves alpha, caps height), then seal and sign the package.

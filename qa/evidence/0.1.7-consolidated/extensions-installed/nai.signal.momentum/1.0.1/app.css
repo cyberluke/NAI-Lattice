@@ -1,0 +1,496 @@
+/* NAI SIGNAL module shell — Saigon tokens only.
+   The released peer-mesh renderer keeps its own stylesheet; this file owns the
+   surrounding Lattice chrome (header, status, native cards, footer). */
+:root {
+  color-scheme: dark;
+  font-family: var(--nai-font-ui, 'Segoe UI', system-ui, sans-serif);
+  font-size: var(--nai-font-size, 12px);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--nai-bg, #080b10);
+  color: var(--nai-fg, #e6ebf4);
+}
+
+button,
+input,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+.signal-module {
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  background: var(--nai-panel, #0d1117);
+}
+
+.signal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--nai-line, #263241);
+  background: var(--nai-panel-2, #111820);
+}
+
+.signal-head__title {
+  min-width: 0;
+}
+
+.signal-eyebrow {
+  color: var(--nai-dim, #66788d);
+  font-family: var(--nai-font-mono, 'Cascadia Mono', Consolas, monospace);
+  font-size: 9px;
+  letter-spacing: 0.7px;
+  text-transform: uppercase;
+}
+
+.signal-head h1 {
+  margin: 2px 0 0;
+  overflow: hidden;
+  color: var(--nai-fg, #e6ebf4);
+  font-family: var(--nai-font-mono, 'Cascadia Mono', Consolas, monospace);
+  font-size: 14px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.signal-subtle {
+  margin: 3px 0 0;
+  color: var(--nai-muted, #94a3b8);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.signal-head__meta {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 5px;
+}
+
+.signal-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border: 1px solid var(--nai-line, #263241);
+  background: transparent;
+  color: var(--nai-muted, #94a3b8);
+  font-family: var(--nai-font-mono, 'Cascadia Mono', Consolas, monospace);
+  font-size: 9px;
+  letter-spacing: 0.4px;
+  white-space: nowrap;
+}
+
+.signal-chip--live {
+  border-color: var(--nai-good, #2dd4bf);
+  color: var(--nai-good, #2dd4bf);
+}
+
+.signal-chip--stale {
+  border-color: var(--nai-warn, #fbbf24);
+  color: var(--nai-warn, #fbbf24);
+}
+
+.signal-chip--offline {
+  border-color: var(--nai-bad, #f87171);
+  color: var(--nai-bad, #f87171);
+}
+
+.signal-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--nai-line, #263241);
+  background: var(--nai-panel, #0d1117);
+}
+
+.signal-search {
+  flex: 1 1 180px;
+  min-width: 120px;
+  height: 24px;
+  padding: 0 7px;
+  border: 1px solid var(--nai-line, #263241);
+  background: var(--nai-bg, #080b10);
+  color: var(--nai-fg, #e6ebf4);
+  font-size: 11px;
+}
+
+.signal-btn {
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--nai-line, #263241);
+  background: transparent;
+  color: var(--nai-muted, #94a3b8);
+  font-family: var(--nai-font-mono, 'Cascadia Mono', Consolas, monospace);
+  font-size: 9px;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.signal-btn:hover {
+  border-color: var(--nai-accent, #19c2d8);
+  color: var(--nai-accent, #19c2d8);
+}
+
+.signal-btn--primary {
+  border-color: var(--nai-accent, #19c2d8);
+  color: var(--nai-accent, #19c2d8);
+}
+
+.signal-btn--danger {
+  border-color: var(--nai-bad, #f87171);
+  color: var(--nai-bad, #f87171);
+}
+
+.signal-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.signal-lang {
+  display: inline-flex;
+  border: 1px solid var(--nai-line, #263241);
+}
+
+.signal-lang button {
+  height: 24px;
+  padding: 0 7px;
+  border: 0;
+  background: transparent;
+  color: var(--nai-muted, #94a3b8);
+  font-family: var(--nai-font-mono, 'Cascadia Mono', Consolas, monospace);
+  font-size: 9px;
+  cursor: pointer;
+}
+
+.signal-lang button + button {
+  border-left: 1px solid var(--nai-line, #263241);
+}
+
+.signal-lang button.active {
+  background: var(--nai-accent, #19c2d8);
+  color: var(--nai-bg, #080b10);
+}
+
+.signal-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--nai-warn, #fbbf24);
+  background: color-mix(in srgb, var(--nai-warn, #fbbf24) 10%, transparent);
+  color: var(--nai-warn, #fbbf24);
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.signal-banner--info {
+  border-bottom-color: var(--nai-accent, #19c2d8);
+  background: color-mix(in srgb, var(--nai-accent, #19c2d8) 8%, transparent);
+  color: var(--nai-accent, #19c2d8);
+}
+
+.signal-body {
+  min-height: 0;
+  overflow: auto;
+  padding: 10px 12px;
+}
+
+.signal-body--flush {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+}
+
+.signal-body--flush .signal-renderer {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 0;
+}
+
+.signal-empty,
+.signal-error {
+  display: flex;
+  min-height: 160px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 24px;
+  color: var(--nai-dim, #66788d);
+  font-size: 11px;
+  text-align: center;
+}
+
+.signal-error {
+  color: var(--nai-bad, #f87171);
+}
+
+.signal-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.signal-card {
+  padding: 8px 9px;
+  border: 1px solid var(--nai-line, #263241);
+  background: var(--nai-panel-2, #111820);
+}
+
+.signal-card__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.signal-card__title {
+  min-width: 0;
+  color: var(--nai-fg, #e6ebf4);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.35;
+  text-decoration: none;
+}
+
+a.signal-card__title:hover {
+  color: var(--nai-accent, #19c2d8);
+  text-decoration: underline;
+}
+
+.signal-card__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  color: var(--nai-dim, #66788d);
+  font-family: var(--nai-font-mono, 'Cascadia Mono', Consolas, monospace);
+  font-size: 9px;
+}
+
+.signal-card__source {
+  color: var(--nai-accent, #19c2d8);
+}
+
+.signal-card__text {
+  margin: 6px 0 0;
+  color: var(--nai-muted, #94a3b8);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.signal-card__text--original {
+  color: var(--nai-dim, #66788d);
+  font-style: italic;
+}
+
+.signal-card__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 7px;
+}
+
+.signal-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 5px;
+  border: 1px solid var(--nai-line, #263241);
+  color: var(--nai-muted, #94a3b8);
+  font-family: var(--nai-font-mono, 'Cascadia Mono', Consolas, monospace);
+  font-size: 8px;
+  letter-spacing: 0.3px;
+}
+
+.signal-tag--accent {
+  border-color: var(--nai-accent, #19c2d8);
+  color: var(--nai-accent, #19c2d8);
+}
+
+.signal-tag--warn {
+  border-color: var(--nai-warn, #fbbf24);
+  color: var(--nai-warn, #fbbf24);
+}
+
+.signal-finding__labels {
+  margin: 0 0 4px;
+  color: var(--nai-fg, #e6ebf4);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.signal-finding__text {
+  margin: 0;
+  color: var(--nai-muted, #94a3b8);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.signal-finding__caution {
+  margin: 5px 0 0;
+  color: var(--nai-dim, #66788d);
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.signal-trend {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 10px;
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--nai-line, #263241);
+}
+
+.signal-trend__title {
+  overflow: hidden;
+  color: var(--nai-fg, #e6ebf4);
+  font-size: 11px;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.signal-trend__score {
+  color: var(--nai-accent, #19c2d8);
+  font-family: var(--nai-font-mono, 'Cascadia Mono', Consolas, monospace);
+  font-size: 10px;
+}
+
+.signal-trend__meta {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 8px;
+  color: var(--nai-dim, #66788d);
+  font-family: var(--nai-font-mono, 'Cascadia Mono', Consolas, monospace);
+  font-size: 9px;
+}
+
+.signal-bar {
+  height: 2px;
+  margin-top: 4px;
+  background: var(--nai-line, #263241);
+}
+
+.signal-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--nai-accent, #19c2d8);
+}
+
+.signal-media {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--nai-line, #263241);
+}
+
+.signal-media__kind {
+  color: var(--nai-dim, #66788d);
+  font-family: var(--nai-font-mono, 'Cascadia Mono', Consolas, monospace);
+  font-size: 9px;
+  text-align: center;
+}
+
+.signal-media__title {
+  overflow: hidden;
+  color: var(--nai-fg, #e6ebf4);
+  font-size: 11px;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-decoration: none;
+}
+
+.signal-media__title:hover {
+  color: var(--nai-accent, #19c2d8);
+  text-decoration: underline;
+}
+
+.signal-media__meta {
+  color: var(--nai-dim, #66788d);
+  font-family: var(--nai-font-mono, 'Cascadia Mono', Consolas, monospace);
+  font-size: 9px;
+}
+
+.signal-renderer {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.signal-renderer > * {
+  width: 100%;
+  height: 100%;
+}
+
+.signal-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--nai-line, #263241);
+  background: var(--nai-panel-2, #111820);
+  color: var(--nai-dim, #66788d);
+  font-size: 9px;
+  line-height: 1.4;
+}
+
+.signal-foot__mono {
+  flex: none;
+  font-family: var(--nai-font-mono, 'Cascadia Mono', Consolas, monospace);
+}
+
+.signal-spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--nai-line, #263241);
+  border-top-color: var(--nai-accent, #19c2d8);
+  animation: signal-spin 0.9s linear infinite;
+}
+
+@keyframes signal-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .signal-spinner {
+    animation: none;
+  }
+}

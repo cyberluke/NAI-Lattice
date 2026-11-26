@@ -13,11 +13,21 @@ inside a sandboxed iframe.
 
 ## Versions
 
-Current reference packages are **1.0.1** (LUSI, Beehive, Runtime Pulse). The
-**1.0.0** directories are frozen historical packages: they must never be
-rewritten. Any content change requires a new immutable version, a fresh seal and
-a fresh publisher signature. The host discovers every version directory; the
+Current reference packages in this tree are **1.1.3** (LUSI: the verified
+installed 1.1.2 product baseline plus the signed tab wordmark), **1.0.2**
+(Beehive), **1.0.1** (Runtime Pulse) and **1.0.1** for all `nai.signal.*`
+packages (the frozen 1.0.0 sources plus the signed tab wordmark). The **1.0.0**
+directories are frozen historical packages and must never be rewritten. The
+1.0.1/1.1.3 packages above become immutable on first publication. Any content
+change after publication requires a new immutable version, a fresh seal and a
+fresh publisher signature. The host discovers every version directory; the
 activation batch decides which version to install.
+
+The `nai.signal.*` 1.0.0 packages are the frozen pre-wordmark release.
+`scripts/signal/build-extensions.mjs` now targets 1.0.1, which adds
+`branding/tab-artwork.png` from the same audited templates. Rebuild 1.0.1 only
+until it is first published; after that it follows the same immutable-version
+rule.
 
 The ticker integration in 1.0.1 uses only the public `ticker.read` /
 `ticker.control` bridge. Phase/velocity readouts are not shown in the module's
@@ -46,7 +56,7 @@ enrolled in the host trust store.
 Verify a package offline with:
 
 ```powershell
-node scripts/extensions/verify-extension.mjs --package extensions/nai.lusi.engine/1.0.1 --public-key-hex <64 hex>
+node scripts/extensions/verify-extension.mjs --package extensions/nai.lusi.engine/1.1.3 --public-key-hex <64 hex>
 ```
 
 ## Ownership

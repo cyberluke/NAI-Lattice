@@ -9,6 +9,7 @@ import {
   type ExtensionManifest,
 } from '../src/extensions/manifest';
 import { LatticeInteropHub } from '../src/interop/hub';
+import { SignalClient } from '../src/signal/client';
 import { normalizeTickerConfig } from '../src/ticker/config';
 import { toPublicConfig, type TickerPublicState } from '../src/ticker/public';
 import type { DirectoryApp } from '../src/extensions/contracts';
@@ -159,6 +160,65 @@ describe('nai.module.v1 manifest', () => {
     const config = validateConfigValues(validated.manifest.config!.schema, { window: '24h' });
     expect(config.ok).toBe(false);
     if (!config.ok) expect(config.errors[0]).toContain('must be one of');
+  });
+
+  it('accepts tab artwork variants only when each path is hashed', () => {
+    const validated = validateManifest(
+      rawManifest({
+        branding: {
+          tabArtwork: {
+            default: 'branding/tab.png',
+            light: 'branding/tab-light.webp',
+            dark: 'branding/tab-dark.svg',
+          },
+        },
+        integrity: {
+          algorithm: 'sha256',
+          files: {
+            'index.html': HASH,
+            'branding/tab.png': HASH,
+            'branding/tab-light.webp': HASH,
+            'branding/tab-dark.svg': HASH,
+          },
+        },
+      }),
+    );
+    expect(validated.ok).toBe(true);
+    if (validated.ok) {
+      expect(validated.manifest.branding?.tabArtwork?.default).toBe('branding/tab.png');
+      expect(validated.manifest.branding?.tabArtwork?.light).toBe('branding/tab-light.webp');
+      expect(validated.manifest.branding?.tabArtwork?.dark).toBe('branding/tab-dark.svg');
+    }
+
+    const unhashed = validateManifest(
+      rawManifest({ branding: { tabArtwork: { default: 'branding/tab.png' } } }),
+    );
+    expect(unhashed.ok).toBe(false);
+    if (!unhashed.ok) expect(unhashed.errors.join(' ')).toContain('integrity.files');
+
+    const jpeg = validateManifest(
+      rawManifest({
+        branding: { tabArtwork: { default: 'branding/tab.jpg' } },
+        integrity: {
+          algorithm: 'sha256',
+          files: { 'index.html': HASH, 'branding/tab.jpg': HASH },
+        },
+      }),
+    );
+    expect(jpeg.ok).toBe(false);
+    if (!jpeg.ok) expect(jpeg.errors.join(' ')).toContain('transparent');
+
+    const unknownVariant = validateManifest(
+      rawManifest({
+        branding: { tabArtwork: { default: 'branding/tab.png', hover: 'branding/tab.png' } },
+        integrity: {
+          algorithm: 'sha256',
+          files: { 'index.html': HASH, 'branding/tab.png': HASH },
+        },
+      }),
+    );
+    expect(unknownVariant.ok).toBe(false);
+    if (!unknownVariant.ok) expect(unknownVariant.errors.join(' ')).toContain('unsupported variant');
   });
 });
 
@@ -685,6 +745,9 @@ describe('sandbox bridge', () => {
       },
     };
     const hostWindow = fakeHostWindow();
+    const signal = new SignalClient({
+      fetchImpl: async () => new Response('', { status: 503 }),
+    });
     const bridge = new ExtensionBridge({
       frameWindow,
       hostWindow,
@@ -695,6 +758,7 @@ describe('sandbox bridge', () => {
       telemetry: fakeBus(),
       queryClient: queryClientOverride ?? fakeQuery(),
       ticker,
+      signal,
       onConfigSaved,
       onOpenModule,
       onState,
@@ -787,6 +851,35 @@ describe('sandbox bridge', () => {
     const response = await request(bridge, posted, 'r1', 'telemetry.subscribe', { filter: {} });
     expect(response['ok']).toBe(false);
     expect((response['error'] as { code: string }).code).toBe('capability_denied');
+  });
+
+  it('does not deliver an in-flight result after bridge revocation', async () => {
+    let resolveQuery: ((value: unknown) => void) | undefined;
+    const pending = new Promise((resolve) => {
+      resolveQuery = resolve;
+    });
+    const query = { fetchPage: () => pending } as unknown as QueryClient;
+    const { bridge, posted } = makeBridge(undefined, query);
+    bridge.handleData({
+      v: 1,
+      kind: 'request',
+      id: 'rev1',
+      method: 'telemetry.query',
+      params: { q: '.', limit: 1 },
+    });
+    bridge.dispose();
+    resolveQuery?.({
+      hits: [],
+      hasMore: false,
+      nextAfter: null,
+      exhausted: true,
+      budgetHit: false,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const response = posted.find(
+      (message) => message['kind'] === 'response' && message['id'] === 'rev1',
+    );
+    expect(response).toBeUndefined();
   });
 
   it('denies an undeclared context type and allows a declared one', async () => {
@@ -927,6 +1020,19 @@ describe('extension workspace params', () => {
     };
     expect(validateLayout(layout)).toBeNull();
     expect(isExtensionModuleParams({ ...params, extensionId: 'Bad Id' })).toBe(false);
+    expect(
+      isExtensionModuleParams({
+        ...params,
+        previousVersion: '0.9.0',
+        versionConfigs: { '0.9.0': { window: '5m' } },
+      }),
+    ).toBe(true);
+    expect(
+      isExtensionModuleParams({
+        ...params,
+        versionConfigs: { '0.9.0': ['not-an-object'] },
+      }),
+    ).toBe(false);
   });
 
   it('decodes a workspace with an extension panel intact', () => {

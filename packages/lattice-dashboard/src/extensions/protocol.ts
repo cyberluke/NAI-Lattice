@@ -7,7 +7,12 @@
  */
 
 import type { ExtensionCapability } from './manifest';
-import type { Context, DirectoryApp } from './contracts';
+import type {
+  AppProvidableContextMetadata,
+  Context,
+  ContextMetadata,
+  DirectoryApp,
+} from './contracts';
 import type { TickerPublicState } from '../ticker/public';
 
 export const MODULE_PROTOCOL_VERSION = 1 as const;
@@ -23,6 +28,7 @@ export const MODULE_REQUEST_METHODS = [
   'fdc3.broadcast',
   'fdc3.raiseIntent',
   'fdc3.getDirectory',
+  'fdc3.clearContext',
   'investigation.get',
   'investigation.setTimeRange',
   'investigation.focusTrace',
@@ -31,6 +37,12 @@ export const MODULE_REQUEST_METHODS = [
   'host.status',
   'ticker.state',
   'ticker.setPaused',
+  'signal.request',
+  'signal.search',
+  'signal.pin',
+  'signal.status',
+  'signal.cancel',
+  'external.open',
 ] as const;
 
 export type ModuleRequestMethod = (typeof MODULE_REQUEST_METHODS)[number];
@@ -43,6 +55,7 @@ const METHOD_CAPABILITY: Record<ModuleRequestMethod, ExtensionCapability | null>
   'fdc3.broadcast': 'fdc3.broadcast',
   'fdc3.raiseIntent': 'fdc3.intent',
   'fdc3.getDirectory': null,
+  'fdc3.clearContext': 'fdc3.broadcast',
   'investigation.get': 'investigation.read',
   'investigation.setTimeRange': 'investigation.control',
   'investigation.focusTrace': 'investigation.control',
@@ -51,7 +64,69 @@ const METHOD_CAPABILITY: Record<ModuleRequestMethod, ExtensionCapability | null>
   'host.status': null,
   'ticker.state': 'ticker.read',
   'ticker.setPaused': 'ticker.control',
+  'signal.request': 'signal.read',
+  'signal.search': 'signal.stream',
+  'signal.pin': 'signal.pin',
+  'signal.status': null,
+  'signal.cancel': null,
+  'external.open': 'external.open',
 };
+
+/** JSON endpoints a sandbox may request. Streaming is a separate method. */
+export const SIGNAL_REQUEST_ENDPOINTS = [
+  'health',
+  'search',
+  'discover',
+  'trends',
+  'mesh',
+  'mesh/field',
+  'mesh/connections',
+  'mesh/analytics',
+  'mesh/relation',
+  'mesh/document',
+  'mesh/observations',
+] as const;
+export type SignalRequestEndpoint = (typeof SIGNAL_REQUEST_ENDPOINTS)[number];
+
+export interface SignalRequestParams {
+  endpoint: SignalRequestEndpoint;
+  params?: Record<string, unknown>;
+  /** Newer calls with the same key abort the previous remote request. */
+  key?: string;
+  investigationId?: string;
+  timeoutMs?: number;
+}
+
+export interface SignalSearchParams {
+  query: string;
+  language?: 'cs' | 'en';
+  page?: number;
+  key?: string;
+  investigationId?: string;
+  /** Bounded event count; the host stream itself is always bounded. */
+  maxEvents?: number;
+}
+
+export interface SignalPinParams {
+  kind: 'article' | 'dossier' | 'relation' | 'research' | 'snapshot' | 'media';
+  title?: string;
+  query?: string;
+  snapshotId?: string;
+  relationId?: string;
+  documentId?: string;
+  url?: string;
+  payload?: unknown;
+  key?: string;
+}
+
+export interface SignalCancelParams {
+  key: string;
+}
+
+export interface ExternalOpenParams {
+  /** Absolute https URL; private/loopback hosts and credentials are rejected. */
+  url: string;
+}
 
 export function capabilityForMethod(method: ModuleRequestMethod): ExtensionCapability | null {
   return METHOD_CAPABILITY[method];
@@ -61,7 +136,12 @@ export type ModuleToHostMessage =
   | { v: 1; kind: 'hello'; moduleId: string; instanceId: string }
   | { v: 1; kind: 'ready'; status: 'ok' | 'degraded' | 'failed'; detail?: string }
   | { v: 1; kind: 'request'; id: string; method: ModuleRequestMethod; params?: unknown }
-  | { v: 1; kind: 'context'; context: Context }
+  | {
+      v: 1;
+      kind: 'context';
+      context: Context;
+      metadata?: AppProvidableContextMetadata;
+    }
   | { v: 1; kind: 'event'; event: string; data?: unknown };
 
 export interface HostInitMessage {
@@ -82,6 +162,18 @@ export interface HostInitMessage {
     intents: string[];
     contexts: { publishes: string[]; subscribes: string[] };
     currentContexts: Record<string, Context>;
+    /**
+     * FDC3 3.0 metadata subset implemented by this host. Informational, so a
+     * module can label its own capabilities honestly.
+     */
+    metadata: {
+      contract: 'fdc3.contextMetadata';
+      version: '3.0-subset';
+      source: true;
+      trace: true;
+    };
+    /** Metadata for the current contexts, when the host has it. */
+    currentContextsMetadata: Record<string, ContextMetadata>;
   };
   /** Present only when the manifest declares `ticker.read`. */
   ticker?: TickerPublicState;
@@ -102,6 +194,7 @@ export type HostEventName =
   | 'telemetry.status'
   | 'context'
   | 'intent'
+  | 'context-cleared'
   | 'theme'
   | 'investigation'
   | 'config'
@@ -166,6 +259,8 @@ export interface TelemetryBatch {
 export interface RaiseIntentParams {
   intent: string;
   context: Context;
+  /** FDC3 3.0 app-provided metadata, forwarded with the intent. */
+  metadata?: AppProvidableContextMetadata;
 }
 
 export interface TimeRangeParams {
@@ -245,7 +340,21 @@ export function parseModuleMessage(
       if (!isRecord(context) || typeof context['type'] !== 'string') {
         return { ok: false, error: 'context message requires an FDC3 context object' };
       }
-      return { ok: true, message: { v: 1, kind: 'context', context: context as Context } };
+      const metadata = raw['metadata'];
+      if (metadata !== undefined && (!isRecord(metadata) || Array.isArray(metadata))) {
+        return { ok: false, error: 'context.metadata must be an object' };
+      }
+      return {
+        ok: true,
+        message: {
+          v: 1,
+          kind: 'context',
+          context: context as Context,
+          ...(metadata !== undefined
+            ? { metadata: metadata as AppProvidableContextMetadata }
+            : {}),
+        },
+      };
     }
     case 'event': {
       const event = raw['event'];
@@ -262,7 +371,16 @@ export function parseModuleMessage(
   }
 }
 
+/** Host URL for a package-relative asset declared in `integrity.files`. */
+export function extensionAssetUrl(id: string, version: string, path: string): string {
+  const encodedPath = path
+    .split('/')
+    .map((segment) => encodeURIComponent(segment))
+    .join('/');
+  return `/lattice/extensions/${encodeURIComponent(id)}/${encodeURIComponent(version)}/${encodedPath}`;
+}
+
 /** Host frame URL for an installed extension version. */
 export function extensionEntryUrl(id: string, version: string, entry: string): string {
-  return `/lattice/extensions/${encodeURIComponent(id)}/${encodeURIComponent(version)}/${entry}`;
+  return extensionAssetUrl(id, version, entry);
 }
