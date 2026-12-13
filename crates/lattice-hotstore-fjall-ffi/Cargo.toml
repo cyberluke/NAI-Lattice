@@ -1,0 +1,20 @@
+[package]
+name = "nai-lattice-hotstore-fjall-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+description = "Thin hardened C ABI cdylib exposing Fjall SingleWriterTxDatabase (FjallTxStore) for bun:ffi."
+
+[lib]
+name = "nai_lattice_fjall_ffi"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+nai-lattice-hotstore = { path = "../lattice-hotstore", version = "0.1.44" }
+nai-lattice-hotstore-fjall = { path = "../lattice-hotstore-fjall", version = "0.1.44" }
+
+[dev-dependencies]
+tempfile = "3"

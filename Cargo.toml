@@ -4,11 +4,13 @@ members = [
   "crates/lattice-core",
   "crates/lattice-protocol",
   "crates/lattice-ledger",
+  "crates/lattice-guard",
   "crates/lattice-cas",
   "crates/lattice-aaf",
   "crates/lattice-hotstore",
   "crates/lattice-hotstore-surrealkv",
   "crates/lattice-hotstore-fjall",
+  "crates/lattice-hotstore-fjall-ffi",
   "crates/lattice-lakehouse",
   "crates/lattice-search",
   "crates/lattice-vector",
@@ -32,13 +34,13 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.7"
+version = "0.1.44"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/cyberluke/NAI-Lattice"
 homepage = "https://github.com/cyberluke/NAI-Lattice"
 keywords = ["nai", "lattice", "event-sourcing", "cqrs", "observability"]
-rust-version = "1.99"
+rust-version = "1.98"
 
 [workspace.dependencies]
 # ── canonical ledger / identity ────────────────────────────────────────────
