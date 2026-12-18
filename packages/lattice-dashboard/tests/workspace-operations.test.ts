@@ -24,7 +24,7 @@ describe('workspace operation state machine', () => {
     expect(model.groups['group-float']).toBeUndefined();
     expect(model.panels['lusi']?.groupId).toBe('group-bottom');
     expect(model.panels['lusi']?.iframeId).toBe('iframe-lusi');
-    expect(model.panels['beehive']?.iframeId).toBe('iframe-beehive');
+    expect(model.panels['hive']?.iframeId).toBe('iframe-hive');
     expect(model.panels['pulse']?.iframeId).toBe('iframe-pulse');
   });
 

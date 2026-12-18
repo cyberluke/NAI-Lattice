@@ -23,8 +23,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Condvar, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -53,6 +53,15 @@ static ACTIVE_STREAMS: AtomicUsize = AtomicUsize::new(0);
 static CACHE: OnceLock<Mutex<ResponseCache>> = OnceLock::new();
 static CONFIG: OnceLock<Result<SignalConfig, String>> = OnceLock::new();
 static RENDERER_PIN: OnceLock<Result<RendererPin, String>> = OnceLock::new();
+/// Newest newswire module observed on the real `search/stream` NDJSON. The
+/// widget fabric reads this cache only; the toolbar never triggers a remote
+/// SIGNAL call. `(fetched_at_ms, headlines)`.
+static LAST_NEWSWIRE: OnceLock<Mutex<Option<(u64, Vec<String>)>>> = OnceLock::new();
+static BACKGROUND_SYNC_STARTED: AtomicBool = AtomicBool::new(false);
+static SYNC_TRIGGER: LazyLock<(Mutex<bool>, Condvar)> =
+    LazyLock::new(|| (Mutex::new(false), Condvar::new()));
+const NEWSWIRE_STALE_MS: u64 = 5 * 60 * 1000;
+const MAX_NEWSWIRE_HEADLINES: usize = 24;
 
 // ===========================================================================
 // Configuration
@@ -312,6 +321,11 @@ impl SignalConfig {
             Endpoint::MeshRelation => 3,
             Endpoint::MeshDocument => 10,
             Endpoint::MeshObservations => 5,
+            Endpoint::FinanceNews => 2,
+            Endpoint::FinanceMarketSnapshot => 1,
+            Endpoint::FinanceMarketBars => 3,
+            Endpoint::FinanceInstrumentsResolve => 10,
+            Endpoint::FinanceProviders => 5,
             Endpoint::SearchStream => return Duration::ZERO,
         };
         self.cache_ttl.saturating_mul(multiplier)
@@ -387,6 +401,11 @@ pub(crate) enum Endpoint {
     MeshRelation,
     MeshDocument,
     MeshObservations,
+    FinanceNews,
+    FinanceMarketSnapshot,
+    FinanceMarketBars,
+    FinanceInstrumentsResolve,
+    FinanceProviders,
 }
 
 impl Endpoint {
@@ -404,6 +423,11 @@ impl Endpoint {
             "mesh/relation" => Some(Self::MeshRelation),
             "mesh/document" => Some(Self::MeshDocument),
             "mesh/observations" => Some(Self::MeshObservations),
+            "finance/news" => Some(Self::FinanceNews),
+            "finance/market/snapshot" => Some(Self::FinanceMarketSnapshot),
+            "finance/market/bars" => Some(Self::FinanceMarketBars),
+            "finance/instruments/resolve" => Some(Self::FinanceInstrumentsResolve),
+            "finance/providers" => Some(Self::FinanceProviders),
             _ => None,
         }
     }
@@ -422,6 +446,11 @@ impl Endpoint {
             Self::MeshRelation => "mesh/relation",
             Self::MeshDocument => "mesh/document",
             Self::MeshObservations => "mesh/observations",
+            Self::FinanceNews => "finance/news",
+            Self::FinanceMarketSnapshot => "finance/market/snapshot",
+            Self::FinanceMarketBars => "finance/market/bars",
+            Self::FinanceInstrumentsResolve => "finance/instruments/resolve",
+            Self::FinanceProviders => "finance/providers",
         }
     }
 
@@ -439,14 +468,27 @@ impl Endpoint {
             Self::MeshRelation => "/api/mesh/relation",
             Self::MeshDocument => "/api/mesh/document",
             Self::MeshObservations => "/api/mesh/observations",
+            Self::FinanceNews => "/api/finance/v1/news",
+            Self::FinanceMarketSnapshot => "/api/finance/v1/market/snapshot",
+            Self::FinanceMarketBars => "/api/finance/v1/market/bars",
+            Self::FinanceInstrumentsResolve => "/api/finance/v1/instruments/resolve",
+            Self::FinanceProviders => "/api/finance/v1/providers",
         }
     }
 
     fn requires_query(self) -> bool {
         matches!(
             self,
-            Self::Search | Self::SearchStream | Self::Mesh | Self::MeshField | Self::MeshConnections
-                | Self::MeshAnalytics | Self::MeshRelation | Self::MeshDocument | Self::MeshObservations
+            Self::Search
+                | Self::SearchStream
+                | Self::Mesh
+                | Self::MeshField
+                | Self::MeshConnections
+                | Self::MeshAnalytics
+                | Self::MeshRelation
+                | Self::MeshDocument
+                | Self::MeshObservations
+                | Self::FinanceInstrumentsResolve
         )
     }
 
@@ -486,6 +528,27 @@ impl Endpoint {
                         | "compare" | "operation" | "control"
                 )
             }
+            Self::FinanceNews => matches!(
+                key,
+                "ticker"
+                    | "q"
+                    | "lang"
+                    | "limit"
+                    | "cursor"
+                    | "sector"
+                    | "macro"
+                    | "since"
+                    | "until"
+                    | "refresh"
+                    | "originLang"
+            ),
+            Self::FinanceMarketSnapshot => matches!(key, "symbols" | "feed"),
+            Self::FinanceMarketBars => matches!(
+                key,
+                "symbols" | "timeframe" | "start" | "end" | "limit" | "feed" | "pageToken"
+            ),
+            Self::FinanceInstrumentsResolve => matches!(key, "q" | "exchange" | "isin" | "lei"),
+            Self::FinanceProviders => false,
         }
     }
 }
@@ -613,6 +676,65 @@ impl SignalParams {
                         || !value
                             .bytes()
                             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.')
+                    {
+                        return Err(format!("{key} is invalid"));
+                    }
+                }
+                "ticker" => {
+                    let chars = value.chars().count();
+                    if chars == 0 || chars > 32 {
+                        return Err("ticker must have 1 to 32 characters".to_string());
+                    }
+                    if !value
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_')
+                    {
+                        return Err("ticker contains unsupported characters".to_string());
+                    }
+                }
+                "symbols" => {
+                    let chars = value.chars().count();
+                    if chars == 0 || chars > 512 {
+                        return Err("symbols must have 1 to 512 characters".to_string());
+                    }
+                    if !value
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b',' || b == b'.' || b == b'-' || b == b'_')
+                    {
+                        return Err("symbols contains unsupported characters".to_string());
+                    }
+                }
+                "timeframe" => {
+                    if value.is_empty()
+                        || value.len() > 16
+                        || !value.bytes().all(|b| b.is_ascii_alphanumeric())
+                    {
+                        return Err("timeframe is invalid".to_string());
+                    }
+                }
+                "limit" => {
+                    let parsed = value
+                        .parse::<u32>()
+                        .map_err(|_| "limit must be an integer".to_string())?;
+                    if !(1..=100).contains(&parsed) {
+                        return Err("limit must be between 1 and 100".to_string());
+                    }
+                }
+                "feed" => {
+                    if value != "iex" && value != "delayed_sip" && value != "sip" {
+                        return Err("feed must be iex, delayed_sip, or sip".to_string());
+                    }
+                }
+                "macro" => {
+                    if value != "0" && value != "1" {
+                        return Err("macro must be 0 or 1".to_string());
+                    }
+                }
+                "cursor" | "pageToken" | "sector" | "start" | "end" | "since" | "until"
+                | "exchange" | "isin" | "lei" | "originLang" | "refresh" => {
+                    if value.is_empty()
+                        || value.len() > 128
+                        || value.chars().any(|ch| ch == '\0' || ch == '\r' || ch == '\n')
                     {
                         return Err(format!("{key} is invalid"));
                     }
@@ -765,6 +887,283 @@ impl ResponseCache {
 
 fn cache() -> &'static Mutex<ResponseCache> {
     CACHE.get_or_init(|| Mutex::new(ResponseCache::default()))
+}
+
+fn newswire_cache() -> &'static Mutex<Option<(u64, Vec<String>)>> {
+    LAST_NEWSWIRE.get_or_init(|| Mutex::new(None))
+}
+
+/// Extracts bounded headline strings from a SIGNAL news module. The upstream
+/// module is either an array or `{items:[...]}`; only string titles are used,
+/// and duplicates are removed. This is display text, never evidence.
+fn extract_news_titles(value: &Value, limit: usize) -> Vec<String> {
+    let module = value
+        .pointer("/modules/news")
+        .or_else(|| value.get("module"))
+        .unwrap_or(value);
+    let items: Vec<&Value> = if let Some(array) = module.as_array() {
+        array.iter().collect()
+    } else if let Some(array) = module.get("items").and_then(Value::as_array) {
+        array.iter().collect()
+    } else {
+        Vec::new()
+    };
+    let mut titles: Vec<String> = Vec::new();
+    for item in items {
+        let title = item
+            .get("title")
+            .and_then(Value::as_str)
+            .or_else(|| item.get("headline").and_then(Value::as_str))
+            .or_else(|| item.get("name").and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|text| !text.is_empty());
+        let Some(title) = title else { continue };
+        let bounded: String = title.chars().take(180).collect();
+        if !titles.iter().any(|existing| existing == &bounded) {
+            titles.push(bounded);
+        }
+        if titles.len() >= limit {
+            break;
+        }
+    }
+    titles
+}
+
+fn newswire_cache_path() -> Option<std::path::PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|local| {
+        std::path::PathBuf::from(local)
+            .join("NAI")
+            .join("Lattice")
+            .join("v1")
+            .join("cache")
+            .join("newswire.json")
+    })
+}
+
+fn hydrate_newswire_cache_from_disk() {
+    let Some(path) = newswire_cache_path() else { return };
+    let Ok(bytes) = std::fs::read(&path) else { return };
+    let Ok(val) = serde_json::from_slice::<Value>(&bytes) else { return };
+    let fetched_at = val.get("fetchedAtUnixMs").and_then(Value::as_u64).unwrap_or(0);
+    let Some(raw_items) = val.get("headlines").and_then(Value::as_array) else { return };
+    let titles: Vec<String> = raw_items
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    if !titles.is_empty() {
+        if let Ok(mut cache) = newswire_cache().lock() {
+            if cache.is_none() {
+                *cache = Some((fetched_at, titles));
+            }
+        }
+    }
+}
+
+fn persist_newswire_cache_to_disk(fetched_at: u64, headlines: &[String]) {
+    let Some(path) = newswire_cache_path() else { return };
+    let Some(parent) = path.parent() else { return };
+    let _ = std::fs::create_dir_all(parent);
+    let data = json!({
+        "schema": "nai.signal.newswire.cache.v1",
+        "fetchedAtUnixMs": fetched_at,
+        "headlines": headlines,
+    });
+    let Ok(serialized) = serde_json::to_vec_pretty(&data) else { return };
+    let tmp = path.with_extension("tmp");
+    if std::fs::write(&tmp, &serialized).is_ok() {
+        let _ = std::fs::rename(tmp, path);
+    }
+}
+
+pub(crate) fn trigger_newswire_sync() {
+    let (lock, cvar) = &*SYNC_TRIGGER;
+    if let Ok(mut flag) = lock.try_lock() {
+        if !*flag {
+            *flag = true;
+            cvar.notify_all();
+        }
+    }
+}
+
+pub(crate) fn start_background_newswire_sync() {
+    if BACKGROUND_SYNC_STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    hydrate_newswire_cache_from_disk();
+
+    let _ = std::thread::Builder::new()
+        .name("signal-newswire-sync".to_string())
+        .spawn(move || {
+            let (lock, cvar) = &*SYNC_TRIGGER;
+            loop {
+                let now = now_ms();
+                let need_fetch = {
+                    if let Ok(cache) = newswire_cache().lock() {
+                        cache.as_ref().map_or(true, |(at, titles)| {
+                            titles.is_empty() || now.saturating_sub(*at) > 10 * 60 * 1000
+                        })
+                    } else {
+                        false
+                    }
+                };
+
+                if need_fetch {
+                    fetch_remote_newswire_sync();
+                }
+
+                if let Ok(mut guard) = lock.lock() {
+                    if !*guard {
+                        let (res, _) = cvar
+                            .wait_timeout(guard, Duration::from_secs(600))
+                            .unwrap_or_else(|e| e.into_inner());
+                        guard = res;
+                    }
+                    *guard = false;
+                }
+            }
+        });
+}
+
+fn fetch_remote_newswire_sync() {
+    let Ok(config) = service() else { return };
+    let agent = http_agent();
+    let finance_url = format!(
+        "{}/api/finance/v1/news?macro=1&limit=25",
+        config.base.as_str().trim_end_matches('/')
+    );
+    if let Ok(url) = Url::parse(&finance_url) {
+        let mut req = agent.get(url.as_str()).timeout(Duration::from_secs(4));
+        if let Some(token) = config.token.as_deref() {
+            req = req.set("Authorization", &format!("Bearer {token}"));
+        }
+        if let Ok(resp) = req.call() {
+            if resp.status() == 200 {
+                let mut reader = resp.into_reader();
+                if let Ok(body) = read_bounded(&mut reader, 2 * 1024 * 1024) {
+                    if let Ok(val) = serde_json::from_slice::<Value>(&body) {
+                        record_newswire_module(&val);
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    let search_url = format!(
+        "{}/api/search?q=technology+financial+markets&lang=en",
+        config.base.as_str().trim_end_matches('/')
+    );
+    if let Ok(url) = Url::parse(&search_url) {
+        let mut req = agent.get(url.as_str()).timeout(Duration::from_secs(4));
+        if let Some(token) = config.token.as_deref() {
+            req = req.set("Authorization", &format!("Bearer {token}"));
+        }
+        if let Ok(resp) = req.call() {
+            if resp.status() == 200 {
+                let mut reader = resp.into_reader();
+                if let Ok(body) = read_bounded(&mut reader, 2 * 1024 * 1024) {
+                    if let Ok(val) = serde_json::from_slice::<Value>(&body) {
+                        record_newswire_module(&val);
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn record_newswire_module(module: &Value) {
+    let fresh_titles = extract_news_titles(module, MAX_NEWSWIRE_HEADLINES);
+    if fresh_titles.is_empty() {
+        return;
+    }
+    if let Ok(mut cache) = newswire_cache().lock() {
+        let mut merged = fresh_titles;
+        if let Some((_, old_titles)) = cache.as_ref() {
+            for old in old_titles {
+                if !merged.iter().any(|t| t == old) {
+                    merged.push(old.clone());
+                }
+                if merged.len() >= MAX_NEWSWIRE_HEADLINES {
+                    break;
+                }
+            }
+        }
+        let now = now_ms();
+        *cache = Some((now, merged.clone()));
+        persist_newswire_cache_to_disk(now, &merged);
+    }
+}
+
+/// Newest cached newswire headlines for the widget fabric. Never blocks:
+/// it returns the latest memory/disk cached headlines and triggers an async
+/// background sync if headlines are missing or stale (>5 min).
+pub(crate) fn cached_newswire_headlines(limit: usize) -> Option<(Vec<String>, u64, bool)> {
+    let limit = limit.clamp(1, MAX_NEWSWIRE_HEADLINES);
+    let now = now_ms();
+
+    let need_sync = {
+        if let Ok(cache) = newswire_cache().lock() {
+            cache
+                .as_ref()
+                .map_or(true, |(at, titles)| titles.is_empty() || now.saturating_sub(*at) > NEWSWIRE_STALE_MS)
+        } else {
+            false
+        }
+    };
+    if need_sync {
+        trigger_newswire_sync();
+    }
+
+    if let Ok(cache) = newswire_cache().lock() {
+        if let Some((fetched_at, titles)) = cache.as_ref() {
+            if !titles.is_empty() {
+                let mut bounded = titles.clone();
+                bounded.truncate(limit);
+                return Some((bounded, *fetched_at, now.saturating_sub(*fetched_at) > NEWSWIRE_STALE_MS));
+            }
+        }
+    }
+    hydrate_newswire_cache_from_disk();
+    if let Ok(cache) = newswire_cache().lock() {
+        if let Some((fetched_at, titles)) = cache.as_ref() {
+            if !titles.is_empty() {
+                let mut bounded = titles.clone();
+                bounded.truncate(limit);
+                return Some((bounded, *fetched_at, now.saturating_sub(*fetched_at) > NEWSWIRE_STALE_MS));
+            }
+        }
+    }
+    let mut newest: Option<(u64, Vec<String>)> = None;
+    if let Ok(cache) = cache().lock() {
+        for (key, entry) in &cache.entries {
+            if !key.contains("|search|") && !key.contains("|finance/news|") {
+                continue;
+            }
+            if newest
+                .as_ref()
+                .is_some_and(|(fetched_at, _)| entry.fetched_at_ms <= *fetched_at)
+            {
+                continue;
+            }
+            let Ok(value) = serde_json::from_slice::<Value>(&entry.body) else {
+                continue;
+            };
+            let titles = extract_news_titles(&value, limit);
+            if !titles.is_empty() {
+                newest = Some((entry.fetched_at_ms, titles));
+            }
+        }
+    }
+    newest.map(|(fetched_at, titles)| {
+        (
+            titles,
+            fetched_at,
+            now.saturating_sub(fetched_at) > NEWSWIRE_STALE_MS,
+        )
+    })
 }
 
 fn http_agent() -> ureq::Agent {
@@ -1250,20 +1649,26 @@ fn cache_key(config: &SignalConfig, endpoint: Endpoint, url: &Url) -> String {
 /// Serve `/lattice/api/signal/...`, the pinned renderer assets, and the two
 /// exact vendor module paths the released Three.js renderer imports.
 /// Returns `false` when the path is outside this module's namespace.
-pub(crate) fn serve<W: Write>(w: &mut W, method: &str, request_path: &str, body: &[u8]) -> bool {
+pub(crate) fn serve<W: Write>(
+    w: &mut W,
+    method: &str,
+    request_path: &str,
+    body: &[u8],
+    renderer_origin: &str,
+) -> bool {
     if let Some(vendor) = pinned_vendor_name(request_path) {
-        serve_renderer_file(w, vendor);
+        serve_renderer_file(w, vendor, renderer_origin);
         return true;
     }
     let Some((path_only, raw_query)) = request_path.split_once('?') else {
         if request_path.starts_with("/lattice/api/signal") {
-            serve_with_query(w, method, request_path, "", body);
+            serve_with_query(w, method, request_path, "", body, renderer_origin);
             return true;
         }
         return false;
     };
     if path_only.starts_with("/lattice/api/signal") {
-        serve_with_query(w, method, path_only, raw_query, body);
+        serve_with_query(w, method, path_only, raw_query, body, renderer_origin);
         return true;
     }
     false
@@ -1275,6 +1680,7 @@ fn serve_with_query<W: Write>(
     path: &str,
     raw_query: &str,
     body: &[u8],
+    renderer_origin: &str,
 ) {
     let Some(rest) = path.strip_prefix("/lattice/api/signal/") else {
         not_found(w, 404, "signal namespace requires a route");
@@ -1322,7 +1728,7 @@ fn serve_with_query<W: Write>(
         return;
     }
     if let Some(name) = rest.strip_prefix("renderer/") {
-        serve_renderer_file(w, name);
+        serve_renderer_file(w, name, renderer_origin);
         return;
     }
     if rest == "pins/summary" {
@@ -1529,7 +1935,9 @@ fn handle_status<W: Write>(w: &mut W, raw_query: &str, investigation: Option<&st
             "endpoints": [
                 "health","search","search/stream","discover","trends","mesh",
                 "mesh/field","mesh/connections","mesh/analytics",
-                "mesh/relation","mesh/document","mesh/observations"
+                "mesh/relation","mesh/document","mesh/observations",
+                "finance/news","finance/market/snapshot","finance/market/bars",
+                "finance/instruments/resolve","finance/providers"
             ],
             "pinnedEvidence": {
                 "directoryConfigured": pins_root().is_some(),
@@ -1628,6 +2036,11 @@ fn handle_json<W: Write>(
         Ok(fetched) => {
             let fetched_at = now_ms();
             let ttl = config.endpoint_cache_ttl(endpoint);
+            if endpoint == Endpoint::FinanceNews {
+                if let Ok(value) = serde_json::from_slice::<Value>(&fetched.body) {
+                    record_newswire_module(&value);
+                }
+            }
             if config.cacheable(endpoint) && !ttl.is_zero() {
                 if let Ok(mut cache) = cache().lock() {
                     cache.put(
@@ -1961,6 +2374,14 @@ Connection: close
                 modules += 1;
                 if let Some(module) = event.get("module") {
                     merge_evidence_refs(&mut stream_refs, extract_evidence_refs(module));
+                    let key = event
+                        .get("key")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    if key.contains("news") {
+                        record_newswire_module(module);
+                    }
                 }
             }
             Some("done") => {
@@ -2499,6 +2920,7 @@ fn pinned_vendor_name(request_path: &str) -> Option<&'static str> {
     let path = request_path.split('?').next().unwrap_or(request_path);
     match path {
         "/vendor/three.module.js" => Some("vendor/three.module.js"),
+        "/vendor/three.core.js" => Some("vendor/three.core.js"),
         "/vendor/RoundedBoxGeometry.js" => Some("vendor/RoundedBoxGeometry.js"),
         _ => None,
     }
@@ -2524,7 +2946,7 @@ fn renderer_cache_path(pin: &RendererPin, name: &str) -> Option<std::path::PathB
     )
 }
 
-fn serve_renderer_file<W: Write>(w: &mut W, name: &str) {
+fn serve_renderer_file<W: Write>(w: &mut W, name: &str, renderer_origin: &str) {
     let pin = match renderer_pin() {
         Ok(pin) => pin,
         Err(error) => {
@@ -2541,7 +2963,7 @@ fn serve_renderer_file<W: Write>(w: &mut W, name: &str) {
     if let Some(cache_path) = renderer_cache_path(pin, name) {
         if let Ok(bytes) = std::fs::read(&cache_path) {
             if bytes.len() as u64 == file.bytes && sha256_hex(&bytes) == file.sha256 {
-                write_renderer_asset(w, name, &bytes, true);
+                write_renderer_asset(w, name, &bytes, true, renderer_origin);
                 return;
             }
         }
@@ -2621,10 +3043,39 @@ fn serve_renderer_file<W: Write>(w: &mut W, name: &str) {
         }
         let _ = write_private_file(&cache_path, &bytes);
     }
-    write_renderer_asset(w, name, &bytes, false);
+    write_renderer_asset(w, name, &bytes, false, renderer_origin);
 }
 
-fn write_renderer_asset<W: Write>(w: &mut W, name: &str, bytes: &[u8], cached: bool) {
+/// The released peer-field bundle is a classic script loaded into an opaque
+/// sandboxed extension frame. A root-relative dynamic import cannot resolve
+/// against an opaque document base, so the host rewrites only the two pinned
+/// vendor specifiers to the trusted loopback origin. The original pinned bytes
+/// remain the integrity source; this is a transport adaptation, never a
+/// re-signed or re-vendored renderer.
+fn renderer_response_body(name: &str, bytes: &[u8], renderer_origin: &str) -> Vec<u8> {
+    if !name.ends_with(".js") || renderer_origin.is_empty() {
+        return bytes.to_vec();
+    }
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return bytes.to_vec();
+    };
+    let origin = renderer_origin.trim_end_matches('/');
+    let mut body = text.to_string();
+    for path in ["/vendor/three.module.js", "/vendor/RoundedBoxGeometry.js"] {
+        let absolute = format!("{origin}{path}");
+        body = body.replace(&format!("'{path}'"), &format!("'{absolute}'"));
+        body = body.replace(&format!("\"{path}\""), &format!("\"{absolute}\""));
+    }
+    body.into_bytes()
+}
+
+fn write_renderer_asset<W: Write>(
+    w: &mut W,
+    name: &str,
+    bytes: &[u8],
+    cached: bool,
+    renderer_origin: &str,
+) {
     let content_type = if name.ends_with(".css") {
         "text/css; charset=utf-8"
     } else if name.ends_with(".js") {
@@ -2632,11 +3083,19 @@ fn write_renderer_asset<W: Write>(w: &mut W, name: &str, bytes: &[u8], cached: b
     } else {
         "application/octet-stream"
     };
+    let body = renderer_response_body(name, bytes, renderer_origin);
+    let cache_control = if name.ends_with(".js") {
+        // A renderer repair must not be hidden by a previously cached
+        // cross-origin script. Revalidate on every extension frame launch.
+        "private, no-cache"
+    } else {
+        "private, max-age=86400"
+    };
     let head = format!(
         "HTTP/1.1 200 OK
 Content-Type: {content_type}
 Content-Length: {}
-Cache-Control: private, max-age=86400
+Cache-Control: {cache_control}
 X-Content-Type-Options: nosniff
 Referrer-Policy: no-referrer
 Cross-Origin-Resource-Policy: cross-origin
@@ -2645,11 +3104,11 @@ X-NAI-Signal-Cache: {}
 Connection: close
 
 ",
-        bytes.len(),
+        body.len(),
         if cached { "hit" } else { "miss" }
     );
     let _ = w.write_all(head.as_bytes());
-    let _ = w.write_all(bytes);
+    let _ = w.write_all(&body);
 }
 
 // ===========================================================================
@@ -2796,11 +3255,25 @@ mod tests {
     #[test]
     fn endpoint_allowlist_is_exact() {
         assert_eq!(Endpoint::from_route("mesh/field"), Some(Endpoint::MeshField));
+        assert_eq!(
+            Endpoint::from_route("finance/market/snapshot"),
+            Some(Endpoint::FinanceMarketSnapshot)
+        );
+        assert_eq!(
+            Endpoint::from_route("finance/news"),
+            Some(Endpoint::FinanceNews)
+        );
+        assert_eq!(
+            Endpoint::from_route("finance/instruments/resolve"),
+            Some(Endpoint::FinanceInstrumentsResolve)
+        );
         assert_eq!(Endpoint::from_route("../../etc/passwd"), None);
         assert_eq!(Endpoint::from_route("search/stream/extra"), None);
         assert!(!Endpoint::Health.allows("q"));
         assert!(Endpoint::MeshDocument.allows("id"));
         assert!(!Endpoint::MeshDocument.allows("url"));
+        assert!(Endpoint::FinanceMarketSnapshot.allows("symbols"));
+        assert!(!Endpoint::FinanceMarketSnapshot.allows("id"));
     }
 
     #[test]
@@ -2808,6 +3281,20 @@ mod tests {
         let config = test_config();
         assert!(SignalParams::parse(Endpoint::Search, "", &config, None).is_err());
         assert!(SignalParams::parse(Endpoint::Search, "q=apple&lang=en", &config, None).is_ok());
+        assert!(SignalParams::parse(
+            Endpoint::FinanceMarketSnapshot,
+            "symbols=NVDA,AAPL",
+            &config,
+            None
+        )
+        .is_ok());
+        assert!(SignalParams::parse(
+            Endpoint::FinanceNews,
+            "ticker=NVDA&limit=10",
+            &config,
+            None
+        )
+        .is_ok());
         assert!(SignalParams::parse(
             Endpoint::MeshField,
             "q=apple&snapshot=nothex",
@@ -2882,6 +3369,7 @@ mod tests {
         assert!(pin.files.contains_key("peer-field-c3.js"));
         assert!(pin.files.contains_key("peer-mesh.js"));
         assert!(pin.files.contains_key("vendor/three.module.js"));
+        assert!(pin.files.contains_key("vendor/three.core.js"));
         assert!(pin.files.contains_key("vendor/RoundedBoxGeometry.js"));
         for (name, file) in &pin.files {
             assert!(is_sha256_hex(&file.sha256), "{name}");
@@ -2894,6 +3382,10 @@ mod tests {
         assert_eq!(
             pinned_vendor_name("/vendor/three.module.js"),
             Some("vendor/three.module.js")
+        );
+        assert_eq!(
+            pinned_vendor_name("/vendor/three.core.js?x=1"),
+            Some("vendor/three.core.js")
         );
         assert_eq!(
             pinned_vendor_name("/vendor/RoundedBoxGeometry.js?x=1"),
@@ -2983,12 +3475,37 @@ mod tests {
     #[test]
     fn renderer_asset_headers_allow_opaque_origin_module_imports() {
         let mut response = Vec::new();
-        write_renderer_asset(&mut response, "peer-field-c3.js", b"export {};", false);
+        write_renderer_asset(
+            &mut response,
+            "peer-field-c3.js",
+            b"export {};",
+            false,
+            "http://127.0.0.1:8787",
+        );
         let text = String::from_utf8(response).unwrap();
         assert!(text.contains("Access-Control-Allow-Origin: *"), "{text}");
         assert!(text.contains("Cross-Origin-Resource-Policy: cross-origin"), "{text}");
         assert!(text.contains("Content-Type: text/javascript; charset=utf-8"), "{text}");
+        assert!(text.contains("Cache-Control: private, no-cache"), "{text}");
         assert!(text.contains("X-NAI-Signal-Cache: miss"), "{text}");
+    }
+
+    #[test]
+    fn opaque_renderer_imports_are_rewritten_to_the_trusted_origin() {
+        let source = b"const THREE = await import('/vendor/three.module.js');\nconst geo = await import(\"/vendor/RoundedBoxGeometry.js\");";
+        let body = renderer_response_body(
+            "peer-field-c3.js",
+            source,
+            "http://127.0.0.1:8787",
+        );
+        let text = String::from_utf8(body).unwrap();
+        assert!(text.contains("await import('http://127.0.0.1:8787/vendor/three.module.js')"), "{text}");
+        assert!(
+            text.contains("await import(\"http://127.0.0.1:8787/vendor/RoundedBoxGeometry.js\")"),
+            "{text}"
+        );
+        assert!(!text.contains("import('/vendor/"), "{text}");
+        assert!(!text.contains("import(\"/vendor/"), "{text}");
     }
 
     #[test]

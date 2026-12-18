@@ -213,8 +213,14 @@ impl SurrealKvHotStore {
                         }
                     };
                     let tree = rt.block_on(async move {
+                        let memtable_bytes = configured_hot_memtable_bytes();
                         TreeBuilder::new()
                             .with_path(path)
+                            .with_max_memtable_size(memtable_bytes)
+                            .with_block_cache_capacity(16 * 1024 * 1024)
+                            .with_memtable_stall_threshold(4)
+                            .with_l0_stall_threshold(20)
+                            .with_flush_on_close(true)
                             .build_async()
                             .await
                             .map_err(|e| format!("{e}"))
@@ -477,6 +483,22 @@ impl HotStore for SurrealKvHotStore {
         // subsequent crash cannot lose an acknowledged batch.
         self.on_worker(|tree| async move { tree.flush_wal(true) })
     }
+
+    fn compact_all(&self) -> Result<(), HotStoreError> {
+        self.on_worker(|tree| async move {
+            tree.compact_range(None, None, &surrealkv::CompactRangeOptions::default())
+        })
+    }
+}
+
+fn configured_hot_memtable_bytes() -> usize {
+    const DEFAULT_MB: usize = 16;
+    let mb = std::env::var("NAI_LATTICE_HOT_MEMTABLE_MB")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|&v| (4..=128).contains(&v))
+        .unwrap_or(DEFAULT_MB);
+    mb * 1024 * 1024
 }
 
 /// Compute the exclusive upper bound for `[prefix .. prefix+1)` scanning.

@@ -8,10 +8,14 @@
  */
 
 import { computed, ref, shallowRef, type ComputedRef } from 'vue';
-import { MODULE_TITLES, MODULE_TYPES, type ModuleType } from '../workspace/schema';
+import { pushHostWorkspaceState } from '../workspace/host-state';
+import { MODULE_TYPES, type ModuleType } from '../workspace/schema';
+import { MODULE_MANIFESTS } from '../modules/manifests';
+import type { ModuleToolbarSpec, ModuleToolbarWidget } from '../modules/spec';
 import { LATTICE_VERSION } from '../version';
 import type { DirectoryApp } from './contracts';
 import { LATTICE_CONTEXTS, LATTICE_INTENTS } from './contracts';
+import { firstPartyBrandOverride, type FirstPartyArtworkLayout } from './first-party-branding';
 import {
   compareSemver,
   defaultModuleConfig,
@@ -37,6 +41,9 @@ export interface BuiltinModuleDescriptor {
   moduleType: ModuleType;
   intents: string[];
   contexts: { publishes: string[]; subscribes: string[] };
+  /** Declarative toolbar projection owned by the module manifest. */
+  toolbar?: ModuleToolbarSpec;
+  widgets?: ModuleToolbarWidget[];
 }
 
 export interface ExtensionIntegrityState {
@@ -106,6 +113,8 @@ export interface ExtensionModuleDescriptor {
   loadable: boolean;
   unavailableReason: string | null;
   configDefaults: Record<string, unknown>;
+  artworkOverrideUrl: string | null;
+  artworkLayoutOverride: FirstPartyArtworkLayout | null;
 }
 
 export type CatalogModule = BuiltinModuleDescriptor | ExtensionModuleDescriptor;
@@ -135,33 +144,6 @@ interface HostCatalogModule {
   manifest?: unknown;
 }
 
-const BUILTIN_DESCRIPTIONS: Record<ModuleType, string> = {
-  'log-tail': 'Live bounded observability stream with honest gap reporting.',
-  overview: 'Workspace state, stream health and investigation summary.',
-  traces: 'Request→response correlation and trace focus.',
-  errors: 'Error and warning intelligence over the current window.',
-  discover: 'Server-side historical discovery with facets and paging.',
-  topology: 'Component interaction graph from the shared trace window.',
-  health: 'Runtime, ledger and subsystem health.',
-  storage: 'Retention, pruning and pinned runtime evidence.',
-  components: 'Per-component activity and severity distribution.',
-  host: 'Host, GPU and accelerator telemetry.',
-  'execution-chain': 'Explicit span graph, waterfall and call tree.',
-  'interop-directory':
-    'FINOS FDC3 App Directory discovery with explicit, sandboxed remote launch.',
-  'interop-inspector':
-    'Bounded FDC3 message, intent and trace inspector with redacted payloads.',
-  'remote-app':
-    'Display-only sandboxed web page; no FDC3 messaging or native capability.',
-  'fdc3-app':
-    'Approved FDC3 web app using standard WCP/DACP; no NAI SDK or native capability.',
-  'markets-watchlist': 'Linked instrument watchlist with explicit data provenance.',
-  'markets-chart': 'Instrument chart driven by the standard fdc3.instrument context.',
-  'markets-company': 'Company profile linked to the selected instrument.',
-  'markets-news': 'Financial news for the selected instrument.',
-  'markets-research': 'N-Pilot research handoff and authorized FDC3 intent surface.',
-};
-
 const BUILTIN_INTENTS: Partial<Record<ModuleType, string[]>> = {
   traces: [LATTICE_INTENTS.inspectTrace],
   'execution-chain': [LATTICE_INTENTS.inspectExecutionChain],
@@ -181,6 +163,7 @@ const DEFAULT_CONTEXTS = {
 const BUILTIN_CONTEXTS: Partial<
   Record<ModuleType, { publishes: string[]; subscribes: string[] }>
 > = {
+  'lusi-aiops': { publishes: [], subscribes: [] },
   'interop-directory': { publishes: [], subscribes: [] },
   'interop-inspector': { publishes: [], subscribes: [] },
   'remote-app': { publishes: [], subscribes: [] },
@@ -198,21 +181,33 @@ const BUILTIN_CONTEXTS: Partial<
   },
 };
 
-/** Remote/approved FDC3 apps are launched from the directory, not as blank panels. */
+/**
+ * Remote/approved FDC3 apps are launched from the directory, not as blank
+ * panels. `lusi-aiops` is a legacy builtin renderer retained only so old saved
+ * layouts keep validating; the advertised surface is the signed
+ * `nai.lusi.aiops` extension. WorkspaceDock migrates those panels on load.
+ */
+const HIDDEN_BUILTINS = new Set<ModuleType>(['remote-app', 'fdc3-app', 'lusi-aiops']);
 const BUILTINS: BuiltinModuleDescriptor[] = MODULE_TYPES.filter(
-  (moduleType) => moduleType !== 'remote-app' && moduleType !== 'fdc3-app',
-).map((moduleType) => ({
-  kind: 'builtin',
-  key: `builtin:${moduleType}`,
-  id: `nai.lattice.${moduleType}`,
-  name: MODULE_TITLES[moduleType],
-  description: BUILTIN_DESCRIPTIONS[moduleType],
-  version: LATTICE_VERSION,
-  vendor: { id: 'nanotrik', name: 'NANOTRIK.AI' },
-  moduleType,
-  intents: BUILTIN_INTENTS[moduleType] ?? [],
-  contexts: BUILTIN_CONTEXTS[moduleType] ?? DEFAULT_CONTEXTS,
-}));
+  (moduleType) => !HIDDEN_BUILTINS.has(moduleType),
+).map((moduleType): BuiltinModuleDescriptor => {
+  const manifest = MODULE_MANIFESTS[moduleType];
+  return {
+    kind: 'builtin',
+    key: `builtin:${moduleType}`,
+    id: manifest.id,
+    name: manifest.name,
+    description: manifest.description,
+    version: LATTICE_VERSION,
+    vendor: manifest.vendor,
+    moduleType,
+    intents: BUILTIN_INTENTS[moduleType] ?? [],
+    contexts: BUILTIN_CONTEXTS[moduleType] ?? DEFAULT_CONTEXTS,
+    ...(manifest.toolbar !== undefined
+      ? { toolbar: manifest.toolbar, widgets: manifest.toolbar.widgets }
+      : {}),
+  };
+});
 
 /**
  * The remote app host is a built-in app (so the directory can open a panel via
@@ -373,6 +368,7 @@ function toDescriptor(
   const id = asString(raw.id);
   const version = asString(raw.version);
   const key = moduleKey(id, version);
+  const brand = firstPartyBrandOverride(id);
   const validation = validateManifest(raw.manifest);
   const manifest = validation.ok ? validation.manifest : null;
   const hostLoadable = raw.loadable === true;
@@ -422,10 +418,10 @@ function toDescriptor(
     key,
     id,
     version,
-    name: asString(raw.name) || manifest?.name || id || 'Unnamed extension',
+    name: brand?.name ?? (asString(raw.name) || manifest?.name || id || 'Unnamed extension'),
     vendor,
     product: asString(raw.product) || manifest?.product || '',
-    description: manifest?.description ?? '',
+    description: brand?.description ?? manifest?.description ?? '',
     entryUrl: typeof raw.entryUrl === 'string' ? raw.entryUrl : null,
     manifest,
     validation,
@@ -445,6 +441,8 @@ function toDescriptor(
     loadable: hostLoadable && compatible && validation.ok && enabled,
     unavailableReason,
     configDefaults: manifest !== null ? defaultModuleConfig(manifest) : {},
+    artworkOverrideUrl: brand?.artworkUrl ?? null,
+    artworkLayoutOverride: brand?.layout ?? null,
   };
 }
 
@@ -468,6 +466,8 @@ export class ExtensionCatalog {
   private readonly fetchImpl: typeof fetch | null;
   private generation = 0;
   private timer: ReturnType<typeof setInterval> | null = null;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private coldAttempts = 0;
 
   constructor(options: { fetchImpl?: typeof fetch } = {}) {
     this.fetchImpl =
@@ -488,6 +488,10 @@ export class ExtensionCatalog {
       clearInterval(this.timer);
       this.timer = null;
     }
+    if (this.retryTimer !== null) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
   }
 
   async refresh(): Promise<void> {
@@ -495,6 +499,10 @@ export class ExtensionCatalog {
       this.catalogState.value = 'error';
       this.error.value = 'fetch is unavailable in this runtime';
       return;
+    }
+    if (this.retryTimer !== null) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
     }
     const generation = ++this.generation;
     this.catalogState.value = this.fetchedAt.value === null ? 'loading' : 'ready';
@@ -530,8 +538,22 @@ export class ExtensionCatalog {
       this.catalogState.value = 'ready';
       this.error.value = null;
       this.fetchedAt.value = Date.now();
+      this.coldAttempts = 0;
     } catch (error) {
       if (generation !== this.generation) return;
+      // A just-started host can refuse or abort the first request while it is
+      // binding its control endpoint. Keep the built-in catalog visible and
+      // retry quietly before treating this as a real catalog failure.
+      if (this.fetchedAt.value === null && this.coldAttempts < 2) {
+        this.coldAttempts += 1;
+        this.catalogState.value = 'loading';
+        this.error.value = null;
+        this.retryTimer = setTimeout(() => {
+          this.retryTimer = null;
+          void this.refresh();
+        }, 700 * this.coldAttempts);
+        return;
+      }
       this.catalogState.value = 'error';
       this.error.value = error instanceof Error ? error.message : 'catalog request failed';
     }
@@ -743,12 +765,59 @@ export class ExtensionCatalog {
     this.extensions.value = this.applyLifecycle(current);
   }
 
-  private persist(): void {
-    if (typeof localStorage === 'undefined') return;
-    try {
-      localStorage.setItem(PROFILE_KEY, JSON.stringify(this.profile));
-    } catch {
-      // Profile persistence is best-effort; the in-memory state still applies.
+  private persist(notifyHost = true): void {
+    if (typeof localStorage !== 'undefined') {
+      try {
+        localStorage.setItem(PROFILE_KEY, JSON.stringify(this.profile));
+      } catch {
+        // Profile persistence is best-effort; the in-memory state still applies.
+      }
     }
+    if (notifyHost) {
+      void pushHostWorkspaceState({ extensionProfile: this.profile });
+    }
+  }
+
+  hasLocalProfile(): boolean {
+    if (typeof localStorage === 'undefined') return false;
+    try {
+      return localStorage.getItem(PROFILE_KEY) !== null;
+    } catch {
+      return false;
+    }
+  }
+
+  exportProfile(): ProfileState {
+    return this.profile;
+  }
+
+  hydrateProfileFromHost(raw: unknown): boolean {
+    if (!isRecord(raw) || this.hasLocalProfile()) return false;
+    const active = isRecord(raw['active']) ? raw['active'] : {};
+    const disabled = isRecord(raw['disabled']) ? raw['disabled'] : {};
+    const configs = isRecord(raw['configs']) ? raw['configs'] : {};
+    const safeActive: Record<string, string> = {};
+    for (const [id, version] of Object.entries(active)) {
+      if (typeof version === 'string' && version.length > 0) safeActive[id] = version;
+    }
+    const safeDisabled: Record<string, boolean> = {};
+    for (const [key, value] of Object.entries(disabled)) {
+      if (typeof value === 'boolean') safeDisabled[key] = value;
+    }
+    const safeConfigs: Record<string, Record<string, unknown>> = {};
+    for (const [key, value] of Object.entries(configs)) {
+      if (isRecord(value)) safeConfigs[key] = value as Record<string, unknown>;
+    }
+    if (
+      Object.keys(safeActive).length === 0 &&
+      Object.keys(safeDisabled).length === 0 &&
+      Object.keys(safeConfigs).length === 0
+    ) {
+      return false;
+    }
+    this.profile = { active: safeActive, disabled: safeDisabled, configs: safeConfigs };
+    this.persist(false);
+    this.remap();
+    return true;
   }
 }

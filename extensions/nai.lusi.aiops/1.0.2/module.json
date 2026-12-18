@@ -1,0 +1,68 @@
+{
+  "schema": "nai.module.v1",
+  "id": "nai.lusi.aiops",
+  "name": "LUSI AIOps",
+  "description": "LUSI models/v1 lane readiness, a compact engine summary, grouped diagnosis by cause and a bounded N-Pilot diagnose/plan/apply handoff from real host metrics. Connection and discovery facts stay available behind a disclosure. No provider probing, no cloud calls and no invented readiness.",
+  "version": "1.0.2",
+  "vendor": {
+    "id": "nanotrik",
+    "name": "NANOTRIK.AI"
+  },
+  "publisher": {
+    "vendorId": "nanotrik",
+    "keyId": "nai-lattice-release-2026-11",
+    "algorithm": "ed25519"
+  },
+  "product": "lusi-aiops",
+  "minLatticeVersion": "0.1.31",
+  "entry": "index.html",
+  "themeContract": "nai.theme.v1",
+  "branding": {
+    "tabArtwork": {
+      "default": "branding/tab-artwork.png"
+    }
+  },
+  "minSize": {
+    "width": 420,
+    "height": 320
+  },
+  "capabilities": [
+    "host.metrics.read",
+    "aiops.request"
+  ],
+  "fdc3": {
+    "contexts": {
+      "publishes": [],
+      "subscribes": []
+    },
+    "intents": {
+      "raises": [],
+      "handles": []
+    }
+  },
+  "dataSources": [
+    {
+      "id": "lattice.host-metrics",
+      "required": true,
+      "detail": "Sanitised GET /lattice/api/host-metrics sample including the LUSI models/v1 block"
+    },
+    {
+      "id": "nai.npilot.aiops",
+      "required": false,
+      "detail": "Host-injected N-Pilot AIOps bridge; absence leaves the bounded request copy-only"
+    }
+  ],
+  "lifecycle": {
+    "activation": "lazy"
+  },
+  "integrity": {
+    "algorithm": "sha256",
+    "files": {
+      "app.css": "fa3ccecc90b284c7886f8f4188b5e5aaec65929fbe3a4d56779b73e0e0d33899",
+      "app.js": "e5a104fd0dd746c968d44ca4497e3152626c1d3a81303a0c7e42f311a62d83a1",
+      "branding/tab-artwork.png": "91e4f452ece83530390566cac8783aefb19c61bea96d50c94cfe1a069bbf53a7",
+      "index.html": "3165921fde1e9378c8b2937078222c05c39a1e837b71b51bdcf28857ed280fa9",
+      "sdk.js": "7af300a6cfc74e76acfe5d519c91b0a89d690be91d548d0f3eb46a9c17ceb499"
+    }
+  }
+}

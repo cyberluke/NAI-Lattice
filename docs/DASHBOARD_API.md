@@ -91,6 +91,51 @@ when no audit record exists. An additive `pins` field may appear:
 `{count, versions[, error]}` for runtime versions pinned against pruning. The
 same payload is returned by `runtime.storage.status`.
 
+`attention` (additive, present on hosts that compute the canonical findings
+block; no schema bump):
+
+```json
+"attention": {
+  "schema": 1,
+  "level": "critical",
+  "headline": "Storage over budget",
+  "counts": { "critical": 1, "warning": 0, "notice": 0 },
+  "generatedAt": 1795842720333,
+  "findings": [
+    {
+      "id": "storage.pressure",
+      "severity": "critical",
+      "source": "storage",
+      "title": "Storage over budget",
+      "detail": "1.27 GiB used against the 512 MiB headroom budget (253%); the volume has 5.67 GiB free, below the 20.00 GiB reserve, so the budget is clamped to the 512 MiB floor; no prune audit record exists.",
+      "panel": "storage",
+      "sinceUnixMs": 1795842096119,
+      "observedAtUnixMs": 1795842720333,
+      "evidence": {
+        "pressure": "critical",
+        "usedBytes": 1360496307,
+        "budgetBytes": 536870912,
+        "freeBytes": 6092337152,
+        "reserveBytes": 21474836480,
+        "lastPruneRunUnixMs": null
+      }
+    }
+  ]
+}
+```
+
+`attention` is a **condition** surface, not a log-volume counter. Only measured
+subsystem states become findings today: `storage.pressure`
+(`critical` → critical, `elevated` → warning) and `health.state`
+(`failed`/`unhealthy`/`error` → critical, `degraded`/`draining` → warning,
+`starting` → notice). `level` is the worst finding; `ok` means no finding.
+`sinceUnixMs` is the first time **this host process** observed the finding (it is
+not a persisted incident start), and `observedAtUnixMs` is the current
+measurement. `panel` names the dashboard module that owns the condition and is
+the deep-link target. The raw warn/error record count stays in `errors` and must
+not be labelled “issues”. A level edge appends exactly one `log.record` with
+component `lattice.attention` so the shared ledger carries the transition.
+
 ## 2. `GET /lattice/api/query`
 
 Server-side typed historical query. This is the **source of truth** for search;
@@ -455,6 +500,112 @@ Host features are conditional: `gpu_metrics` requires a real GPU sample,
 `intel_gpu_metrics` requires a DXGI Intel adapter, and `npu_metrics` requires a
 real Windows neural-engine counter.
 
+### 8.2 CPU and SIMD observability (additive, schema 1)
+
+`cpu` is no longer only `utilizationPct`. The additive block carries real
+Windows topology, ISA capability, per-core PDH samples, bounded matrix telemetry
+and evidence-backed opportunities:
+
+```json
+"cpu": {
+  "utilizationPct": 12.5,
+  "identity": { "vendor": "GenuineIntel", "name": "Intel(R) Core(TM) Ultra 9 285K",
+                "family": 6, "model": 198, "stepping": 2,
+                "microcodeRevision": "0x121", "baseFrequencyMhz": 3686,
+                "source": "windows-registry+cpuid" },
+  "topology": { "physicalCores": 24, "logicalProcessors": 24,
+                "processorGroups": 1, "numaNodes": 1, "hybrid": true,
+                "classes": [{ "id": "p", "label": "Performance", "physicalCores": 8 },
+                            { "id": "e", "label": "Efficiency", "physicalCores": 16 }],
+                "cores": [{ "index": 0, "class": "p", "logicalProcessor": 0,
+                            "utilizationPct": 92, "utilityPct": 143,
+                            "frequencyMhz": 5313, "maxFrequencyPct": 100,
+                            "parked": false }],
+                "caches": [{ "level": 3, "type": "unified", "sizeBytes": 37748736 }],
+                "source": "windows:GetLogicalProcessorInformationEx+cpuid+pdh" },
+  "isa": { "summary": { "avx2": true, "avxVnni": true, "avx512": false },
+           "entries": [{ "id": "avx2", "hardware": true, "osEnabled": true,
+                         "runtimeSelected": null, "runtimeExecuted": null }],
+           "source": "cpuid+xgetbv" },
+  "counters": { "state": "partial", "sampleDurationMs": 182.2,
+                "measurements": { "processorTime": { "state": "measured" } },
+                "pmu": { "state": "unavailable", "reason": "..." },
+                "scheduler": { "contextSwitchesPerSec": 116210, "processorQueueLength": 0 } },
+  "matrix": { "state": "unavailable", "contract": "nai.matrix.telemetry.v1", "buckets": [] },
+  "opportunities": { "state": "measured", "items": [] },
+  "availability": { "pmu": { "state": "unavailable", "reason": "..." } }
+}
+```
+
+Rules:
+
+- P/E classes use CPUID leaf `0x1A` (`EAX[31:24]`: `0x40` performance,
+  `0x20` efficiency) plus `GetLogicalProcessorInformationEx`. The probe pins the
+  host sampler thread for one CPUID instruction and restores it; it never
+  changes an inference process's affinity.
+- `utilizationPct` per core is `% Processor Time` (0–100). `utilityPct` is
+  `% Processor Utility`, which may exceed 100 on turbo bins. Both are measured;
+  they are not interchangeable.
+- Frequency comes from `Actual Frequency`; parking from `Parking Status`;
+  performance-limit flags are raw PDH values. Cache sizes and sharing come from
+  cache relationships.
+- ISA `hardware` is CPUID support; `osEnabled` includes OSXSAVE/XCR0 state.
+  `runtimeSelected` and `runtimeExecuted` remain `null` until a cooperating
+  runtime publishes matrix/kernel telemetry. A supported instruction is not
+  evidence that it executed.
+- PMU: PDH on this Windows build exposes no instructions-retired/IPC counter.
+  The host reports that explicitly and does not disable VBS/Hyper-V. No
+  synthetic zero is emitted.
+- Matrix telemetry is read from a bounded producer file. Missing/empty/invalid
+  producer data is `unavailable` or `partial`, never invented buckets.
+- Process/thread P/E residency requires an opt-in ETW scheduler session and is
+  currently reported unavailable. Lattice remains observational.
+- `counters.sampleDurationMs` measures the bounded sampler cost. The host metrics
+  cache remains 2 s.
+
+
+### 8.3 LUSI Engine `models/v1` consumer (additive)
+
+Host & GPU reads the LUSI gateway discovery fresh and probes the cheap
+`GET /v1/models` endpoint before calling it live. A stale discovery file from a
+hard kill is reported as `unreachable`, never as live capability data. The
+bearer token in `models.json` is never copied into host metrics.
+
+```json
+"lusi": {
+  "state": "live",
+  "protocol": "models/v1",
+  "product": "lusi",
+  "version": "0.4.0",
+  "port": 27130,
+  "startedAt": "2026-11-26T23:39:16Z",
+  "source": "lusi.models/v1",
+  "reason": null,
+  "capabilities": {
+    "chat": { "available": true, "provider": "aion-instruct-preview",
+              "model": "muffinformer_large", "device": "NPU" },
+    "stt": { "available": true, "backend": "openvino",
+             "model": "large-v3-turbo", "device": "NPU" }
+  },
+  "npuModels": [
+    { "lane": "chat", "available": true, "model": "muffinformer_large",
+      "device": "NPU", "provider": "aion-instruct-preview" }
+  ]
+}
+```
+
+- Discovery path: `%LUSI_HOME%\ModelsGateway\models.json`, or
+  `%LOCALAPPDATA%\LUSI\ModelsGateway\models.json`.
+- Lattice never starts, stops, reconfigures or installs LUSI; it only observes.
+- `state` is `live` only after `/v1/models` answers on loopback. A missing file
+  is `not_running`; a transport/HTTP failure is `unreachable` and capability
+  rows are explicitly stale.
+- LUSI capability/model/device values are not NPU compiler provenance. The
+  `npu.modelCompiler*` fields remain owned by LUSI execution telemetry and stay
+  `null` until that producer reports them.
+- The host metrics cache is 5 s for this probe so the 2 s metrics cadence never
+  turns into a hot loop against LUSI.
+
 ## 9. Topology — `GET /lattice/api/topology?window=4000`
 
 ```json
@@ -560,6 +711,91 @@ declared SHA-256 before returning `loadable: true`.
   extensions.
 - The response never contains an absolute path.
 
+## 12a. `GET /lattice/api/modules` — built-in module manifest
+
+Read-only, canonical built-in module specification. The host embeds
+`packages/lattice-dashboard/src/modules/manifests.json`, so the dashboard, the
+host and every desktop shell consume one NAI-Lattice-owned manifest rather than
+redeclaring module identities or toolbar widgets.
+
+```json
+{
+  "schema": "nai.lattice.module.v1",
+  "modules": [
+    {
+      "moduleType": "markets-watchlist",
+      "id": "nai.lattice.markets-watchlist",
+      "name": "Markets Watchlist",
+      "description": "Linked instrument watchlist with explicit data provenance.",
+      "vendor": { "id": "nanotrik", "name": "NANOTRIK.AI" },
+      "toolbar": {
+        "widgets": [
+          {
+            "id": "nai.lattice.markets-watchlist.ticker",
+            "title": "Markets",
+            "description": "Watchlist quotes with explicit live/delayed/demo provenance.",
+            "category": "market",
+            "presentation": ["ticker"],
+            "channels": ["nai.lattice.markets-watchlist.messages"],
+            "primaryChannel": "nai.lattice.markets-watchlist.messages",
+            "sizing": { "minWidth": 160, "preferredWidth": 320, "priority": 58, "collapsible": true },
+            "actions": [
+              { "id": "open", "label": "Open Watchlist", "kind": "open-module", "target": "markets-watchlist" }
+            ],
+            "ticker": {
+              "source": "markets",
+              "select": "quotes",
+              "fields": ["symbol", "price", "changePct"],
+              "template": "{symbol} {price} {changePct}%",
+              "maxItems": 12,
+              "maxChars": 320,
+              "refreshMs": 5000,
+              "staleAfterMs": 15000
+            }
+          }
+        ]
+      }
+    }
+  ]
+}
+```
+
+- `toolbar` is optional; a module without it has no chip.
+- `ticker.source` is a closed read-only source id (`summary`, `storage`, `logs`,
+  `traces`, `host-metrics`, `signal`, `markets`, `aiops`, `extension`);
+  `select` is a bounded path, `template` only substitutes declared `{fields}`.
+- `refreshMs` is clamped to 1–60 s and `staleAfterMs` must be at least
+  `refreshMs`. A source older than `staleAfterMs` is `stale`, never fabricated.
+- `actions` are the only CTA path (`open-module` targets a module type,
+  `open-dashboard` targets a `/lattice?...` route).
+- The manifest is data, not code: it carries no URL, token, shell command or
+  mutation. Installation and implementation remain Lattice-owned.
+
+### 12b. `POST /lattice/api/modules/publish` — dashboard-owned ticker snapshot
+
+Host-owned sources (summary, storage, logs, traces, host metrics, SIGNAL,
+AIOps) never accept external values. The dashboard owns the Markets provider, so
+one singleton publisher posts a bounded snapshot while the dashboard is open:
+
+```json
+{
+  "schema": "nai.lattice.module.publish.v1",
+  "widgetId": "nai.lattice.markets-watchlist.ticker",
+  "items": [
+    { "symbol": "AAPL", "price": 123.45, "changePct": 1.2 }
+  ],
+  "ttlMs": 15000
+}
+```
+
+- Only a manifest widget whose ticker `source` is `markets` is accepted.
+- Body ≤ 16 KiB, ≤ 24 items, ≤ 8 scalar fields per item, each string ≤ 320 chars.
+- `ttlMs` is clamped to 1–60 s. The host reuses the last snapshot as `stale`
+  until the TTL, then reports `unavailable`; it never fabricates a fresh quote.
+- The publisher is one shell-wide timer over the shared `MarketsStore`, not a
+  per-module poll. When the dashboard closes, the host expiry is the honest
+  boundary; an always-on market ticker requires a host-owned market feed.
+
 ## 13. `GET /lattice/extensions/<id>/<version>/<file>`
 
 Serves an extension asset only if the path is declared in
@@ -631,6 +867,7 @@ Routes (loopback, same Host/Origin guard):
 | `GET /lattice/api/signal/renderer/manifest` | pinned renderer release metadata |
 | `GET /lattice/api/signal/renderer/<file>` | SHA-256-verified renderer asset |
 | `GET /vendor/three.module.js` | exact pinned vendor module |
+| `GET /vendor/three.core.js` | exact pinned Three.js core module imported by `three.module.js` |
 | `GET /vendor/RoundedBoxGeometry.js` | exact pinned vendor module |
 
 JSON responses carry the remote body unchanged plus:
@@ -647,3 +884,26 @@ it is never a synthesized fresh result. With no cache entry the route returns
 503 and `available:false`. The dashboard `SignalClient` parses these headers;
 sandboxed modules receive the same data through the capability-gated bridge.
 
+The extension bridge also exposes `host.metrics` (`host.metrics.read`), returning
+the same sanitised `/lattice/api/host-metrics` sample without granting the
+sandbox network access, plus `aiops.status` and `aiops.request`
+(`aiops.request`). The latter re-validates a bounded
+`nai.npilot.aiops.v1` request (2,000-character prompt, 12 KiB context) before
+forwarding it to the host-injected `window.naiNpilot.aiops()` bridge. Acceptance
+is a queued handoff, not repair evidence. See
+`docs/MODULE-EXTENSION-CONTRACT.md` §6.
+
+## 16. Toolbar widget fabric (additive, schema 1)
+
+Features: `widgets_api`, `widget_publish`. Contract: `docs/WIDGET-FABRIC.md`.
+
+| Route | Shape |
+|---|---|
+| `GET /lattice/api/widgets` | `nai.widgets.catalog.v1` — built-in + installed extension descriptors |
+| `GET /lattice/api/widgets/snapshot?ids=a,b` | `nai.widgets.snapshot.v1` — descriptors + typed values for the requested ids |
+| `POST /lattice/api/widgets/publish` | capability-gated extension values (`widgets.publish`), TTL 1–60 s |
+
+A snapshot value is `measured`, `estimated`, `stale`, `unavailable` or `error`.
+Unknown measurements are `null` with a reason; the host never synthesizes zero.
+The toolbar consumer (`NAI OS`) owns composition and rendering; the dashboard
+`widgets` module only previews the catalog and values.

@@ -31,6 +31,7 @@ import {
 } from './provider';
 
 export const MARKET_WATCHLIST_STORAGE_KEY = 'nai.lattice.markets.watchlist.v1';
+export const MARKET_SELECTED_STORAGE_KEY = 'nai.lattice.markets.selected.v1';
 const MAX_WATCHLIST = 40;
 const SELECTED_SOURCE: AppIdentifier = { appId: 'nai.lattice.markets-watchlist' };
 
@@ -71,10 +72,31 @@ function loadWatchlist(storage: StorageLike | null): string[] {
       symbols.push(symbol);
       if (symbols.length >= MAX_WATCHLIST) break;
     }
+    const legacyFour = ['AAPL', 'MSFT', 'NVDA', 'SPY'];
+    if (symbols.length === 4 && symbols.every((s, i) => s === legacyFour[i])) {
+      return [...DEFAULT_WATCHLIST];
+    }
     return symbols.length > 0 ? symbols : [...DEFAULT_WATCHLIST];
   } catch {
     return [...DEFAULT_WATCHLIST];
   }
+}
+
+function loadSelected(storage: StorageLike | null, watchlist: string[]): string {
+  if (storage !== null) {
+    try {
+      const raw = storage.getItem(MARKET_SELECTED_STORAGE_KEY);
+      const symbol = normalizeSymbol(raw);
+      if (symbol !== null) {
+        if (watchlist.length === 0 || watchlist.includes(symbol)) {
+          return symbol;
+        }
+      }
+    } catch {
+      // Storage preference is non-fatal.
+    }
+  }
+  return watchlist[0] ?? 'NVDA';
 }
 
 export class MarketsStore {
@@ -106,8 +128,15 @@ export class MarketsStore {
   constructor(options: MarketsStoreOptions = {}) {
     this.storage = options.storage !== undefined ? options.storage : defaultStorage();
     this.watchlist = ref(loadWatchlist(this.storage));
-    this.selected = ref(this.watchlist.value[0] ?? 'AAPL');
-    this.providerConfig = ref(options.providerConfig ?? loadMarketProviderConfig(this.storage));
+    this.selected = ref(loadSelected(this.storage, this.watchlist.value));
+    this.providerConfig = ref(
+      options.providerConfig ??
+        (options.provider?.id === 'demo'
+          ? { mode: 'demo' }
+          : options.provider?.id === 'signal'
+            ? { mode: 'signal' }
+            : loadMarketProviderConfig(this.storage)),
+    );
     this.provider = shallowRef(
       options.provider ??
         createMarketProvider(this.providerConfig.value, options.now !== undefined ? { now: options.now } : {}),
@@ -122,6 +151,24 @@ export class MarketsStore {
     this.unsubscribeContext = hub.addContextListener(FDC3_CONTEXTS.instrument, (context, metadata) => {
       this.selectFromContext(context, metadata ?? null);
     });
+
+    // A restored workspace can have a selected symbol before any panel has
+    // broadcast a context. Seed the hub from that selection so every linked
+    // module (including lazily opened extensions) starts on the same
+    // instrument. An existing external context always wins.
+    const current = hub.getCurrentContext(FDC3_CONTEXTS.instrument);
+    if (current !== null) {
+      const metadata = hub.getCurrentContextWithMetadata(FDC3_CONTEXTS.instrument);
+      this.selectFromContext(current, metadata?.metadata ?? null);
+      return;
+    }
+    const seed = this.instrumentContext();
+    if (seed === null) return;
+    try {
+      hub.broadcast(seed, { origin: 'shell', source: SELECTED_SOURCE });
+    } catch {
+      // A malformed default selection must not prevent the workspace loading.
+    }
   }
 
   detach(): void {
@@ -166,6 +213,7 @@ export class MarketsStore {
     const normalized = normalizeSymbol(symbol);
     if (normalized === null) return false;
     this.selected.value = normalized;
+    this.persistSelected();
     const quote = this.quotes.value.find((entry) => entry.symbol === normalized);
     this.selectedName.value = quote?.name ?? null;
     if (options.broadcast !== false && this.hub !== null) {
@@ -196,6 +244,7 @@ export class MarketsStore {
     const normalized = normalizeSymbol(ticker);
     if (normalized === null) return false;
     this.selected.value = normalized;
+    this.persistSelected();
     const contextName = typeof context['name'] === 'string' ? context['name'].trim() : '';
     this.selectedName.value =
       contextName.length > 0
@@ -243,6 +292,7 @@ export class MarketsStore {
       } else {
         this.selected.value = '';
         this.selectedName.value = null;
+        this.persistSelected();
       }
     }
     void this.refresh();
@@ -282,6 +332,17 @@ export class MarketsStore {
       this.storage.setItem(MARKET_WATCHLIST_STORAGE_KEY, JSON.stringify(this.watchlist.value));
     } catch {
       // Storage is a preference, not a contract; ignore quota failures.
+    }
+  }
+
+  private persistSelected(): void {
+    if (this.storage === null) return;
+    try {
+      if (this.selected.value.length > 0) {
+        this.storage.setItem(MARKET_SELECTED_STORAGE_KEY, this.selected.value);
+      }
+    } catch {
+      // Storage is a preference, not a contract.
     }
   }
 }

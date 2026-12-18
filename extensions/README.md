@@ -8,20 +8,22 @@ inside a sandboxed iframe.
 | Package | Owner | What it proves |
 |---|---|---|
 | `nai.lusi.engine` | LUSI Engine reference package | Inference, provider and runtime intelligence from real `nai.lattice.fabric` telemetry |
-| `nai.beehive.runtime` | Beehive reference package | Beehive-attributed native operations, engine evidence and verbatim preprocessing fields |
+| `nai.lusi.aiops` | LUSI AIOps reference package | Models/v1 lane readiness and bounded N-Pilot diagnose/plan/apply handoff; shares the LUSI tab artwork |
+| `nai.cyberlukes-beehive.runtime` | CyberLuke's BEEHIVE reference package | CyberLuke's BEEHIVE native operations, engine evidence and verbatim preprocessing fields |
 | `nai.sample.runtime-pulse` | NAI sample | Third-party-shaped sample using only the public SDK |
 
 ## Versions
 
-Current reference packages in this tree are **1.1.3** (LUSI: the verified
-installed 1.1.2 product baseline plus the signed tab wordmark), **1.0.2**
-(Beehive), **1.0.1** (Runtime Pulse) and **1.0.1** for all `nai.signal.*`
-packages (the frozen 1.0.0 sources plus the signed tab wordmark). The **1.0.0**
-directories are frozen historical packages and must never be rewritten. The
-1.0.1/1.1.3 packages above become immutable on first publication. Any content
-change after publication requires a new immutable version, a fresh seal and a
-fresh publisher signature. The host discovers every version directory; the
-activation batch decides which version to install.
+Current reference packages in this tree are **1.1.4** (LUSI Engine: the
+canonical CyberLuke's BEEHIVE module id and signed tab wordmark), **1.0.0**
+(LUSI AIOps: host metrics plus the bounded N-Pilot handoff, sharing the LUSI
+tab artwork), **1.0.0** (CyberLuke's BEEHIVE), **1.0.1** (Runtime Pulse) and
+**1.0.1** for all `nai.signal.*` packages (the frozen 1.0.0 sources plus the
+signed tab wordmark).
+New versions are immutable once first published; any content change after
+publication requires a new immutable version, a fresh seal and a fresh
+publisher signature. The host discovers every version directory; the activation
+batch decides which version to install.
 
 The `nai.signal.*` 1.0.0 packages are the frozen pre-wordmark release.
 `scripts/signal/build-extensions.mjs` now targets 1.0.1, which adds
@@ -34,7 +36,7 @@ The ticker integration in 1.0.1 uses only the public `ticker.read` /
 analytical surfaces; each module renders an overflowing text ticker driven by the
 shared host phase/config.
 
-The LUSI and Beehive implementations live in this directory for the reference
+The LUSI and CyberLuke's BEEHIVE implementations live in this directory for the reference
 acceptance batch; their products own the manifests and can publish identical
 packages from their own repositories. They are **not** imported into the
 Lattice bundle.
@@ -62,7 +64,7 @@ node scripts/extensions/verify-extension.mjs --package extensions/nai.lusi.engin
 ## Ownership
 
 - LUSI owns its inference telemetry contract and module.
-- Beehive owns its runtime instrumentation and module.
+- CyberLuke's BEEHIVE owns its runtime instrumentation and module.
 - NAI Lattice owns discovery, integrity verification, the sandbox, the module
   catalog, Dockview composition, the local interop hub and the telemetry plane.
 - NAI OS owns product installation and one-click provisioning; it should invoke

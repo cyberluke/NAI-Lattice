@@ -19,12 +19,16 @@
 //! that genuinely is not known yet is reported as unavailable, never invented.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+mod cpu_telemetry;
+mod lusi_discovery;
+mod matrix_telemetry;
+mod process_telemetry;
 mod windows_telemetry;
 
 use windows_telemetry::{
@@ -32,10 +36,52 @@ use windows_telemetry::{
     INTEL_VENDOR_ID, NVIDIA_VENDOR_ID,
 };
 
-/// Contract §8: values are measured at most every 2 s (cached).
-const SAMPLE_TTL: Duration = Duration::from_secs(2);
+/// Contract §8 minimum sample interval on AC power; scales up on battery /
+/// Battery Saver so laptops are never polled at 2s when unplugged.
+const SAMPLE_TTL: Duration = Duration::from_secs(3);
+const SAMPLE_TTL_BATTERY_MS: u64 = 10_000;
+const SAMPLE_TTL_SAVER_MS: u64 = 15_000;
+const IDLE_SAMPLER_WINDOW_AC_MS: u64 = 20_000;
+const IDLE_SAMPLER_WINDOW_BATTERY_MS: u64 = 30_000;
 
-/// The GPU probe is a bounded subprocess, never a hang.
+static LAST_CONSUMER_READ_MS: AtomicU64 = AtomicU64::new(0);
+static SAMPLER_WAKE: OnceLock<(Mutex<bool>, Condvar)> = OnceLock::new();
+
+fn sampler_wake() -> &'static (Mutex<bool>, Condvar) {
+    SAMPLER_WAKE.get_or_init(|| (Mutex::new(false), Condvar::new()))
+}
+
+fn effective_sample_ttl() -> Duration {
+    crate::power::adaptive_interval(
+        SAMPLE_TTL.as_millis() as u64,
+        SAMPLE_TTL_BATTERY_MS,
+        SAMPLE_TTL_SAVER_MS,
+    )
+}
+
+fn mark_consumer_active() {
+    let now = crate::now_unix_ms().max(0) as u64;
+    let prev = LAST_CONSUMER_READ_MS.swap(now, Ordering::Relaxed);
+    let p = crate::power::current();
+    crate::power::sync_process_eco_qos(p.on_battery || p.battery_saver);
+    // Wake the sampler if it was parked idle.
+    let idle_window = if p.on_battery || p.battery_saver {
+        IDLE_SAMPLER_WINDOW_BATTERY_MS
+    } else {
+        IDLE_SAMPLER_WINDOW_AC_MS
+    };
+    if now.saturating_sub(prev) > idle_window {
+        let (lock, cvar) = sampler_wake();
+        if let Ok(mut woken) = lock.lock() {
+            *woken = true;
+            cvar.notify_all();
+        }
+    }
+}
+
+/// The GPU probe is a bounded subprocess on non-Windows hosts; on Windows
+/// NVIDIA metrics come from in-process `nvml.dll`.
+#[cfg(not(windows))]
 const GPU_PROBE_TIMEOUT: Duration = Duration::from_millis(1_500);
 
 /// The inventory probe is a one-time background PowerShell process; the
@@ -43,6 +89,7 @@ const GPU_PROBE_TIMEOUT: Duration = Duration::from_millis(1_500);
 /// never blocks a host-metrics request.
 const INVENTORY_TIMEOUT: Duration = Duration::from_secs(12);
 
+#[cfg(not(windows))]
 const NVIDIA_QUERY: &[&str] = &[
     "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu",
     "--format=csv,noheader,nounits",
@@ -165,23 +212,121 @@ static SAMPLER: Mutex<Sampler> = Mutex::new(Sampler {
     prev_cpu: None,
 });
 
-/// Contract §8 payload. Serves the cached sample when it is younger than 2 s;
-/// otherwise samples once (holding the sampler lock so concurrent callers share
-/// the work instead of spawning their own probes).
-pub(crate) fn host_metrics() -> Value {
-    let mut sampler = match SAMPLER.lock() {
+/// Publishable latest snapshot, readable without taking the sampler lock.
+/// This is what request threads consume; a slow `nvidia-smi`/PDH probe can
+/// never make a toolbar poll wait or pile up a second probe.
+static LATEST: Mutex<Option<(Instant, Value)>> = Mutex::new(None);
+static SAMPLER_STARTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+fn latest_snapshot(max_age: Option<Duration>) -> Option<Value> {
+    let guard = match LATEST.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
+    let (at, value) = guard.as_ref()?;
+    if max_age.map_or(true, |age| at.elapsed() < age) {
+        Some(value.clone())
+    } else {
+        None
+    }
+}
+
+/// Start the demand-driven, power-aware background hardware sampler.
+///
+/// While an active dashboard or widget consumer has polled recently, it keeps
+/// the cached snapshot warm at the power-appropriate cadence (`3 s` AC, `10 s`
+/// battery, `15 s` Battery Saver). When idle (no recent consumer), it parks on
+/// a `Condvar` and places the process into EcoQoS — zero PDH/DXGI/NVML work.
+pub(crate) fn start_sampler() {
+    if SAMPLER_STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("host-metrics-sampler".into())
+        .spawn(|| {
+            crate::power::enable_background_thread_eco_qos();
+            // Collect an initial baseline once on startup so the first
+            // `/host-metrics` request already has a valid CPU delta.
+            let _ = refresh_sample();
+            loop {
+                let p = crate::power::current();
+                let ttl = effective_sample_ttl();
+                let idle_window = if p.on_battery || p.battery_saver {
+                    IDLE_SAMPLER_WINDOW_BATTERY_MS
+                } else {
+                    IDLE_SAMPLER_WINDOW_AC_MS
+                };
+                let now = crate::now_unix_ms().max(0) as u64;
+                let last_read = LAST_CONSUMER_READ_MS.load(Ordering::Relaxed);
+                let active_consumer = last_read > 0 && now.saturating_sub(last_read) <= idle_window;
+
+                if active_consumer {
+                    crate::power::sync_process_eco_qos(p.on_battery || p.battery_saver);
+                    let _ = refresh_sample();
+                    std::thread::sleep(ttl);
+                } else {
+                    crate::power::sync_process_eco_qos(true);
+                    let (lock, cvar) = sampler_wake();
+                    if let Ok(mut woken) = lock.lock() {
+                        while !*woken {
+                            let guard = cvar.wait(woken);
+                            woken = match guard {
+                                Ok(g) => g,
+                                Err(poisoned) => poisoned.into_inner(),
+                            };
+                        }
+                        *woken = false;
+                    }
+                }
+            }
+        });
+    if let Err(error) = spawned {
+        SAMPLER_STARTED.store(false, std::sync::atomic::Ordering::SeqCst);
+        tracing::warn!(%error, "host metrics sampler could not start");
+    }
+}
+
+fn refresh_sample() -> Value {
+    let ttl = effective_sample_ttl();
+    let mut sampler = match SAMPLER.try_lock() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::WouldBlock) => {
+            if let Some(value) = latest_snapshot(None) {
+                return value;
+            }
+            match SAMPLER.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            }
+        }
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+    };
     if let (Some(at), Some(cached)) = (sampler.last_sample, sampler.cached.as_ref()) {
-        if at.elapsed() < SAMPLE_TTL {
+        if at.elapsed() < ttl {
             return cached.clone();
         }
     }
     let payload = sample(&mut sampler);
-    sampler.last_sample = Some(Instant::now());
+    let now = Instant::now();
+    sampler.last_sample = Some(now);
     sampler.cached = Some(payload.clone());
+    if let Ok(mut latest) = LATEST.lock() {
+        *latest = Some((now, payload.clone()));
+    }
     payload
+}
+
+/// Contract §8 payload. A fresh snapshot is returned without touching the
+/// sampler mutex. If a sample is already in flight, request threads get the
+/// last known snapshot instead of blocking or duplicating work.
+pub(crate) fn host_metrics() -> Value {
+    mark_consumer_active();
+    let ttl = effective_sample_ttl();
+    if let Some(value) = latest_snapshot(Some(ttl)) {
+        return value;
+    }
+    refresh_sample()
 }
 
 /// Startup probe used by `main.rs` to decide whether `gpu_metrics` is a real
@@ -231,6 +376,7 @@ pub(crate) fn start_inventory_probe() {
         tracing::warn!(%error, "device inventory probe could not start");
         let _ = INVENTORY.set(DeviceInventory::default());
     }
+    start_sampler();
 }
 
 fn inventory() -> Option<&'static DeviceInventory> {
@@ -251,14 +397,49 @@ fn sample(sampler: &mut Sampler) -> Value {
     let memory = memory_status();
     let gpus = nvidia_smi_samples();
     let windows = windows_sample();
-    payload_full(
+    let power_status = crate::power::current();
+    let total_mem_bytes = memory.map(|(total, _)| total);
+    let proc_report = process_telemetry::sample_processes(total_mem_bytes);
+    let mut doc = payload_full(
         crate::now_unix_ms(),
         utilization,
         memory,
         &gpus,
         &windows,
         inventory(),
-    )
+    );
+    if let Some(obj) = doc.as_object_mut() {
+        let mem_used = memory.map(|(total, avail)| total.saturating_sub(avail));
+        let gpu_ref = obj.get("gpu");
+        let gpu_name = gpu_ref.and_then(|g| g.get("name")).and_then(Value::as_str);
+        let gpu_pct = gpu_ref
+            .and_then(|g| g.get("utilizationPct"))
+            .and_then(Value::as_f64);
+        let gpu_mem_used = gpu_ref
+            .and_then(|g| g.get("memoryUsedBytes"))
+            .and_then(Value::as_u64);
+        let gpu_mem_total = gpu_ref
+            .and_then(|g| g.get("memoryTotalBytes"))
+            .and_then(Value::as_u64);
+        let gpu_temp = gpu_ref
+            .and_then(|g| g.get("temperatureC"))
+            .and_then(Value::as_f64);
+        let resources = process_telemetry::build_resource_summary(
+            utilization,
+            mem_used,
+            total_mem_bytes,
+            gpu_name,
+            gpu_pct,
+            gpu_mem_used,
+            gpu_mem_total,
+            gpu_temp,
+            power_status,
+            &proc_report,
+        );
+        obj.insert("power".to_string(), power_status.to_json());
+        obj.insert("resources".to_string(), resources);
+    }
+    doc
 }
 
 fn windows_sample() -> WindowsSample {
@@ -429,9 +610,7 @@ fn payload_full(
         "schema": 1,
         "generatedAt": generated_at,
         "source": source,
-        "cpu": {
-            "utilizationPct": cpu_utilization_pct.map(number_value).unwrap_or(Value::Null),
-        },
+        "cpu": cpu_telemetry::cpu_metrics(cpu_utilization_pct),
         "memory": memory
             .map(|(total, available)| json!({
                 "totalBytes": total,
@@ -441,6 +620,7 @@ fn payload_full(
         "gpu": primary.unwrap_or(Value::Null),
         "gpus": devices,
         "npu": npu.unwrap_or(Value::Null),
+        "lusi": lusi_discovery::lusi_metrics(),
     })
 }
 
@@ -534,7 +714,7 @@ fn gpu_device_json(
         "vendor": "nvidia",
         "name": gpu.name,
         "source": "nvidia-smi",
-        "backend": "nvidia-smi+dxgi-budget",
+        "backend": if cfg!(windows) { "nvml+dxgi-budget" } else { "nvidia-smi+dxgi-budget" },
         "utilizationPct": gpu.utilization_pct.map(number_value).unwrap_or(Value::Null),
         "memoryUsedBytes": gpu.memory_used_bytes,
         // Legacy alias: nvidia-smi total is capacity; the WDDM budget is separate.
@@ -1349,9 +1529,8 @@ fn memory_status() -> Option<(u64, u64)> {
     None
 }
 
-/// Run `nvidia-smi` once and return its stdout. Direct `Command` (no shell),
-/// bounded by [`GPU_PROBE_TIMEOUT`]; on timeout the child is killed. Any
-/// failure (absent binary, non-zero exit) is `None`.
+/// Run `nvidia-smi` once and return its stdout (non-Windows fallback).
+#[cfg(not(windows))]
 fn run_nvidia_smi() -> Option<String> {
     use std::process::{Command, Stdio};
 
@@ -1361,12 +1540,6 @@ fn run_nvidia_smi() -> Option<String> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // CREATE_NO_WINDOW: a background host must never flash a console.
-        command.creation_flags(0x0800_0000);
-    }
     let mut child = command.spawn().ok()?;
     let deadline = Instant::now() + GPU_PROBE_TIMEOUT;
     loop {
@@ -1398,24 +1571,44 @@ fn run_nvidia_smi() -> Option<String> {
 }
 
 /// The first GPU sample (legacy single-GPU helper).
+#[allow(dead_code)]
 fn nvidia_smi_sample() -> Option<GpuSample> {
-    parse_nvidia_smi(&run_nvidia_smi()?)
+    nvidia_smi_samples().into_iter().next()
 }
 
-/// Every real NVIDIA GPU reported by `nvidia-smi` (one CSV line per GPU).
+/// Every real NVIDIA GPU reported on this host. On Windows this queries
+/// `nvml.dll` directly in-process (zero `nvidia-smi.exe` / `conhost.exe`
+/// child-process spawns on the 2 s sampler cadence).
 fn nvidia_smi_samples() -> Vec<GpuSample> {
-    run_nvidia_smi()
-        .map(|text| {
-            text.lines()
-                .map(str::trim)
-                .filter(|line| !line.is_empty())
-                .filter_map(parse_nvidia_smi_line)
-                .collect()
-        })
-        .unwrap_or_default()
+    #[cfg(windows)]
+    {
+        windows_telemetry::nvml_samples()
+            .into_iter()
+            .map(|gpu| GpuSample {
+                name: gpu.name,
+                utilization_pct: gpu.utilization_pct,
+                memory_used_bytes: gpu.memory_used_bytes,
+                memory_total_bytes: gpu.memory_total_bytes,
+                temperature_c: gpu.temperature_c,
+            })
+            .collect()
+    }
+    #[cfg(not(windows))]
+    {
+        run_nvidia_smi()
+            .map(|text| {
+                text.lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty())
+                    .filter_map(parse_nvidia_smi_line)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
 }
 
 /// Parse the first non-empty line (the first GPU) of `nvidia-smi` CSV output.
+#[cfg(any(not(windows), test))]
 fn parse_nvidia_smi(raw: &str) -> Option<GpuSample> {
     raw.lines()
         .map(str::trim)
@@ -1425,6 +1618,7 @@ fn parse_nvidia_smi(raw: &str) -> Option<GpuSample> {
 
 /// `name, utilization.gpu, memory.used, memory.total, temperature.gpu`
 /// (`nounits` => utilization is %, memory is MiB, temperature is °C).
+#[cfg(any(not(windows), test))]
 fn parse_nvidia_smi_line(line: &str) -> Option<GpuSample> {
     let parts: Vec<&str> = line.split(',').map(str::trim).collect();
     if parts.len() < 5 {
@@ -1454,6 +1648,7 @@ fn parse_nvidia_smi_line(line: &str) -> Option<GpuSample> {
 
 /// `[N/A]`, `[Not Supported]`, empty or non-finite driver values are unknown,
 /// not zero.
+#[cfg(any(not(windows), test))]
 fn parse_smi_number(raw: &str) -> Option<f64> {
     let text = raw.trim();
     if text.is_empty() || text.starts_with('[') {
@@ -1462,6 +1657,7 @@ fn parse_smi_number(raw: &str) -> Option<f64> {
     text.parse::<f64>().ok().filter(|value| value.is_finite())
 }
 
+#[cfg(any(not(windows), test))]
 fn mib_to_bytes(mib: f64) -> u64 {
     (mib.max(0.0) * 1024.0 * 1024.0).round() as u64
 }
@@ -1829,8 +2025,8 @@ mod tests {
         assert_eq!(out["gpu"], Value::Null);
         assert_eq!(
             out.as_object().map(|o| o.len()),
-            Some(8),
-            "§8 keys plus the additive gpus/npu inventory"
+            Some(9),
+            "§8 keys plus the additive gpus/npu/lusi inventory"
         );
         for key in [
             "schema",
@@ -1841,6 +2037,7 @@ mod tests {
             "gpu",
             "gpus",
             "npu",
+            "lusi",
         ] {
             assert!(out.get(key).is_some(), "payload exposes {key}");
         }

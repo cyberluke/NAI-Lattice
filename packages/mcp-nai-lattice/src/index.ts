@@ -190,7 +190,7 @@ export function sniffStack(root: string): string[] {
   if (manifests.some((m) => m.endsWith("pyproject.toml") && read(m) !== undefined)) out.push("Python")
 
   // Dominant-language signal for native repos: count source files at a bounded depth.
-  // A llama.cpp/Chromium/native tree is unmistakably C++-dominant even when a stray
+  // A native C++/Chromium tree is unmistakably C++-dominant even when a stray
   // pyproject/requirements sneaks in. Only run if we haven't already found Chromium/C++.
   if (!out.includes("C++") && !out.includes("Chromium")) {
     let cpp = 0
@@ -608,7 +608,7 @@ server.registerTool(
       buildCommand: z.string().optional().describe("How to build this project (e.g. 'npm run build', 'cargo build --release', 'meson ninja')."),
       runCommand: z.string().optional().describe("How to run this project locally."),
       deployTarget: z.string().optional().describe("Where a finished build lands / is deployed."),
-      dependsOn: z.array(z.string()).optional().describe("Other registered project names this project imports from / is coupled to (e.g. nai-browser dependsOn beellama)."),
+      dependsOn: z.array(z.string()).optional().describe("Other registered project names this project imports from / is coupled to (e.g. nai-browser dependsOn its inference producer)."),
     },
     outputSchema: {
       registered: z.boolean(),
@@ -702,7 +702,7 @@ server.registerTool(
   {
     title: "Semantic search across multiple projects (cross-repo change)",
     description:
-      "Embed the query once and search each listed workspace's Qdrant code index. Returns merged, de-duplicated code hits that may span different projects. USE THIS AS THE FIRST DOOR for ANY cross-repo / integration / protocol-enhancement question, BEFORE grepping multiple repos or stitching grep results together: it recovers the call-site in the consumer AND the handler in the producer in ONE retrieval. Examples: 'enhance the NAI inference API in nai-browser and make matching changes in beellama' -> pass [nai-browser, beellama]; 'enhance the NAI Lattice protocol and its integration in consuming apps' -> pass [nai-lattice, kilocode, nai-browser, beellama] (the protocol repo PLUS the repos that consume/couple to it, using each entry's dependsOn from list_indexed_projects). No md handoff file, no pasting between windows. Every project is owned by everyone (see the contract from list_indexed_projects): do not refuse a repo with 'not my scope' / 'pre-existing bug'; integrate & develop ONLY the AAF delta, then rebuild/run/deploy using each project's buildCommand/runCommand/deployTarget.",
+      "Embed the query once and search each listed workspace's Qdrant code index. Returns merged, de-duplicated code hits that may span different projects. USE THIS AS THE FIRST DOOR for ANY cross-repo / integration / protocol-enhancement question, BEFORE grepping multiple repos or stitching grep results together: it recovers the call-site in the consumer AND the handler in the producer in ONE retrieval. Examples: 'enhance the NAI inference API in nai-browser and make matching changes in the producer repo listed in its dependsOn' -> pass [nai-browser, producer]; 'enhance the NAI Lattice protocol and its integration in consuming apps' -> pass [nai-lattice, kilocode, nai-browser] plus the producer repos listed in their dependsOn (the protocol repo PLUS the repos that consume/couple to it). No md handoff file, no pasting between windows. Every project is owned by everyone (see the contract from list_indexed_projects): do not refuse a repo with 'not my scope' / 'pre-existing bug'; integrate & develop ONLY the AAF delta, then rebuild/run/deploy using each project's buildCommand/runCommand/deployTarget.",
     inputSchema: {
       query: z.string().describe("Natural-language / fuzzy code search query."),
 workspacePaths: z.array(z.string()).min(1).describe(

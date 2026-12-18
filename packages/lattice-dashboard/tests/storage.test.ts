@@ -132,6 +132,36 @@ describe('StoragePanel', () => {
     wrapper.unmount();
   });
 
+  it('explains volume pressure separately from the Lattice footprint', async () => {
+    const wrapper = mountPanel(
+      parseSummary(
+        summaryPayload({
+          ...FULL_STORAGE,
+          budgetBytes: 536_870_912,
+          usedBytes: 1_360_496_307,
+          freeBytes: 6_092_337_152,
+          reserveBytes: 21_474_836_480,
+          pressure: 'critical',
+          lastPrune: null,
+        }),
+      ),
+    );
+    await flushPromises();
+
+    expect(wrapper.find('.pressure--critical').exists()).toBe(true);
+    expect(wrapper.find('.over-budget').exists()).toBe(true);
+    expect(wrapper.text()).toContain('volume headroom');
+    expect(wrapper.text()).toContain('5.67 GiB free');
+    expect(wrapper.text()).toContain('20.0 GiB reserve');
+    expect(wrapper.text()).toContain('below the 20.0 GiB reserve');
+    expect(wrapper.text()).toContain('volume-level');
+    expect(wrapper.text()).toContain('Largest class');
+    expect(wrapper.text()).toContain('Safe-prune classes total');
+    expect(wrapper.text()).toContain('are protected');
+    expect(wrapper.text()).toContain('No prune audit record exists');
+    wrapper.unmount();
+  });
+
   it('renders unknown pressure with a neutral tone', async () => {
     const wrapper = mountPanel(
       parseSummary(summaryPayload({ ...FULL_STORAGE, pressure: 'unknown' })),
@@ -151,7 +181,7 @@ describe('StoragePanel', () => {
     const scroll = wrapper.find('.storage-scroll');
     expect(scroll.exists()).toBe(true);
     const headings = scroll.findAll('h2').map((heading) => heading.text().toLowerCase());
-    expect(headings).toEqual(['budget', 'classes', 'retention', 'last prune']);
+    expect(headings).toEqual(['budget', 'maintenance', 'classes', 'retention', 'last prune']);
     expect(scroll.text()).toContain('30 d');
     expect(scroll.text()).toContain('2 versions');
     expect(scroll.text()).toContain('12.1 KiB');

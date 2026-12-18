@@ -47,6 +47,22 @@ function text(value: unknown, max = 2_000): string {
   return typeof value === 'string' ? value.trim().slice(0, max) : '';
 }
 
+function cleanSummary(raw: string): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (
+    /^we use cookies and data/i.test(trimmed) ||
+    /^before you continue to/i.test(trimmed) ||
+    /^this website uses cookies/i.test(trimmed) ||
+    /^by clicking accept/i.test(trimmed) ||
+    /^please enable cookies/i.test(trimmed) ||
+    /^accept all cookies/i.test(trimmed)
+  ) {
+    return null;
+  }
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 function readNews(summary: SignalSearchSummary): NewsRow[] {
   const module = summary.modules['news'];
   const raw = Array.isArray(module)
@@ -67,20 +83,20 @@ function readNews(summary: SignalSearchSummary): NewsRow[] {
     seen.add(id);
     const translation = url.length > 0 ? translations[url] : undefined;
     const translatedTitle = text(translation?.title, 500);
-    const translatedSummary = text(translation?.content, 2_000);
-    const originalSummary = text(item['summary'], 2_000);
+    const translatedSummary = cleanSummary(text(translation?.content, 2_000));
+    const originalSummary = cleanSummary(text(item['summary'], 2_000));
     const published = text(item['published'], 80);
     const parsed = published.length > 0 ? Date.parse(published) : Number.NaN;
     out.push({
       id,
       title: translatedTitle.length > 0 ? translatedTitle : originalTitle,
       originalTitle,
-      summary: translatedSummary.length > 0 ? translatedSummary : originalSummary || null,
-      originalSummary: originalSummary || null,
+      summary: translatedSummary ?? originalSummary,
+      originalSummary,
       source: text(item['source'], 200) || 'NAI SIGNAL',
       url: url.length > 0 ? url : null,
       publishedAtMs: Number.isFinite(parsed) ? parsed : null,
-      translated: translatedTitle.length > 0 || translatedSummary.length > 0,
+      translated: translatedTitle.length > 0 || (translatedSummary !== null && translatedSummary.length > 0),
       showOriginal: false,
     });
   }
@@ -147,6 +163,54 @@ function chooseLanguage(next: SignalLanguage): void {
   if (language.value === next) return;
   language.value = next;
   void load();
+}
+
+const selectedId = ref<string | null>(null);
+const copiedId = ref<string | null>(null);
+
+function selectItem(item: NewsRow): void {
+  selectedId.value = selectedId.value === item.id ? null : item.id;
+}
+
+function openArticle(item: NewsRow, event?: Event): void {
+  event?.stopPropagation();
+  if (!item.url) return;
+  try {
+    const a = document.createElement('a');
+    a.href = item.url;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } catch {
+    window.open(item.url, '_blank', 'noopener,noreferrer');
+  }
+}
+
+async function copyArticle(item: NewsRow, event?: Event): Promise<void> {
+  event?.stopPropagation();
+  const textToCopy = item.url ? `${item.title}\n${item.url}` : item.title;
+  try {
+    if (navigator?.clipboard?.writeText) {
+      await navigator.clipboard.writeText(textToCopy);
+    } else {
+      const textarea = document.createElement('textarea');
+      textarea.value = textToCopy;
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      document.execCommand('copy');
+      textarea.remove();
+    }
+    copiedId.value = item.id;
+    setTimeout(() => {
+      if (copiedId.value === item.id) copiedId.value = null;
+    }, 2000);
+  } catch {
+    // Ignore clipboard errors
+  }
 }
 
 function toggleOriginal(row: NewsRow): void {
@@ -226,7 +290,18 @@ onBeforeUnmount(() => {
       <p>{{ error }}</p>
     </div>
     <ul v-else class="news-list">
-      <li v-for="item in rows" :key="item.id" class="news-item">
+      <li
+        v-for="item in rows"
+        :key="item.id"
+        class="news-item"
+        :class="{ 'news-item--selected': selectedId === item.id }"
+        tabindex="0"
+        role="button"
+        :aria-pressed="selectedId === item.id"
+        @click="selectItem(item)"
+        @keydown.enter.prevent="openArticle(item)"
+        @keydown.space.prevent="selectItem(item)"
+      >
         <div class="news-head">
           <a
             v-if="item.url !== null"
@@ -235,6 +310,7 @@ onBeforeUnmount(() => {
             target="_blank"
             rel="noopener noreferrer"
             :title="articleLabel(item)"
+            @click.stop="openArticle(item, $event)"
           >
             {{ item.showOriginal ? item.originalTitle : item.title }}
           </a>
@@ -249,10 +325,30 @@ onBeforeUnmount(() => {
             type="button"
             class="original-toggle"
             :aria-pressed="item.showOriginal"
-            @click="toggleOriginal(item)"
+            @click.stop="toggleOriginal(item)"
           >
             {{ item.showOriginal ? 'SHOW TRANSLATION' : 'SHOW ORIGINAL' }}
           </button>
+          <div class="news-actions">
+            <button
+              v-if="item.url !== null"
+              type="button"
+              class="action-btn"
+              title="Open article in external browser"
+              @click.stop="openArticle(item, $event)"
+            >
+              OPEN ↗
+            </button>
+            <button
+              type="button"
+              class="action-btn"
+              :class="{ 'action-btn--copied': copiedId === item.id }"
+              title="Copy headline and link"
+              @click.stop="copyArticle(item, $event)"
+            >
+              {{ copiedId === item.id ? 'COPIED!' : 'COPY' }}
+            </button>
+          </div>
         </div>
         <p v-if="item.summary && !item.showOriginal" class="news-summary">{{ item.summary }}</p>
         <p v-else-if="item.originalSummary" class="news-summary news-summary--original">
@@ -410,9 +506,70 @@ onBeforeUnmount(() => {
 }
 
 .news-item {
+  position: relative;
   padding: var(--nai-space-3);
   border: 1px solid var(--nai-line);
+  border-left: 3px solid transparent;
   background: var(--nai-panel-2);
+  cursor: pointer;
+  outline: none;
+  transition: all 120ms ease;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.news-item:hover {
+  background: var(--nai-panel-3, color-mix(in srgb, var(--nai-panel-2) 80%, var(--nai-line)));
+  border-color: var(--nai-line-strong, var(--nai-line));
+}
+
+.news-item:focus-visible {
+  border-color: var(--nai-accent);
+}
+
+.news-item--selected {
+  border-left-color: var(--nai-accent);
+  background: color-mix(in srgb, var(--nai-accent) 8%, var(--nai-panel-2));
+}
+
+.news-tags {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--nai-space-2);
+  margin-top: var(--nai-space-1);
+}
+
+.news-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--nai-space-1);
+  margin-left: auto;
+}
+
+.action-btn {
+  padding: 1px 7px;
+  border: 1px solid var(--nai-line-strong);
+  background: var(--nai-panel);
+  color: var(--nai-fg);
+  font-family: var(--nai-font-mono);
+  font-size: 9px;
+  font-weight: 500;
+  letter-spacing: 0.4px;
+  cursor: pointer;
+  border-radius: 0;
+  transition: all 120ms ease;
+}
+
+.action-btn:hover {
+  border-color: var(--nai-accent);
+  color: var(--nai-accent);
+}
+
+.action-btn--copied {
+  border-color: var(--nai-good, #22c55e);
+  color: var(--nai-good, #22c55e);
+  background: color-mix(in srgb, var(--nai-good, #22c55e) 15%, transparent);
 }
 
 .news-head {

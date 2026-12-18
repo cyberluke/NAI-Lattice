@@ -37,16 +37,22 @@ mod naf_json_bridge;
 mod win_acl;
 mod endpoints;
 mod activation;
+mod capability_policy;
 mod gastown_orto;
 mod dashboard_ui;
 mod lattice_dashboard;
+mod module_manifest;
 mod lattice_assets;
 mod lattice_interop;
 mod lattice_extensions;
+mod lattice_maintenance;
+mod lattice_workspace_state;
+mod power;
 mod lattice_signal;
 mod lattice_broker;
 mod lattice_query;
 mod host_metrics;
+mod widget_fabric;
 mod topology;
 mod lattice_trace_graph;
 mod notifications;
@@ -55,6 +61,8 @@ mod convoy_a;
 mod recall;
 mod inquisitor;
 mod project;
+mod self_heal;
+mod hardware_guard;
 
 /// Canonical Lattice runtime root, set once at startup (GATE 2: production
 /// migration manifests + endpoint publication live here).
@@ -254,12 +262,29 @@ fn host_shutdown_if_idle(rt: &Arc<LatticeRuntime>) -> (u32, Vec<u8>, String) {
 }
 
 fn main() {
-    tracing_subscriber::fmt().with_env_filter("info").init();
-
     // review-worker: supervised per-role inference subprocess (GATE 3). Runs
     // ONE role's real model call in THIS isolated OS process, prints a JSON
     // result to stdout, exits. The host spawns this via lattice-supervisor.
     let args: Vec<String> = std::env::args().skip(1).collect();
+
+    if let Some(pos) = args.iter().position(|a| a == "--guard-self-test") {
+        let out_file = args
+            .get(pos + 1)
+            .filter(|s| !s.starts_with('-'))
+            .map(String::as_str);
+        std::process::exit(hardware_guard::run_guard_self_test(out_file));
+    }
+    let _ = hardware_guard::init_host_hardware_guard();
+
+    // The worker is a detached, console-less singleton: stderr is a null sink,
+    // so a fatal startup error (corrupt ledger, etc.) would otherwise be
+    // invisible. Give the worker a durable, size-bounded log next to the
+    // runtime; the monitor copies its tail into `host-failure.json`.
+    if args.iter().any(|a| a == "--child") {
+        init_worker_logging();
+    } else {
+        tracing_subscriber::fmt().with_env_filter("info").init();
+    }
     if args.iter().any(|a| a == "gastown-live-e2e") {
         gastown_orto::run_live_e2e_subcommand();
         return;
@@ -456,6 +481,12 @@ fn run_monitor_main() {
 
     let limits_base = WorkerLimits { timeout: Duration::from_secs(60 * 60 * 24 * 7), idle_timeout: None, cancel_flag: Some(Arc::clone(&cancel_flag)), ..Default::default() };
     let mut attempt = 0u32;
+    // Sliding crash window. More than a handful of worker deaths inside the
+    // window means the artifact itself is refusing startup (e.g. a corrupt
+    // ledger): stop respawning, publish the reason, and let the product surface
+    // a repair action instead of grinding the disk forever.
+    let mut crash_window: std::collections::VecDeque<std::time::Instant> =
+        std::collections::VecDeque::new();
     loop {
         let adopted = match (activation.as_ref(), recovered_worker.take()) {
             (Some(ctx), Some(worker)) => {
@@ -557,6 +588,9 @@ fn run_monitor_main() {
         match decision {
             MonitorNext::Exit(code) => {
                 if code == 0 {
+                    // A clean stop clears a previous repair marker so the next
+                    // explicit start is not blocked by stale evidence.
+                    let _ = std::fs::remove_file(runtime_log_dir().join("host-failure.json"));
                     tracing::info!(pid = exited_outcome.pid, "worker exited cleanly; monitor ending");
                 } else {
                     tracing::warn!(
@@ -572,6 +606,36 @@ fn run_monitor_main() {
                 if reset_cancel {
                     cancel_flag.store(false, Ordering::Relaxed);
                 }
+                if matches!(
+                    monitor_action(&exited_outcome.exit_status),
+                    MonitorAction::CrashRetry
+                ) {
+                    let now = std::time::Instant::now();
+                    crash_window.push_back(now);
+                    while crash_window
+                        .front()
+                        .is_some_and(|at| now.duration_since(*at) > CRASH_WINDOW)
+                    {
+                        crash_window.pop_front();
+                    }
+                    if crash_window.len() >= CRASH_LIMIT {
+                        let version = running_version
+                            .lock()
+                            .map(|guard| guard.clone())
+                            .unwrap_or_else(|poison| poison.into_inner().clone());
+                        publish_host_failure(&version, &exe, &exited_outcome, crash_window.len());
+                        tracing::error!(
+                            attempts = crash_window.len(),
+                            version = %version,
+                            "worker crash loop in the last {}s; exiting with repair-required ({}); see host-failure.json",
+                            CRASH_WINDOW.as_secs(),
+                            REPAIR_EXIT_CODE
+                        );
+                        std::process::exit(REPAIR_EXIT_CODE);
+                    }
+                } else {
+                    crash_window.clear();
+                }
                 if !backoff.is_zero() {
                     std::thread::sleep(backoff);
                 }
@@ -580,6 +644,147 @@ fn run_monitor_main() {
     }
 }
 
+const REPAIR_EXIT_CODE: i32 = 78;
+const CRASH_WINDOW: std::time::Duration = std::time::Duration::from_secs(600);
+const CRASH_LIMIT: usize = 5;
+const WORKER_LOG_MAX_BYTES: u64 = 8 * 1024 * 1024;
+
+fn runtime_log_dir() -> std::path::PathBuf {
+    nai_lattice_runtime::RuntimeConfig::default().root
+}
+
+fn worker_log_path() -> std::path::PathBuf {
+    runtime_log_dir().join("host-worker.log")
+}
+
+fn rotate_worker_log() {
+    let path = worker_log_path();
+    if let Ok(meta) = std::fs::metadata(&path) {
+        if meta.len() > WORKER_LOG_MAX_BYTES {
+            let rotated = path.with_extension("log.1");
+            let _ = std::fs::remove_file(&rotated);
+            let _ = std::fs::rename(&path, rotated);
+        }
+    }
+}
+
+#[derive(Clone)]
+struct LogFile(std::sync::Arc<std::sync::Mutex<std::fs::File>>);
+
+impl std::io::Write for LogFile {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let mut f = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        f.write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        let mut f = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        f.flush()
+    }
+}
+
+/// The detached worker has no console: route `tracing` (and panics) to a
+/// durable, size-bounded log so a startup refusal is diagnosable without
+/// manually re-running `--child`.
+fn init_worker_logging() {
+    use std::io::Write as _;
+    let _ = std::fs::create_dir_all(runtime_log_dir());
+    rotate_worker_log();
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(worker_log_path());
+    let Ok(file) = file else {
+        // Never fail startup because the diagnostic log cannot open.
+        tracing_subscriber::fmt().with_env_filter("info").init();
+        return;
+    };
+    let shared = std::sync::Arc::new(std::sync::Mutex::new(file));
+    let writer = std::sync::Arc::clone(&shared);
+    tracing_subscriber::fmt()
+        .with_env_filter("info")
+        .with_writer(move || LogFile(std::sync::Arc::clone(&writer)))
+        .init();
+    let hook_file = std::sync::Arc::clone(&shared);
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Ok(mut f) = hook_file.lock() {
+            let _ = writeln!(f, "PANIC: {info}");
+            let _ = f.flush();
+        }
+        previous(info);
+    }));
+}
+
+/// Record a fatal startup refusal in the worker log (the only channel the
+/// monitor can later read) and exit with the refusal code.
+fn exit_with_log(code: i32, message: String) -> ! {
+    use std::io::Write as _;
+    eprintln!("{message}");
+    let _ = std::fs::create_dir_all(runtime_log_dir());
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(worker_log_path())
+    {
+        let _ = writeln!(f, "{message}");
+        let _ = f.flush();
+    }
+    std::process::exit(code)
+}
+
+fn tail_of(path: &std::path::Path, max: usize) -> String {
+    let Ok(bytes) = std::fs::read(path) else {
+        return String::new();
+    };
+    let start = bytes.len().saturating_sub(max);
+    String::from_utf8_lossy(&bytes[start..]).into_owned()
+}
+
+fn last_error_line(text: &str) -> String {
+    text.lines()
+        .rev()
+        .find(|line| {
+            line.contains("fatal:") || line.contains("ERROR") || line.contains("error")
+        })
+        .unwrap_or("")
+        .trim()
+        .to_string()
+}
+
+/// Durable repair-required marker. NAI OS must refuse to restart the monitor
+/// while this names the active version, instead of spawning/killing forever.
+fn publish_host_failure(
+    version: &str,
+    exe: &std::path::Path,
+    outcome: &nai_lattice_supervisor::WorkerOutcome,
+    attempts: usize,
+) {
+    let log = tail_of(&worker_log_path(), 8 * 1024);
+    let payload = serde_json::json!({
+        "schema": 1,
+        "at_unix_ms": std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64,
+        "version": version,
+        "exe": exe.display().to_string(),
+        "exit": format!("{:?}", outcome.exit_status),
+        "pid": outcome.pid,
+        "attempts": attempts,
+        "window_secs": CRASH_WINDOW.as_secs(),
+        "last_error": last_error_line(&log),
+        "stderr_tail": log,
+        "log": worker_log_path().display().to_string(),
+        "repair": "repair the runtime, install a newer host, or remove host-failure.json to retry this version",
+    });
+    let path = runtime_log_dir().join("host-failure.json");
+    if let Ok(bytes) = serde_json::to_vec_pretty(&payload) {
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, bytes).is_ok() && std::fs::rename(&tmp, &path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+}
 fn log_worker_exit(restart_log: &std::path::Path, outcome: &nai_lattice_supervisor::WorkerOutcome) {
     use std::time::{SystemTime, UNIX_EPOCH};
     let ts = SystemTime::now()
@@ -667,6 +872,19 @@ fn monitor_next(
 /// start under a live maintenance lease, open the runtime, publish endpoints,
 /// register the domain service, rehydrate migration, serve NAF/1.
 fn run_worker_main() {
+    // Resolve the runtime capability policy once, before serving any request.
+    // A missing/invalid policy is a valid restricted state (fail closed); it
+    // never prevents the host from starting.
+    let capability = capability_policy::initialize();
+    tracing::info!(
+        profile = %capability.profile,
+        remote_apps = capability.remote_apps,
+        source = %capability.source,
+        policy = ?capability.policy_path,
+        error = ?capability.error,
+        "runtime capability policy resolved"
+    );
+
     let config = RuntimeConfig::default();
     let runtime_root = config.root.clone();
     let _ = RUNTIME_ROOT.set(config.root.to_string_lossy().into_owned());
@@ -676,10 +894,7 @@ fn run_worker_main() {
     // startup, not silently fall back to the production identity.
     let endpoints = match endpoints::Endpoints::discover() {
         Ok(ep) => ep,
-        Err(e) => {
-            eprintln!("fatal: {e}");
-            std::process::exit(2);
-        }
+        Err(e) => exit_with_log(2, format!("fatal: {e}")),
     };
 
     // Per-user (or per-QA-instance) singleton enforcement (GATE 5): exactly one
@@ -705,15 +920,13 @@ fn run_worker_main() {
     let lock_inspection = MaintenanceLock::new(&config.root).inspect();
     if let StartDecision::Refuse(reason) = startup_lock_decision(&lock_inspection) {
         tracing::warn!(%reason, "refusing to start worker");
-        eprintln!("fatal: {reason}");
-        std::process::exit(75);
+        exit_with_log(75, format!("fatal: {reason}"));
     }
 
-    let rt = match LatticeRuntime::open(config) {
+    let rt = match self_heal::open_runtime_with_self_heal(config) {
         Ok(rt) => Arc::new(rt),
         Err(e) => {
-            eprintln!("fatal: failed to open Lattice runtime: {e}");
-            std::process::exit(2);
+            exit_with_log(2, format!("fatal: failed to open Lattice runtime: {e}"));
         }
     };
     tracing::info!(instance = %rt.instance_id, "NAI fabric host ready");
@@ -782,7 +995,9 @@ fn run_worker_main() {
     gastown_orto::rehydrate_recovered_town();
     gastown_orto::recover_interrupted_primary_on_startup();
     gastown_orto::start_scheduler_thread();
+    self_heal::start(Arc::clone(&rt));
     gastown_orto::start_control_server();
+    crate::lattice_signal::start_background_newswire_sync();
 
     // Loopback JSON capability bridge for non-NAF runtimes (C#/Files). Opt-in.
     naf_json_bridge::start(Arc::clone(&rt));
@@ -862,6 +1077,8 @@ pub(crate) fn handle_connection<S: Read + Write>(
             Ok(e) => e,
             Err(_) => break,
         };
+        let req_id = env.request_id;
+        let req_id_raw = env.request_id_raw.clone();
         let (method, args, producer, idem) = match env.kind {
             Some(pb::envelope::Kind::Request(r)) => {
                 // Carry the ACTUAL envelope producer + idempotency key through to
@@ -908,15 +1125,31 @@ pub(crate) fn handle_connection<S: Read + Write>(
                 } else if method.starts_with("gastown.") {
                     dispatch_gastown(&method, &args, &producer, idem.as_deref(), rt, gastown, now_unix_ms())
                 } else if method == "event.append" || method == "event.append_batch" {
-                    // Canonical append through the runtime, then replay into the
-                    // Gas Town projection when the producer is the Gas Town host.
-                    let result = rt.dispatch(&method, &args, &producer, idem.as_deref());
-                    match result {
-                        Ok(body) => {
-                            maybe_replay_gastown(&args, &producer, rt, gastown);
-                            (0, body, String::new())
+                    // Single source of truth gate: drop TRACE-level records on
+                    // observability.log.v1 unless explicitly allowed in NAI Lattice.
+                    let gated_args = filter_trace_records_if_disabled(&method, &args);
+                    let effective_args = gated_args.as_deref().unwrap_or(&args);
+                    if gated_args.as_ref().is_some_and(|v| v.is_empty()) {
+                        (
+                            0,
+                            serde_json::to_vec(&serde_json::json!({
+                                "ok": true,
+                                "filtered": "trace_disabled"
+                            }))
+                            .unwrap_or_default(),
+                            String::new(),
+                        )
+                    } else {
+                        // Canonical append through the runtime, then replay into the
+                        // Gas Town projection when the producer is the Gas Town host.
+                        let result = rt.dispatch(&method, effective_args, &producer, idem.as_deref());
+                        match result {
+                            Ok(body) => {
+                                maybe_replay_gastown(effective_args, &producer, rt, gastown);
+                                (0, body, String::new())
+                            }
+                            Err(e) => (500, Vec::new(), e.to_string()),
                         }
-                        Err(e) => (500, Vec::new(), e.to_string()),
                     }
                 } else {
                     let result = rt.dispatch(&method, &args, &producer, idem.as_deref());
@@ -930,6 +1163,8 @@ pub(crate) fn handle_connection<S: Read + Write>(
             }
         };
         let resp_env = pb::Envelope {
+            request_id: req_id,
+            request_id_raw: req_id_raw,
             kind: Some(pb::envelope::Kind::Response(pb::Response {
                 status,
                 error,
@@ -943,6 +1178,40 @@ pub(crate) fn handle_connection<S: Read + Write>(
             }
         }
     }
+}
+
+/// Single-owner TRACE ingestion gate: drops `TRACE`-level records on
+/// `observability.log.v1` unless explicitly enabled in NAI Lattice.
+/// Returns `None` to pass `args` through untouched, `Some(Vec::new())` when
+/// every record was filtered out, or `Some(repacked_json)` for partial batches.
+fn filter_trace_records_if_disabled(method: &str, args: &[u8]) -> Option<Vec<u8>> {
+    if crate::lattice_dashboard::trace_enabled() {
+        return None;
+    }
+    let is_trace = |ev: &serde_json::Value| -> bool {
+        let ns = ev.get("namespace").and_then(|v| v.as_str()).unwrap_or("");
+        if ns != "observability.log.v1" {
+            return false;
+        }
+        ev.get("payload")
+            .and_then(|p| p.get("level"))
+            .and_then(|l| l.as_str())
+            .is_some_and(|l| l.eq_ignore_ascii_case("trace"))
+    };
+    let mut val: serde_json::Value = serde_json::from_slice(args).ok()?;
+    if method == "event.append" {
+        return if is_trace(&val) { Some(Vec::new()) } else { None };
+    }
+    let arr = val.get_mut("events").and_then(|e| e.as_array_mut())?;
+    let before = arr.len();
+    arr.retain(|ev| !is_trace(ev));
+    if arr.len() == before {
+        return None;
+    }
+    if arr.is_empty() {
+        return Some(Vec::new());
+    }
+    serde_json::to_vec(&val).ok()
 }
 
 /// Dispatch a `gastown.*` NAF method to the owned Gas Town domain service.

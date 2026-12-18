@@ -10,9 +10,9 @@ description = "Durable, replayable canonical event ledger: segments, BLAKE3 chai
 readme = "README.md"
 
 [dependencies]
-nai-lattice-core = { path = "../lattice-core", version = "0.1.7" }
-nai-lattice-protocol = { path = "../lattice-protocol", version = "0.1.7" }
-nai-lattice-hotstore = { path = "../lattice-hotstore", version = "0.1.7" }
+nai-lattice-core = { path = "../lattice-core", version = "0.1.46" }
+nai-lattice-protocol = { path = "../lattice-protocol", version = "0.1.46" }
+nai-lattice-hotstore = { path = "../lattice-hotstore", version = "0.1.46" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -26,5 +26,5 @@ zstd.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
-nai-lattice-hotstore-surrealkv = { path = "../lattice-hotstore-surrealkv", version = "0.1.7" }
+nai-lattice-hotstore-surrealkv = { path = "../lattice-hotstore-surrealkv", version = "0.1.46" }
 

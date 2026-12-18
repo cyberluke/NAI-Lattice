@@ -40,6 +40,8 @@ pub use pins::{PinError, PinRecord, PinStore, PINS_FILE};
 pub const AUDIT_FILE: &str = "maintenance.audit.jsonl";
 /// Backup collection directory next to the runtime root.
 pub const BACKUP_DIR: &str = "backups";
+/// Legacy backup collection directory next to the runtime root.
+pub const LEGACY_BACKUP_DIR: &str = "backup";
 
 const MIB: u64 = 1024 * 1024;
 const GIB: u64 = 1024 * MIB;
@@ -297,30 +299,43 @@ pub fn safe_prune_plan(paths: &Paths, cfg: &StorageConfig) -> Vec<PruneItem> {
     }
 
     let backups = paths.base.join(BACKUP_DIR);
-    if let Ok(rd) = std::fs::read_dir(&backups) {
-        let backups_cutoff = cutoff_ms(now, cfg.backup_days);
-        for entry in rd.flatten() {
-            let path = entry.path();
-            let Ok(md) = std::fs::symlink_metadata(&path) else {
-                continue;
-            };
-            if !path.is_dir() || is_protected(paths, &path) {
-                continue;
-            }
-            // An unreadable mtime is not evidence of age.
-            let Some(mtime) = mtime_ms(&md) else {
-                continue;
-            };
-            if mtime >= backups_cutoff {
-                continue;
-            }
-            items.push(PruneItem {
-                path: path.clone(),
-                bytes: directory_size(&path),
-                reason: "expired backup",
-                class: "backups",
-            });
+    plan_expired_backup_subdirs(paths, &backups, now, cfg.backup_days, &mut items);
+    let legacy_backups = paths.base.join(LEGACY_BACKUP_DIR);
+    plan_expired_backup_subdirs(paths, &legacy_backups, now, cfg.backup_days, &mut items);
+
+    let base_logs_dir = paths.base.join("logs");
+    let base_log_entries = direct_entries(&base_logs_dir, &["log", "tmp", "partial"]);
+    for entry in &base_log_entries {
+        let Some(mtime) = entry.mtime else {
+            continue;
+        };
+        if mtime >= logs_cutoff || is_protected(paths, &entry.path) {
+            continue;
         }
+        items.push(PruneItem {
+            path: entry.path.clone(),
+            bytes: entry.bytes,
+            reason: "stale log/temp",
+            class: "logs",
+        });
+    }
+
+    // Also include rotated `.log.*` / `.tmp` / `.partial` directly under `<base>`
+    // (never touching the newest active `.log` such as `host-restart.log`).
+    let base_entries = direct_entries(&paths.base, &["tmp", "partial"]);
+    for entry in &base_entries {
+        let Some(mtime) = entry.mtime else {
+            continue;
+        };
+        if mtime >= logs_cutoff || is_protected(paths, &entry.path) {
+            continue;
+        }
+        items.push(PruneItem {
+            path: entry.path.clone(),
+            bytes: entry.bytes,
+            reason: "stale log/temp",
+            class: "logs",
+        });
     }
 
     // Audit rotation is planned separately from deletion: apply rewrites the
@@ -337,6 +352,110 @@ pub fn safe_prune_plan(paths: &Paths, cfg: &StorageConfig) -> Vec<PruneItem> {
     }
 
     items
+}
+
+/// Plan removal of superseded, unpinned, non-rollback runtime directories
+/// beyond `cfg.runtime_keep`. Fails closed if `active.json` is missing or
+/// `pins.json` is corrupt.
+pub fn superseded_runtime_prune_plan(
+    paths: &Paths,
+    cfg: &StorageConfig,
+) -> Result<Vec<PruneItem>, String> {
+    let runtime_root = paths.base.join("runtime");
+    if !runtime_root.is_dir() {
+        return Ok(Vec::new());
+    }
+    let Some(active) = active_runtime_version(paths) else {
+        return Err("active.json is missing or has no version".into());
+    };
+    let previous = previous_runtime_version(paths);
+    let pins = PinStore::new(&paths.base)
+        .list()
+        .map_err(|error| format!("pins file unreadable: {error}"))?;
+    let rd = std::fs::read_dir(&runtime_root)
+        .map_err(|error| format!("read {}: {error}", runtime_root.display()))?;
+    let mut candidates: Vec<(u64, String, PathBuf)> = Vec::new();
+    for entry in rd.flatten() {
+        let path = entry.path();
+        let Ok(md) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !md.is_dir() || is_reparse_point(&md) {
+            continue;
+        }
+        let Some(version) = path.file_name().and_then(|n| n.to_str()).map(str::to_string) else {
+            continue;
+        };
+        if version == active || previous.as_deref() == Some(version.as_str()) {
+            continue;
+        }
+        if pins.iter().any(|pin| pin.version == version) {
+            continue;
+        }
+        let Some(mtime) = mtime_ms(&md) else {
+            continue;
+        };
+        candidates.push((mtime, version, path));
+    }
+    // Keep the newest `cfg.runtime_keep` superseded versions.
+    candidates.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| right.1.cmp(&left.1)));
+    let items = candidates
+        .into_iter()
+        .skip(cfg.runtime_keep)
+        .map(|(_, _, path)| PruneItem {
+            bytes: directory_size(&path),
+            path,
+            reason: "superseded unpinned runtime",
+            class: "runtimes",
+        })
+        .collect();
+    Ok(items)
+}
+
+/// Append a `self_heal` audit record to `<base>/maintenance.audit.jsonl`.
+pub fn append_self_heal_audit(paths: &Paths, detail: &serde_json::Value) -> Result<(), String> {
+    let record = serde_json::json!({
+        "ts_ms": now_ms(),
+        "ts_utc": now_iso(),
+        "action": "self_heal",
+        "result": "ok",
+        "cli_version": env!("CARGO_PKG_VERSION"),
+        "detail": detail,
+    });
+    append_audit(paths, &record)
+}
+
+fn plan_expired_backup_subdirs(
+    paths: &Paths,
+    dir: &Path,
+    now: u64,
+    backup_days: u32,
+    items: &mut Vec<PruneItem>,
+) {
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        let backups_cutoff = cutoff_ms(now, backup_days);
+        for entry in rd.flatten() {
+            let path = entry.path();
+            let Ok(md) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if !path.is_dir() || is_protected(paths, &path) {
+                continue;
+            }
+            let Some(mtime) = mtime_ms(&md) else {
+                continue;
+            };
+            if mtime >= backups_cutoff {
+                continue;
+            }
+            items.push(PruneItem {
+                path: path.clone(),
+                bytes: directory_size(&path),
+                reason: "expired backup",
+                class: "backups",
+            });
+        }
+    }
 }
 
 /// Plan and apply the shared safe prune. `dry_run` changes nothing and appends
@@ -414,6 +533,14 @@ pub fn apply_prune_items(
                     "refusing runtime prune of {}: it is the active runtime",
                     item.path.display()
                 ));
+            }
+            if let Some(previous) = previous_runtime_version(paths) {
+                if item.path.file_name().and_then(|name| name.to_str()) == Some(previous.as_str()) {
+                    return Err(format!(
+                        "refusing runtime prune of {}: it is the rollback target",
+                        item.path.display()
+                    ));
+                }
             }
             // A pinned version is never deletable, even if a caller planned it.
             let pinned = pins.as_ref().and_then(|pins| {
@@ -662,6 +789,17 @@ fn probe_dir(paths: &Paths) -> PathBuf {
 // Audit ledger
 // ---------------------------------------------------------------------------
 
+/// Version recorded in `<base>/previous.json` (rollback target).
+fn previous_runtime_version(paths: &Paths) -> Option<String> {
+    let text = std::fs::read_to_string(paths.base.join("previous.json")).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    value
+        .get("version")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string)
+        .filter(|version| !version.is_empty())
+}
+
 /// Version recorded in `<base>/active.json` (the shared runtime pointer).
 fn active_runtime_version(paths: &Paths) -> Option<String> {
     let text = std::fs::read_to_string(paths.base.join("active.json")).ok()?;
@@ -861,6 +999,7 @@ fn is_protected(paths: &Paths, path: &Path) -> bool {
     let protected_files = [
         paths.root.join("read-model.json"),
         paths.root.join("multi-dim-index.json"),
+        paths.root.join("memory-graph.json"),
         paths.root.join("maintenance.lock.json"),
     ];
     if protected_files.iter().any(|file| same_path(path, file)) {
@@ -889,6 +1028,7 @@ fn is_protected(paths: &Paths, path: &Path) -> bool {
         return true;
     }
     same_path(path, &paths.base.join("active.json"))
+        || same_path(path, &paths.base.join("previous.json"))
 }
 
 /// Resolve `.`/`..` lexically and make the path absolute (no I/O).
@@ -1479,5 +1619,43 @@ mod tests {
         ] {
             assert!(status["classes"][class].is_u64(), "classes.{class}");
         }
+    }
+
+    #[test]
+    fn superseded_runtime_plan_protects_active_previous_pinned_and_keep_n() {
+        let (_dir, paths) = temp_paths();
+        for (i, ver) in ["0.1.30", "0.1.31", "0.1.32", "0.1.33", "0.1.34"]
+            .iter()
+            .enumerate()
+        {
+            let p = paths.base.join("runtime").join(ver).join("nai-fabric-host.exe");
+            write(&p, b"exe");
+            age(paths.base.join("runtime").join(ver).as_path(), (10 - i) as u64);
+        }
+        write(&paths.base.join("active.json"), br#"{"version":"0.1.34"}"#);
+        write(&paths.base.join("previous.json"), br#"{"version":"0.1.30"}"#);
+        PinStore::new(&paths.base)
+            .pin("0.1.31", "manual pin", "test")
+            .unwrap();
+
+        let cfg = StorageConfig {
+            runtime_keep: 1,
+            ..Default::default()
+        };
+        let plan = superseded_runtime_prune_plan(&paths, &cfg).unwrap();
+        let names: Vec<String> = plan
+            .iter()
+            .filter_map(|item| item.path.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .collect();
+        // 0.1.34 active, 0.1.30 rollback target, 0.1.31 pinned, 0.1.33 newest kept -> only 0.1.32 pruned
+        assert_eq!(names, vec!["0.1.32"]);
+
+        let report = apply_prune_items(&paths, &cfg, &plan, false, None).unwrap();
+        assert_eq!(report.items, 1);
+        assert!(!paths.base.join("runtime").join("0.1.32").exists());
+        assert!(paths.base.join("runtime").join("0.1.34").exists());
+        assert!(paths.base.join("runtime").join("0.1.30").exists());
+        assert!(paths.base.join("runtime").join("0.1.31").exists());
+        assert!(paths.base.join("runtime").join("0.1.33").exists());
     }
 }

@@ -271,6 +271,72 @@ impl DurableTemporalJournal {
         Ok((metas, checkpoint))
     }
 
+    /// Recover ONLY the newest `max_events` journal rows into a caller-owned
+    /// projection. This is the bounded-hot-window startup path: an always-on
+    /// host must not replay 192k+ rows into RAM merely to expose a 4k/32k query
+    /// window. Full history remains durable in the journal; older rows are not
+    /// loaded unless a future explicit historical rebuild asks for them.
+    ///
+    /// Falls back to full `recover_stream` when the checkpoint is absent or the
+    /// caller requests an unbounded index.
+    pub fn recover_tail<F>(
+        &self,
+        max_events: usize,
+        mut apply: F,
+    ) -> Result<(JournalCheckpoint, RecoveryReport), LedgerError>
+    where
+        F: FnMut(&[EventMeta]) -> Result<(), LedgerError>,
+    {
+        if max_events == 0 || max_events == usize::MAX {
+            return self.recover_stream(apply);
+        }
+        let total_started = Instant::now();
+        let checkpoint_started = Instant::now();
+        let checkpoint = self.latest_checkpoint()?;
+        let checkpoint_ms = checkpoint_started.elapsed().as_secs_f64() * 1_000.0;
+        let mut report = RecoveryReport {
+            checkpoint_ms,
+            checkpoint_applied_sequence: checkpoint.applied_sequence,
+            checkpoint_indexed_events: checkpoint.indexed_events,
+            ..RecoveryReport::default()
+        };
+        if checkpoint.applied_sequence == 0 {
+            return self.recover_stream(apply);
+        }
+        let start_seq = checkpoint
+            .applied_sequence
+            .saturating_sub(max_events as u64)
+            .saturating_add(1);
+        let prefix = format!("{}/event/", self.prefix).into_bytes();
+        let end = prefix_end(&prefix);
+        let start = self.key(&format!("event/{start_seq:016x}"));
+        let scan_started = Instant::now();
+        let page = self
+            .store
+            .scan_range(&start, Some(&HotKey(end)), max_events)
+            .map_err(|error| {
+                LedgerError::Projection(format!("projection tail recovery range: {error}"))
+            })?;
+        report.scan_ms = scan_started.elapsed().as_secs_f64() * 1_000.0;
+        let decode_started = Instant::now();
+        let mut batch = Vec::with_capacity(page.len());
+        for (_key, value) in &page {
+            let stored: StoredMeta = serde_json::from_slice(&value.0).map_err(|error| {
+                LedgerError::Projection(format!("projection tail recovery meta: {error}"))
+            })?;
+            report.bytes = report.bytes.saturating_add(value.0.len() as u64);
+            batch.push(stored.into_meta());
+        }
+        report.decode_ms = decode_started.elapsed().as_secs_f64() * 1_000.0;
+        let apply_started = Instant::now();
+        apply(&batch)?;
+        report.apply_ms = apply_started.elapsed().as_secs_f64() * 1_000.0;
+        report.pages = 1;
+        report.events = batch.len() as u64;
+        report.total_ms = total_started.elapsed().as_secs_f64() * 1_000.0;
+        Ok((checkpoint, report))
+    }
+
     /// Stream recovery pages directly into a caller-owned projection. This is
     /// the bounded path used by `MultiDimIndex::open_durable`: memory is one
     /// page, not the full event set, and the durable checkpoint is read once.
@@ -342,6 +408,141 @@ impl DurableTemporalJournal {
         report.total_ms = total_started.elapsed().as_secs_f64() * 1_000.0;
         Ok((checkpoint, report))
     }
+
+    /// Prune derived `event/<seq>` rows older than the newest `retain_events`
+    /// sequences from the HotStore — plus any legacy `time/` and `dim/` keys
+    /// left behind by older versions — while preserving `checkpoint` and newer
+    /// keys. Canonical events remain untouched in `v1/ledger`.
+    pub fn prune_keeping_tail(&self, retain_events: usize) -> Result<usize, LedgerError> {
+        self.prune_keeping_tail_or_before(retain_events, None)
+    }
+
+    /// Prune derived `event/<seq>` rows older than `retain_events` OR with
+    /// `ingest_ts_ms < before_ingest_ms` (prior-release historical rows), plus
+    /// any legacy `time/` and `dim/` keys. Preserves `checkpoint` and `v1/ledger`.
+    pub fn prune_keeping_tail_or_before(
+        &self,
+        retain_events: usize,
+        before_ingest_ms: Option<i64>,
+    ) -> Result<usize, LedgerError> {
+        let checkpoint = self.latest_checkpoint()?;
+        if checkpoint.applied_sequence == 0 {
+            return Ok(0);
+        }
+        let cutoff_seq = checkpoint
+            .applied_sequence
+            .saturating_sub(retain_events as u64);
+        let mut deleted = 0usize;
+        if cutoff_seq > 0 {
+            let prefix = format!("{}/event/", self.prefix).into_bytes();
+            let end_exclusive = self.key(&format!("event/{cutoff_seq:016x}"));
+            deleted = deleted.saturating_add(self.delete_range(prefix, end_exclusive)?);
+        }
+        if let Some(ts_cutoff) = before_ingest_ms.filter(|ts| *ts > 0) {
+            deleted = deleted.saturating_add(
+                self.delete_before_ingest_ms(ts_cutoff, checkpoint.applied_sequence)?,
+            );
+        }
+        // Reclaim legacy 11x write-amplification keys (`time/` and `dim/`)
+        // that older runtime versions wrote alongside `event/`.
+        for legacy_sub in ["time/", "dim/"] {
+            let prefix = format!("{}/{}", self.prefix, legacy_sub).into_bytes();
+            let end_exclusive = HotKey(prefix_end(&prefix));
+            deleted = deleted.saturating_add(self.delete_range(prefix, end_exclusive)?);
+        }
+        if deleted > 0 {
+            let _ = self.store.flush();
+        }
+        Ok(deleted)
+    }
+
+    fn delete_before_ingest_ms(
+        &self,
+        ts_cutoff: i64,
+        max_seq: u64,
+    ) -> Result<usize, LedgerError> {
+        const BATCH: usize = 500;
+        let prefix = format!("{}/event/", self.prefix).into_bytes();
+        let end_exclusive = self.key(&format!("event/{:016x}", max_seq.saturating_add(1)));
+        let mut start = prefix;
+        let mut deleted = 0usize;
+        loop {
+            let page = self
+                .store
+                .scan_range(&HotKey(start.clone()), Some(&end_exclusive), BATCH)
+                .map_err(|error| LedgerError::Projection(format!("journal release prune scan: {error}")))?;
+            if page.is_empty() {
+                break;
+            }
+            let Some(last_key) = page.last().map(|(k, _)| k.0.clone()) else {
+                break;
+            };
+            let n = page.len();
+            let mut ops: Vec<(HotKey, Option<HotValue>)> = Vec::new();
+            let mut saw_newer = false;
+            for (key, value) in page {
+                let stored: StoredMeta = serde_json::from_slice(&value.0).map_err(|error| {
+                    LedgerError::Projection(format!("journal release prune meta: {error}"))
+                })?;
+                if stored.ingest_ts_ms < ts_cutoff {
+                    ops.push((key, None));
+                } else {
+                    saw_newer = true;
+                }
+            }
+            if !ops.is_empty() {
+                let count = ops.len();
+                self.store
+                    .write_batch(&ops)
+                    .map_err(|error| LedgerError::Projection(format!("journal release prune batch: {error}")))?;
+                deleted = deleted.saturating_add(count);
+            }
+            // `ingest_ts_ms` is monotonically non-decreasing with sequence; once
+            // a page hits the active release timestamp, stop scanning.
+            if saw_newer || n < BATCH {
+                break;
+            }
+            start = last_key;
+            start.push(0);
+            if start >= end_exclusive.0 {
+                break;
+            }
+        }
+        Ok(deleted)
+    }
+
+    fn delete_range(&self, mut start: Vec<u8>, end_exclusive: HotKey) -> Result<usize, LedgerError> {
+        const BATCH: usize = 2_000;
+        let mut deleted = 0usize;
+        loop {
+            let page = self
+                .store
+                .scan_range(&HotKey(start.clone()), Some(&end_exclusive), BATCH)
+                .map_err(|error| LedgerError::Projection(format!("journal prune scan: {error}")))?;
+            if page.is_empty() {
+                break;
+            }
+            let Some(last_key) = page.last().map(|(k, _)| k.0.clone()) else {
+                break;
+            };
+            let ops: Vec<(HotKey, Option<HotValue>)> =
+                page.into_iter().map(|(key, _)| (key, None)).collect();
+            let n = ops.len();
+            self.store
+                .write_batch(&ops)
+                .map_err(|error| LedgerError::Projection(format!("journal prune batch: {error}")))?;
+            deleted = deleted.saturating_add(n);
+            if n < BATCH {
+                break;
+            }
+            start = last_key;
+            start.push(0);
+            if start >= end_exclusive.0 {
+                break;
+            }
+        }
+        Ok(deleted)
+    }
 }
 
 /// Exclusive upper bound for `[prefix .. prefix+1)` scanning.
@@ -362,6 +563,161 @@ fn now_ms() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_millis() as i64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nai_lattice_hotstore::HotStoreError;
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+
+    #[derive(Debug, Default)]
+    struct MemHotStore(Mutex<BTreeMap<Vec<u8>, Vec<u8>>>);
+
+    impl HotStore for MemHotStore {
+        fn get(&self, key: &HotKey) -> Result<Option<HotValue>, HotStoreError> {
+            Ok(self.0.lock().unwrap().get(&key.0).cloned().map(HotValue))
+        }
+        fn put(&self, key: &HotKey, value: &HotValue) -> Result<(), HotStoreError> {
+            self.0.lock().unwrap().insert(key.0.clone(), value.0.clone());
+            Ok(())
+        }
+        fn delete(&self, key: &HotKey) -> Result<bool, HotStoreError> {
+            Ok(self.0.lock().unwrap().remove(&key.0).is_some())
+        }
+        fn exists(&self, key: &HotKey) -> Result<bool, HotStoreError> {
+            Ok(self.0.lock().unwrap().contains_key(&key.0))
+        }
+        fn scan_prefix(&self, prefix: &[u8]) -> Result<Vec<HotKey>, HotStoreError> {
+            Ok(self
+                .0
+                .lock()
+                .unwrap()
+                .keys()
+                .filter(|k| k.starts_with(prefix))
+                .cloned()
+                .map(HotKey)
+                .collect())
+        }
+        fn scan_range(
+            &self,
+            start: &HotKey,
+            end_exclusive: Option<&HotKey>,
+            limit: usize,
+        ) -> Result<Vec<(HotKey, HotValue)>, HotStoreError> {
+            let guard = self.0.lock().unwrap();
+            let mut out = Vec::new();
+            for (k, v) in guard.range(start.0.clone()..) {
+                if let Some(end) = end_exclusive {
+                    if k >= &end.0 {
+                        break;
+                    }
+                }
+                out.push((HotKey(k.clone()), HotValue(v.clone())));
+                if out.len() >= limit {
+                    break;
+                }
+            }
+            Ok(out)
+        }
+        fn write_batch(&self, ops: &[(HotKey, Option<HotValue>)]) -> Result<(), HotStoreError> {
+            let mut guard = self.0.lock().unwrap();
+            for (k, v) in ops {
+                match v {
+                    Some(val) => {
+                        guard.insert(k.0.clone(), val.0.clone());
+                    }
+                    None => {
+                        guard.remove(&k.0);
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn prune_keeping_tail_reclaims_old_events_and_legacy_time_dim_keys() {
+        let store = Arc::new(MemHotStore::default());
+        let journal = DurableTemporalJournal::new(store.clone(), "multi-dim");
+        let metas: Vec<EventMeta> = (1..=10)
+            .map(|seq| EventMeta {
+                seq,
+                event_id: None,
+                ts_ms: 1_700_000_000_000 + seq as i64,
+                ingest_ts_ms: 1_700_000_000_000 + seq as i64,
+                namespace: "observability.log.v1".to_string(),
+                entity_id: None,
+                event_type: "log.record".to_string(),
+                producer_app: "test".to_string(),
+                correlation_id: None,
+                component: None,
+                level: None,
+                operation: None,
+                trace_id: None,
+                span_id: None,
+                request_id: None,
+                caller: None,
+                callee: None,
+                message: None,
+                record: None,
+            })
+            .collect();
+        journal.append(&metas).unwrap();
+        // Inject legacy `time/` and `dim/` keys as older versions did.
+        store
+            .put(&HotKey(b"multi-dim/time/0001".to_vec()), &HotValue(b"1".to_vec()))
+            .unwrap();
+        store
+            .put(&HotKey(b"multi-dim/dim/ns/0001".to_vec()), &HotValue(b"1".to_vec()))
+            .unwrap();
+
+        let pruned = journal.prune_keeping_tail(4).unwrap();
+        // Applied=10, retain=4 => cutoff_seq=6 => deletes seq 1..=5 (5) + 2 legacy keys = 7.
+        assert_eq!(pruned, 7);
+        assert!(store.scan_prefix(b"multi-dim/time/").unwrap().is_empty());
+        assert!(store.scan_prefix(b"multi-dim/dim/").unwrap().is_empty());
+        assert!(store.exists(&HotKey(b"multi-dim/checkpoint".to_vec())).unwrap());
+        assert_eq!(store.scan_prefix(b"multi-dim/event/").unwrap().len(), 5);
+    }
+
+    #[test]
+    fn prune_keeping_tail_or_before_drops_pre_release_rows() {
+        let store = Arc::new(MemHotStore::default());
+        let journal = DurableTemporalJournal::new(store.clone(), "multi-dim");
+        let metas: Vec<EventMeta> = (1..=6)
+            .map(|seq| EventMeta {
+                seq,
+                event_id: None,
+                ts_ms: if seq <= 4 { 1_000 } else { 5_000 },
+                ingest_ts_ms: if seq <= 4 { 1_000 } else { 5_000 },
+                namespace: "observability.log.v1".to_string(),
+                entity_id: None,
+                event_type: "log.record".to_string(),
+                producer_app: "test".to_string(),
+                correlation_id: None,
+                component: None,
+                level: None,
+                operation: None,
+                trace_id: None,
+                span_id: None,
+                request_id: None,
+                caller: None,
+                callee: None,
+                message: None,
+                record: None,
+            })
+            .collect();
+        journal.append(&metas).unwrap();
+
+        let pruned = journal
+            .prune_keeping_tail_or_before(100, Some(3_000))
+            .unwrap();
+        assert_eq!(pruned, 4);
+        assert!(store.exists(&HotKey(b"multi-dim/checkpoint".to_vec())).unwrap());
+        assert_eq!(store.scan_prefix(b"multi-dim/event/").unwrap().len(), 2);
+    }
 }
 
 

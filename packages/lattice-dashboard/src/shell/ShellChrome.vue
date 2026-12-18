@@ -10,15 +10,17 @@ import {
 import { APP_CONTEXT_KEY } from '../app-context';
 import TickerSettings from '../ticker/TickerSettings.vue';
 import { useTickerConfig, useTickerRuntime } from '../ticker/useTickerConfig';
-import { formatAge, formatClock, formatCount, formatUptime } from '../ui/format';
+import { formatAge, formatBytes, formatClock, formatCount, formatUptime } from '../ui/format';
 import { parseDeepLinks } from './deeplinks';
 import { useNow } from './useNow';
 import type { WorkspaceAction } from './workspace-actions';
 import type { WorkspacePreset } from '../workspace/presets';
+import { LATTICE_VERSION } from '../version';
+import { isModuleType } from '../workspace/schema';
 
 withDefaults(
   defineProps<{
-    /** Active workspace preset; Saigon is canonical. */
+    /** Active workspace preset; the observability layout is canonical. */
     preset?: WorkspacePreset;
   }>(),
   { preset: 'saigon' },
@@ -242,14 +244,14 @@ const fdc3Label = computed(() => {
           : fdc3ChannelMode.value === 'default'
             ? 'default channel'
             : 'channel unknown';
-      return `FDC3: ${agentName.value ?? 'ready'} · ${channel}`;
+      return `FDC3 EXTERNAL: ${agentName.value ?? 'ready'} · ${channel}`;
     }
     case 'unavailable':
-      return 'FDC3: no desktop agent';
+      return 'FDC3 EXTERNAL: none';
     case 'error':
-      return 'FDC3: listener error';
+      return 'FDC3 EXTERNAL: error';
     default:
-      return 'FDC3: discovering…';
+      return 'FDC3 EXTERNAL: discovering…';
   }
 });
 
@@ -266,7 +268,12 @@ const fdc3Tone = computed(() => {
   }
 });
 
-const fdc3Title = computed(() => fdc3Detail.value ?? 'FDC3 status');
+const fdc3Title = computed(() => {
+  const detail = fdc3Detail.value ?? 'external FDC3 desktop agent unavailable';
+  return fdc3Status.value === 'ready'
+    ? `${detail} · external desktop agent`
+    : `${detail} · built-in Lattice gateway remains active for host-approved apps`;
+});
 
 // The local hub is the supported FDC3-shaped app directory/context/intent bus
 // for Lattice modules. It is intentionally distinct from an optional external
@@ -302,6 +309,10 @@ const kpis = computed<Kpi[]>(() => {
         ? `${stream.activeSseClients ?? '—'}/${stream.maxSseClients ?? '—'}`
         : null;
   const errors = s?.errors ?? null;
+  const storage = s?.storage ?? null;
+  const storagePressure = storage?.pressure ?? 'unknown';
+  const storageTone: Kpi['tone'] =
+    storagePressure === 'critical' ? 'bad' : storagePressure === 'elevated' ? 'warn' : 'default';
   return [
     {
       id: 'lines',
@@ -312,10 +323,22 @@ const kpis = computed<Kpi[]>(() => {
     },
     {
       id: 'errors',
-      label: 'Warn + Error',
+      label: 'Warn/Error records',
       value: formatCount(errors),
       tone: errors !== null && errors > 0 ? 'warn' : 'default',
-      title: 'Warn and error records in the summary window',
+      title: 'Warn and error log records in the bounded summary window (volume, not open findings)',
+    },
+    {
+      id: 'storage',
+      label: 'Storage',
+      value: storage === null ? '—' : storagePressure.toUpperCase(),
+      tone: storage === null ? 'default' : storageTone,
+      title:
+        storage === null
+          ? 'This host does not expose summary.storage'
+          : storage.usedBytes !== null && storage.budgetBytes !== null
+            ? `Storage pressure ${storagePressure} · ${formatBytes(storage.usedBytes)} used of ${formatBytes(storage.budgetBytes)} headroom budget · open the Storage panel for the measured cause`
+            : `Storage pressure ${storagePressure} · open the Storage panel for the measured cause`,
     },
     {
       id: 'traces',
@@ -364,6 +387,70 @@ const healthTone = computed(() => {
 });
 const healthUptime = computed(() => formatUptime(summaryRef.value?.health?.uptimeMs ?? null));
 const summaryAge = computed(() => formatAge(lastFetchedAt.value, now.value));
+
+/** Canonical attention: the same verdict the toolbar widget and tabs read. */
+const attention = computed(() => summaryRef.value?.attention ?? null);
+const attentionFinding = computed(() => attention.value?.findings[0] ?? null);
+const attentionTone = computed<'bad' | 'warn' | 'muted'>(() => {
+  switch (attention.value?.level) {
+    case 'critical':
+      return 'bad';
+    case 'warning':
+      return 'warn';
+    case 'notice':
+      return 'muted';
+    default:
+      return 'muted';
+  }
+});
+const attentionLabel = computed(() => {
+  const info = attention.value;
+  if (info === null) return '';
+  const headline = info.headline ?? info.level;
+  const extra =
+    info.counts.critical + info.counts.warning + info.counts.notice > 1
+      ? ` · +${info.counts.critical + info.counts.warning + info.counts.notice - 1}`
+      : '';
+  return `${headline}${extra}`;
+});
+const attentionTitle = computed(() => {
+  const info = attention.value;
+  if (info === null) return '';
+  const finding = attentionFinding.value;
+  const detail = finding?.detail ? `${finding.detail} ` : '';
+  const counts = `${info.counts.critical} critical · ${info.counts.warning} warning · ${info.counts.notice} notice`;
+  return `${detail}(${counts})`;
+});
+const attentionVisible = computed(
+  () => attention.value !== null && attention.value.level !== 'ok',
+);
+
+/** Host version first; the dashboard bundle version is the honest fallback. */
+const versionLabel = computed(() =>
+  summaryRef.value?.version?.host ? `v${summaryRef.value.version.host}` : `ui ${LATTICE_VERSION}`,
+);
+const versionTitle = computed(() => {
+  const version = summaryRef.value?.version;
+  if (version === null || version === undefined) {
+    return `Dashboard ${LATTICE_VERSION} · host version not measured`;
+  }
+  const parts = [
+    `Host ${version.host ?? 'unknown'}`,
+    `dashboard ${version.dashboard ?? LATTICE_VERSION}`,
+    version.protocolMin !== null && version.protocolMax !== null
+      ? `protocol ${version.protocolMin}–${version.protocolMax}`
+      : null,
+    version.storageSchema !== null ? `storage schema ${version.storageSchema}` : null,
+  ];
+  return parts.filter((part): part is string => part !== null).join(' · ');
+});
+
+function openAttention(): void {
+  const panel = attentionFinding.value?.panel;
+  if (panel !== undefined && isModuleType(panel)) {
+    context?.investigation.requestPanel(panel);
+  }
+}
 </script>
 
 <template>
@@ -379,28 +466,43 @@ const summaryAge = computed(() => formatAge(lastFetchedAt.value, now.value));
         draggable="false"
       />
       <div class="brand-text">
-        <h1>NAI LATTICE</h1>
+        <div class="brand-line">
+          <h1>NAI LATTICE</h1>
+          <span class="brand-version nai-numbers" :title="versionTitle">{{ versionLabel }}</span>
+        </div>
         <span class="brand-sub">OBSERVABILITY TERMINAL</span>
       </div>
     </div>
 
-    <div class="header-field">
+    <div class="header-field header-field--namespace">
       <span class="header-label">namespace</span>
       <span class="header-value nai-mono">observability.log.v1</span>
     </div>
 
-    <div class="header-field">
+    <div class="header-field header-field--clock">
       <span class="header-label">clock</span>
       <time class="header-value nai-numbers" :datetime="new Date(now).toISOString()">{{ clockLabel }}</time>
     </div>
 
-    <div class="header-field">
+    <div class="header-field header-field--health">
       <span class="header-label">health</span>
       <span class="header-value" :class="`tone--${healthTone}`">
         {{ healthState ?? 'unknown' }}
         <span class="muted">· up {{ healthUptime }}</span>
       </span>
     </div>
+
+    <button
+      v-if="attentionVisible"
+      type="button"
+      class="status-chip attention-chip"
+      :class="`tone--${attentionTone}`"
+      :title="attentionTitle"
+      :aria-label="`Attention: ${attentionLabel}. Open the panel that owns the worst measured condition.`"
+      @click="openAttention"
+    >
+      ATTENTION <strong>{{ attentionLabel }}</strong>
+    </button>
 
     <div class="header-spacer" />
 
@@ -453,7 +555,7 @@ const summaryAge = computed(() => formatAge(lastFetchedAt.value, now.value));
       <button
         type="button"
         class="layout-action"
-        title="Open Layout & Appearance: live Saigon theme, Dockview geometry, presets and named layouts"
+        title="Open Layout & Appearance: theme, Dockview geometry, presets and named layouts"
         aria-label="Open layout and appearance"
         aria-keyshortcuts="Alt+L"
         @click="emit('appearance')"
@@ -556,7 +658,7 @@ const summaryAge = computed(() => formatAge(lastFetchedAt.value, now.value));
           title="Observability workspace: stream, traces, topology, health and storage"
           @click="emit('preset', 'saigon')"
         >
-          SAIGON
+          LATTICE
         </button>
         <button
           type="button"
@@ -572,7 +674,7 @@ const summaryAge = computed(() => formatAge(lastFetchedAt.value, now.value));
     </nav>
   </header>
 
-  <section class="kpi-ribbon" aria-label="Telemetry counters">
+  <section v-if="preset !== 'markets'" class="kpi-ribbon" aria-label="Telemetry counters">
     <article
       v-for="kpi in kpis"
       :key="kpi.id"
@@ -629,6 +731,24 @@ const summaryAge = computed(() => formatAge(lastFetchedAt.value, now.value));
   line-height: 1.1;
 }
 
+.brand-line {
+  display: flex;
+  align-items: baseline;
+  gap: var(--nai-space-3);
+}
+
+.brand-version {
+  padding: 1px 5px;
+  border: var(--nai-hairline) solid var(--nai-line);
+  border-radius: 2px;
+  background: var(--nai-panel-2);
+  color: var(--nai-dim);
+  font-size: 8px;
+  letter-spacing: 0.6px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
 .brand h1 {
   font-size: 13px;
   letter-spacing: 1.6px;
@@ -649,18 +769,24 @@ const summaryAge = computed(() => formatAge(lastFetchedAt.value, now.value));
   gap: var(--nai-space-3);
   min-width: 0;
   flex: 0 1 auto;
+  overflow: hidden;
 }
 
 .header-label {
+  flex: 0 0 auto;
   color: var(--nai-dim);
   font-size: var(--nai-font-size-xs);
   text-transform: uppercase;
   letter-spacing: 0.6px;
+  white-space: nowrap;
 }
 
 .header-value {
+  min-width: 0;
+  overflow: hidden;
   color: var(--nai-fg);
   font-size: var(--nai-font-size-sm);
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -721,6 +847,26 @@ const summaryAge = computed(() => formatAge(lastFetchedAt.value, now.value));
 
 .ticker-chip:hover {
   border-color: var(--nai-accent);
+  background: var(--nai-hover);
+}
+
+.attention-chip {
+  cursor: pointer;
+}
+
+.attention-chip strong {
+  font-weight: 600;
+}
+
+.attention-chip.tone--bad {
+  border-color: var(--nai-bad);
+}
+
+.attention-chip.tone--warn {
+  border-color: var(--nai-warn);
+}
+
+.attention-chip:hover {
   background: var(--nai-hover);
 }
 
@@ -810,8 +956,8 @@ const summaryAge = computed(() => formatAge(lastFetchedAt.value, now.value));
 }
 
 .modules-action {
-  border-color: var(--nai-module-beehive) !important;
-  background: var(--nai-module-beehive) !important;
+  border-color: var(--nai-module-hive) !important;
+  background: var(--nai-module-hive) !important;
   color: #171307 !important;
   box-shadow: inset 0 1px rgba(255, 255, 255, 0.28);
 }
@@ -822,9 +968,9 @@ const summaryAge = computed(() => formatAge(lastFetchedAt.value, now.value));
 }
 
 .modules-action:hover {
-  background: var(--nai-module-beehive-surface) !important;
-  color: var(--nai-module-beehive) !important;
-  border-color: var(--nai-module-beehive) !important;
+  background: var(--nai-module-hive-surface) !important;
+  color: var(--nai-module-hive) !important;
+  border-color: var(--nai-module-hive) !important;
 }
 
 .layout-action {
@@ -855,7 +1001,7 @@ const summaryAge = computed(() => formatAge(lastFetchedAt.value, now.value));
   min-width: 190px;
   padding: 4px;
   border: 1px solid var(--nai-line-strong);
-  border-top: 2px solid var(--nai-module-beehive);
+  border-top: 2px solid var(--nai-module-hive);
   border-radius: var(--nai-tab-radius);
   background: var(--nai-panel);
   box-shadow: var(--nai-shadow);
@@ -1023,19 +1169,61 @@ const summaryAge = computed(() => formatAge(lastFetchedAt.value, now.value));
   color: var(--nai-dim);
 }
 
-@media (max-width: 1180px) {
-  .header-field:nth-of-type(3) {
+/*
+ * Header responsiveness. Fields are allowed to shrink (with ellipsis) so two
+ * labels can never paint over each other, and low-priority ambient fields are
+ * removed at explicit breakpoints instead of being squeezed to zero width.
+ */
+@media (max-width: 1720px) {
+  .cursor-field {
+    display: none;
+  }
+}
+
+@media (max-width: 1560px) {
+  .header-field--health {
+    display: none;
+  }
+}
+
+@media (max-width: 1480px) {
+  /* Ambient discovery status is the first thing to go: MODULES, LAYOUT and
+     WORKSPACE stay reachable, and measured attention remains visible. */
+  .status-chip:not(.connection):not(.ticker-chip):not(.attention-chip) {
+    display: none;
+  }
+}
+
+@media (max-width: 1380px) {
+  .header-field--namespace {
     display: none;
   }
 
   .brand-sub {
     display: none;
   }
+}
 
-  /* Keep MODULES, LAYOUT and the workspace commands visible on 800–1180 CSS
-     px (a 1600 px 200% DPI WebView2 is 800 CSS px). FDC3 discovery is ambient
-     status, not a primary composition action. */
-  .status-chip:not(.connection):not(.ticker-chip) {
+@media (max-width: 1240px) {
+  .ticker-control {
+    display: none;
+  }
+}
+
+@media (max-width: 1200px) {
+  .header-field--clock {
+    display: none;
+  }
+}
+
+@media (max-width: 1040px) {
+  .header-field {
+    display: none;
+  }
+}
+
+@media (max-width: 880px) {
+  .status-chip.connection {
     display: none;
   }
 }
@@ -1043,10 +1231,6 @@ const summaryAge = computed(() => formatAge(lastFetchedAt.value, now.value));
 @media (max-width: 900px) {
   .kpi-ribbon {
     grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-
-  .header-field {
-    display: none;
   }
 }
 </style>

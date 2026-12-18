@@ -1,6 +1,6 @@
 [package]
 name = "nai-fabric-host"
-version.workspace = true
+version = "0.1.46"
 edition.workspace = true
 license.workspace = true
 publish = false
@@ -15,10 +15,17 @@ path = "src/main.rs"
 name = "helldesk-release"
 path = "src/bin/helldesk-release.rs"
 
+[features]
+# Build-time restricted activation: remote application embedding is disabled
+# unconditionally and cannot be re-enabled by environment/config at runtime.
+restricted-remote-apps = []
+
 [dependencies]
 nai-lattice-core = { path = "../../crates/lattice-core" }
+nai-lattice-guard = { path = "../../crates/lattice-guard" }
 nai-lattice-protocol = { path = "../../crates/lattice-protocol" }
 nai-lattice-runtime = { path = "../../crates/lattice-runtime" }
+nai-lattice-storage = { path = "../../crates/lattice-storage" }
 nai-lattice-gastown = { path = "../../crates/lattice-gastown" }
 nai-lattice-ledger = { path = "../../crates/lattice-ledger" }
 nai-lattice-graph = { path = "../../crates/lattice-graph" }
@@ -69,9 +76,13 @@ windows = { version = "0.58", features = [
     # adapter identity/memory, Level Zero Sysman temperature, and the loaded
     # NPU runtime/compiler modules.
     "Win32_System_Performance",
+    "Win32_System_Power",
+    "Win32_System_ProcessStatus",
     "Win32_System_LibraryLoader",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Foundation",
 ] }
+
+

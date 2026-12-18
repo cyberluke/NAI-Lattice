@@ -30,6 +30,28 @@ const invalidReason = computed(() => {
   return 'a remote app must not share the dashboard origin';
 });
 
+const previewMode = computed(() => descriptor.value?.previewPath !== undefined);
+
+/**
+ * A host preview document is same-origin, script-free and frames exactly this
+ * record's origin. Without it, only a direct frame is possible; that is the
+ * plain-browser/dev fallback, and the host CSP still applies.
+ */
+const frameSrc = computed<string | null>(() => {
+  const app = descriptor.value;
+  if (app === null) return null;
+  if (app.previewPath === undefined) return app.url;
+  const origin = currentDashboardOrigin();
+  if (origin.length === 0) return null;
+  try {
+    const preview = new URL(app.previewPath, origin);
+    preview.searchParams.set('appId', app.appId);
+    return preview.toString();
+  } catch {
+    return null;
+  }
+});
+
 const adapterReady = computed(() => context?.interop.status.value === 'ready');
 
 function reload(): void {
@@ -67,7 +89,9 @@ function openDirectory(): void {
         <p v-else class="remote-origin">{{ invalidReason }}</p>
       </div>
       <div class="remote-actions">
-        <span class="chip chip--sandbox">SANDBOX</span>
+        <span class="chip" :class="previewMode ? 'chip--preview' : 'chip--sandbox'">
+          {{ previewMode ? 'HOST SANDBOX PREVIEW' : 'DIRECT SANDBOX' }}
+        </span>
         <span class="chip">NO FDC3 INJECTION</span>
         <span class="chip">NO NATIVE ACCESS</span>
         <button class="btn" :disabled="descriptor === null" @click="reload">RELOAD</button>
@@ -88,9 +112,10 @@ function openDirectory(): void {
     <div v-if="descriptor" class="frame-wrap">
       <iframe
         :key="reloadKey"
-        :src="descriptor.url"
+        :src="frameSrc ?? undefined"
         :title="descriptor.title"
         class="remote-frame"
+        :data-remote-preview="previewMode ? 'host' : 'direct'"
         sandbox="allow-scripts allow-same-origin allow-forms"
         referrerpolicy="no-referrer"
         allow="fullscreen"
@@ -105,7 +130,14 @@ function openDirectory(): void {
 
     <footer class="remote-footer">
       <span class="mono">{{ descriptor?.appId ?? '—' }}</span>
-      <span>
+      <span v-if="previewMode">
+        This is third-party web content inside the host's script-free preview document. The
+        application is loaded directly from its own origin. Lattice does not inject
+        <code>window.fdc3</code>, does not post messages into it and grants it no native
+        capability. Use <strong>OPEN FDC3</strong> for a host-approved app that needs FDC3
+        messaging.
+      </span>
+      <span v-else>
         This frame is third-party web content. Lattice does not inject <code>window.fdc3</code>,
         does not post messages into it and grants it no native capability. Use an external
         Desktop Agent for real FDC3 interop.
@@ -175,6 +207,11 @@ function openDirectory(): void {
 .chip--sandbox {
   border-color: var(--nai-warn);
   color: var(--nai-warn);
+}
+
+.chip--preview {
+  border-color: var(--nai-accent);
+  color: var(--nai-accent);
 }
 
 .frame-wrap {

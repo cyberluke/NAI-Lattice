@@ -68,6 +68,7 @@ export class TelemetryFeed {
   readonly status: ShallowRef<StatusPayload | null> = shallowRef(null);
   readonly stats: ShallowRef<Record<string, unknown> | null> = shallowRef(null);
   readonly lifecycle: ShallowRef<LifecyclePayload | null> = shallowRef(null);
+  readonly traceEnabled: ShallowRef<boolean> = shallowRef(false);
   readonly lastError: ShallowRef<string | null> = shallowRef(null);
   readonly lastEventAt: ShallowRef<number | null> = shallowRef(null);
   /** Reactive cursor for header display, advanced only on the render cadence. */
@@ -248,6 +249,25 @@ export class TelemetryFeed {
       if (this.source !== source) return;
       this.onLifecycleEvent(event);
     });
+    source.addEventListener('policy', (event) => {
+      if (this.source !== source) return;
+      this.onPolicyEvent(event);
+    });
+  }
+
+  async setTraceEnabled(enabled: boolean): Promise<boolean> {
+    const response = await fetch('/lattice/api/observability/policy', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ traceEnabled: enabled }),
+    });
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+    const json = (await response.json()) as { traceEnabled?: unknown };
+    const next = Boolean(json.traceEnabled);
+    this.traceEnabled.value = next;
+    return next;
   }
 
   private resumeUrl(): string {
@@ -334,6 +354,17 @@ export class TelemetryFeed {
     this.lifecycle.value = payload as LifecyclePayload;
     this.lastEventAtValue = this.now();
     this.scheduleFlush();
+  }
+
+  private onPolicyEvent(event: MessageEvent): void {
+    const payload = safeJson(typeof event.data === 'string' ? event.data : '');
+    if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
+      return;
+    }
+    const trace = (payload as { traceEnabled?: unknown }).traceEnabled;
+    if (typeof trace === 'boolean') {
+      this.traceEnabled.value = trace;
+    }
   }
 
   private noteGap(gap: GapInfo): void {

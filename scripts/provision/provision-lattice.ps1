@@ -331,7 +331,7 @@ try {
     foreach ($item in $plan) {
         $payload = @{ Package = $item.package; Root = $ExtensionsRoot }
         if ($Force) { $payload.Force = $true }
-        $output = & pwsh -NoProfile -File $installer @payload 2>&1
+        $output = & pwsh -NoProfile -ExecutionPolicy Bypass -File $installer @payload 2>&1
         if ($LASTEXITCODE -ne 0) {
             throw "extension install failed: $($item.id) $($item.version): $output"
         }

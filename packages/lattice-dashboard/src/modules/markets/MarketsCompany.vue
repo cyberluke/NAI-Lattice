@@ -205,8 +205,10 @@ onBeforeUnmount(() => {
   height: 100%;
   min-height: 0;
   padding: var(--nai-space-4);
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
   background: var(--nai-panel);
+  container-type: inline-size;
 }
 
 .panel-head {
@@ -216,6 +218,10 @@ onBeforeUnmount(() => {
   gap: var(--nai-space-4);
   padding-bottom: var(--nai-space-3);
   border-bottom: 1px solid var(--nai-line);
+}
+
+.panel-head > div {
+  min-width: 0;
 }
 
 .eyebrow {
@@ -235,6 +241,7 @@ onBeforeUnmount(() => {
   margin-top: 2px;
   color: var(--nai-muted);
   font-size: var(--nai-font-size-sm);
+  overflow-wrap: anywhere;
 }
 
 .head-actions {
@@ -246,20 +253,23 @@ onBeforeUnmount(() => {
 }
 
 .dossier-button {
-  height: 22px;
-  padding: 0 8px;
+  height: 24px;
+  padding: 0 10px;
   border: 1px solid var(--nai-accent);
-  background: transparent;
-  color: var(--nai-accent);
+  background: var(--nai-accent);
+  color: var(--nai-bg);
   font-family: var(--nai-font-mono);
   font-size: 9px;
+  font-weight: 700;
   letter-spacing: 0.5px;
   cursor: pointer;
 }
 
 .dossier-button:hover:not(:disabled) {
-  background: var(--nai-accent);
+  border-color: var(--nai-accent-strong);
+  background: var(--nai-accent-strong);
   color: var(--nai-bg);
+  filter: brightness(1.05);
 }
 
 .dossier-button:disabled {
@@ -296,6 +306,7 @@ onBeforeUnmount(() => {
   margin: 0;
   color: var(--nai-fg);
   font-size: var(--nai-font-size-sm);
+  overflow-wrap: anywhere;
 }
 
 .description {
@@ -336,6 +347,40 @@ onBeforeUnmount(() => {
   border-top: 1px solid var(--nai-line);
   color: var(--nai-dim);
   font-size: var(--nai-font-size-xs);
+  flex-wrap: wrap;
+}
+
+/* Panel content reflows on its own width, not on the window width. */
+@container (max-width: 380px) {
+  .panel-head {
+    flex-direction: column;
+  }
+
+  .head-actions {
+    flex-direction: row;
+    align-items: center;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    width: 100%;
+  }
+
+  .profile-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--nai-space-1);
+  }
+
+  .profile-grid dt {
+    margin-top: var(--nai-space-2);
+  }
+
+  .profile-grid dd {
+    margin-bottom: var(--nai-space-1);
+  }
+
+  .panel-footer {
+    flex-direction: column;
+    gap: var(--nai-space-1);
+  }
 }
 
 .mono {

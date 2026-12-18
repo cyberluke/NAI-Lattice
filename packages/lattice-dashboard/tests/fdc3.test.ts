@@ -231,7 +231,8 @@ describe('Fdc3Adapter app channel isolation', () => {
     const adapter = new Fdc3Adapter({ agent: null });
     await adapter.connect();
     expect(adapter.status.value).toBe('unavailable');
-    expect(adapter.detail.value).toBe('no desktop agent');
+    expect(adapter.reason.value).toBe('not-found');
+    expect(adapter.detail.value).toBe('no external desktop agent');
     expect(adapter.channel.value).toBeNull();
     expect(adapter.channelMode.value).toBeNull();
     await expect(adapter.selectLog(record)).resolves.toBe(false);
@@ -247,6 +248,51 @@ describe('Fdc3Adapter app channel isolation', () => {
     await adapter.connect();
     expect(adapter.status.value).toBe('unavailable');
     expect(adapter.lastError.value).toContain('no agent on this desktop');
+    expect(adapter.discovering.value).toBe(false);
+    adapter.dispose();
+  });
+
+  it('treats the standard AgentNotFound result as a normal no-agent state', async () => {
+    const resolveAgent = vi.fn(async () => {
+      throw new Error('AgentNotFound');
+    });
+    const adapter = new Fdc3Adapter({ resolveAgent, discoveryTimeoutMs: 50 });
+    await adapter.connect();
+    expect(adapter.status.value).toBe('unavailable');
+    expect(adapter.reason.value).toBe('not-found');
+    expect(adapter.detail.value).toBe('no external desktop agent');
+    expect(adapter.lastError.value).toBeNull();
+    expect(adapter.discovering.value).toBe(false);
+    adapter.dispose();
+  });
+
+  it.each([
+    ['desktop agent discovery timed out after 10ms', 'discovery-timeout', null],
+    ['incompatible protocol version', 'incompatible-protocol', null],
+    ['permission denied by the agent', 'permission-denied', null],
+    ['socket closed unexpectedly', 'connection-failure', 'socket closed unexpectedly'],
+  ] as const)(
+    'classifies %s as a distinct unavailable reason',
+    async (message, expectedReason, expectedError) => {
+      const resolveAgent = vi.fn(async () => {
+        throw new Error(message);
+      });
+      const adapter = new Fdc3Adapter({ resolveAgent, discoveryTimeoutMs: 50 });
+      await adapter.connect();
+      expect(adapter.status.value).toBe('unavailable');
+      expect(adapter.reason.value).toBe(expectedReason);
+      expect(adapter.lastError.value).toBe(expectedError);
+      adapter.dispose();
+    },
+  );
+
+  it('keeps a host-reported disconnect distinct from a missing agent', async () => {
+    const adapter = new Fdc3Adapter({ agent: null });
+    await adapter.connect();
+    adapter.markDisconnected();
+    expect(adapter.status.value).toBe('unavailable');
+    expect(adapter.reason.value).toBe('disconnected');
+    expect(adapter.detail.value).toBe('external desktop agent disconnected');
     adapter.dispose();
   });
 

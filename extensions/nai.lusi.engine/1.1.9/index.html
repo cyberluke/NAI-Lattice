@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en" data-nai-module="nai.lusi.engine">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>LUSI Engine · models/v1</title>
+    <link rel="stylesheet" href="./app.css" />
+  </head>
+  <body>
+    <div class="lusi">
+      <header class="head">
+        <div class="ident">
+          <span class="pulse" id="pulse" aria-hidden="true"></span>
+          <strong>LUSI ENGINE</strong>
+          <span class="muted" id="engine-version">connecting…</span>
+        </div>
+        <div class="time-compact" aria-label="Investigation window">
+          <button type="button" class="link-toggle" id="link-toggle" aria-pressed="true" title="Use the global investigation window">LINKED</button>
+          <select id="preset-select" aria-label="Investigation window preset" title="Global window when linked; local window when unlinked">
+            <option value="LIVE">LIVE</option>
+            <option value="5m">5m</option>
+            <option value="15m">15m</option>
+            <option value="30m">30m</option>
+            <option value="1h">1h</option>
+            <option value="4h">4h</option>
+            <option value="12h">12h</option>
+            <option value="24h">24h</option>
+            <option value="7d">7d</option>
+          </select>
+        </div>
+        <div class="head-right">
+          <span class="mode" id="mode">—</span>
+          <span class="conn" id="connection">feed —</span>
+          <button type="button" class="refresh" id="open-hive" title="Open the CyberLuke's BEEHIVE extension through the module catalog">BEEHIVE</button>
+          <button type="button" class="refresh" id="open-host" title="Raise ShowResourceUtilization">HOST</button>
+          <button type="button" class="refresh" id="ticker-toggle" title="Global ticker pause via ticker.control" disabled>PAUSE TICKERS</button>
+          <button type="button" class="refresh" id="refresh">REFRESH</button>
+        </div>
+      </header>
+
+      <div class="banner" id="banner" hidden></div>
+
+      <section class="kpis" aria-label="LUSI inference counters">
+        <article class="kpi"><span>REQUESTS</span><strong id="kpi-requests">—</strong><em id="kpi-requests-sub">started</em></article>
+        <article class="kpi"><span>COMPLETED</span><strong id="kpi-completed">—</strong><em id="kpi-completed-sub">evidence</em></article>
+        <article class="kpi"><span>FAILED</span><strong id="kpi-failed">—</strong><em id="kpi-failed-sub">error rate —</em></article>
+        <article class="kpi"><span>P50 LATENCY</span><strong id="kpi-latency">—</strong><em>observed</em></article>
+        <article class="kpi"><span>P50 TTFT</span><strong id="kpi-ttft">—</strong><em>observed</em></article>
+        <article class="kpi"><span>TOKENS IN / OUT</span><strong id="kpi-tokens">—</strong><em>provider usage</em></article>
+      </section>
+
+      <section class="panel orchestrator-panel" id="orchestrator-panel" aria-label="Kelvin Orchestrator overview">
+        <header>
+          <div class="orch-title-wrap">
+            <h2>KELVIN ORCHESTRATOR</h2>
+            <span class="orch-badge" id="orch-schema">lusi.orchestrator.overview/v1</span>
+            <span class="orch-badge orch-badge--auth" id="orch-authority">lusi.host.kelvin</span>
+          </div>
+          <div class="orch-head-meta">
+            <span id="orch-browser-pill" class="orch-browser-pill" hidden></span>
+            <span id="orch-summary" class="muted">awaiting orchestrator snapshot…</span>
+          </div>
+        </header>
+        <div class="orch-body" id="orch-body">
+          <div class="orch-section">
+            <div class="orch-section-head">
+              <h3>PHYSICAL DEVICES</h3>
+              <span id="orch-devices-count" class="muted">0</span>
+            </div>
+            <div class="orch-devices" id="orch-devices"></div>
+          </div>
+          <div class="orch-section">
+            <div class="orch-section-head">
+              <h3>PER-WORKLOAD PRIORITY LANES</h3>
+              <span id="orch-lanes-count" class="muted">0</span>
+            </div>
+            <div class="orch-priority-lanes" id="orch-priority-lanes"></div>
+          </div>
+          <div class="orch-section">
+            <div class="orch-section-head">
+              <h3>PER-MODEL VISUAL LANES · CLICK MODEL TO INSPECT</h3>
+              <span id="orch-models-count" class="muted">0</span>
+            </div>
+            <div class="orch-model-lanes" id="orch-model-lanes"></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="grid">
+        <article class="panel chart-panel">
+          <header><h2>REQUEST RATE</h2><span id="rate-note">—</span></header>
+          <div class="chart" id="chart-rate" role="img" aria-label="Requests and failures per bucket"></div>
+        </article>
+        <article class="panel chart-panel">
+          <header><h2>LATENCY · P50 / P95</h2><span id="latency-note">—</span></header>
+          <div class="chart" id="chart-latency" role="img" aria-label="Observed latency percentiles per bucket"></div>
+        </article>
+        <article class="panel">
+          <header><h2>LUSI ENDPOINT</h2><span id="endpoint-source">host metrics</span></header>
+          <dl class="facts" id="endpoint-facts"></dl>
+          <div class="endpoint-apis" id="endpoint-apis"></div>
+          <p class="panel-note" id="endpoint-note"></p>
+        </article>
+        <article class="panel runtime-panel">
+          <header><h2>RUNTIME INTELLIGENCE</h2><span class="runtime-delivery" id="runtime-delivery">telemetry —</span></header>
+          <div class="runtime-groups" id="runtime"></div>
+        </article>
+        <article class="panel">
+          <header><h2>PROVIDERS &amp; MODELS</h2><span>observed only</span></header>
+          <div class="providers" id="providers"></div>
+          <div class="models" id="models"></div>
+        </article>
+      </section>
+
+      <section class="panel table-panel">
+        <header>
+          <h2>RECENT INFERENCE OPERATIONS</h2>
+          <span id="ops-count">—</span>
+          <button type="button" class="clear-focus" id="clear-focus" hidden>CLEAR FOCUS</button>
+        </header>
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>TIME</th>
+                <th>STATE</th>
+                <th>PROVIDER</th>
+                <th>MODEL</th>
+                <th>LATENCY</th>
+                <th>TTFT</th>
+                <th>IN / OUT</th>
+                <th>TRACE</th>
+                <th>OPERATION</th>
+              </tr>
+            </thead>
+            <tbody id="ops-body"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <footer class="foot">
+        <span id="evidence">query evidence: —</span>
+        <span id="ticker">tickers —</span>
+        <span id="fdc3">FDC3: idle</span>
+      </footer>
+    </div>
+
+    <div class="orch-modal-backdrop" id="orch-modal" hidden role="dialog" aria-modal="true" aria-labelledby="orch-modal-title">
+      <div class="orch-modal">
+        <header class="orch-modal-head">
+          <div>
+            <h2 id="orch-modal-title">Model Inspector</h2>
+            <span class="muted" id="orch-modal-subtitle"></span>
+          </div>
+          <button type="button" class="refresh" id="orch-modal-close">CLOSE</button>
+        </header>
+        <div class="orch-modal-body" id="orch-modal-body"></div>
+      </div>
+    </div>
+
+    <script src="./sdk.js"></script>
+    <script src="./app.js"></script>
+  </body>
+</html>

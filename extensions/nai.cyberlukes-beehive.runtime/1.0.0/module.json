@@ -1,0 +1,103 @@
+{
+  "schema": "nai.module.v1",
+  "id": "nai.cyberlukes-beehive.runtime",
+  "name": "CyberLuke's BEEHIVE",
+  "description": "CyberLuke's BEEHIVE execution and optimization evidence from LUSI fabric telemetry: native operations, engine evidence, temporal windows and verbatim preprocessing fields.",
+  "version": "1.0.0",
+  "vendor": {
+    "id": "nanotrik",
+    "name": "NANOTRIK.AI"
+  },
+  "publisher": {
+    "vendorId": "nanotrik",
+    "keyId": "nai-lattice-release-2026-11",
+    "algorithm": "ed25519"
+  },
+  "product": "cyberlukes-beehive",
+  "minLatticeVersion": "0.1.0",
+  "entry": "index.html",
+  "integrity": {
+    "algorithm": "sha256",
+    "files": {
+      "app.css": "02e4da67cdf78121b6785d941ff5aa73731aba2c6a88d7763b81aa15cf47619a",
+      "app.js": "27aa6c5370639f0947b0d178a661956660b8c62144fd9104a5a6be523e2312a1",
+      "index.html": "e728fa64a355ac02841ea5fb24fb999d75ac39f5b7afef0e91df9dd5ea11c871",
+      "module-ticker.js": "d8b699f9fa1dcbf03b297bd965ac8217bbf834e490b8fb1145fa7477580075a3",
+      "sdk.js": "991441f09df9578ef078d9c06ba4236b8dd7441f7350b7edcf3286fefd297e07"
+    }
+  },
+  "themeContract": "nai.theme.v1",
+  "minSize": {
+    "width": 420,
+    "height": 320
+  },
+  "capabilities": [
+    "telemetry.read",
+    "telemetry.subscribe",
+    "fdc3.broadcast",
+    "fdc3.intent",
+    "investigation.read",
+    "investigation.control",
+    "workspace.config",
+    "ticker.read",
+    "ticker.control"
+  ],
+  "fdc3": {
+    "contexts": {
+      "publishes": [
+        "nai.cyberlukes-beehive.execution",
+        "nai.cyberlukes-beehive.cache"
+      ],
+      "subscribes": [
+        "nai.lattice.time-range",
+        "nai.lattice.trace",
+        "nai.lusi.model"
+      ]
+    },
+    "intents": {
+      "raises": [
+        "InspectExecutionChain"
+      ],
+      "handles": [
+        "InspectCache"
+      ]
+    }
+  },
+  "dataSources": [
+    {
+      "id": "lattice.telemetry",
+      "required": true,
+      "detail": "LUSI fabric events attributed to the CyberLuke's BEEHIVE provider or carrying CyberLuke's BEEHIVE engine/preprocessing evidence"
+    }
+  ],
+  "lifecycle": {
+    "activation": "lazy"
+  },
+  "config": {
+    "schema": {
+      "type": "object",
+      "properties": {
+        "defaultWindow": {
+          "type": "enum",
+          "title": "Live lookback",
+          "description": "Lookback used while the shared investigation window is LIVE.",
+          "values": [
+            "5m",
+            "15m",
+            "1h",
+            "4h",
+            "24h"
+          ],
+          "default": "15m"
+        },
+        "showEvents": {
+          "type": "boolean",
+          "title": "Operation table",
+          "description": "Show the CyberLuke's BEEHIVE operation table.",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

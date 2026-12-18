@@ -133,4 +133,13 @@ impl ManifestStore {
     pub fn root(&self) -> &Path {
         &self.root
     }
+
+    pub fn delete(&self, hash: &str) -> Result<bool, CasError> {
+        let path = self.path_for(hash);
+        if !path.exists() {
+            return Ok(false);
+        }
+        std::fs::remove_file(&path)?;
+        Ok(true)
+    }
 }

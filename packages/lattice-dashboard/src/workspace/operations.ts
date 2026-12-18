@@ -313,7 +313,7 @@ export function compoundDockingSequence(): WorkspaceOperationModel {
     ['log-tail', 'builtin', 'Log Tail'],
     ['overview', 'builtin', 'Overview'],
     ['lusi', 'extension', 'LUSI Engine'],
-    ['beehive', 'extension', 'Beehive'],
+    ['hive', 'extension', "CyberLuke's BEEHIVE"],
     ['pulse', 'extension', 'Runtime Pulse'],
     ['health', 'builtin', 'Health & Stream'],
     ['storage', 'builtin', 'Storage'],

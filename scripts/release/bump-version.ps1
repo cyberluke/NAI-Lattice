@@ -20,7 +20,11 @@ param(
     [string]$NpmClientVersion,
 
     [Parameter(Mandatory = $true)]
-    [string]$NpmMcpVersion
+    [string]$NpmMcpVersion,
+
+    # The host app carries its own literal version; keep it aligned with the
+    # canonical product release through this automation, never by hand.
+    [string]$HostVersion = $CargoVersion
 )
 
 $ErrorActionPreference = 'Stop'
@@ -36,6 +40,7 @@ function Assert-Version([string]$Version, [string]$Name) {
 Assert-Version $CargoVersion 'Cargo'
 Assert-Version $NpmClientVersion 'npm client'
 Assert-Version $NpmMcpVersion 'npm mcp'
+Assert-Version $HostVersion 'host'
 
 # Workspace version (single source for every crate using version.workspace).
 $rootPath = Join-Path $repo 'Cargo.toml'
@@ -63,6 +68,20 @@ foreach ($manifest in $manifests) {
     }
 }
 Write-Host "Cargo workspace -> $CargoVersion ($changed manifest(s) updated)"
+
+# nai-fabric-host has a literal package version (it does not use
+# version.workspace). Keep it aligned with the canonical product release.
+$hostManifestPath = Join-Path $repo 'apps\nai-fabric-host\Cargo.toml'
+$hostManifest = Get-Content -LiteralPath $hostManifestPath -Raw
+$hostUpdated = [regex]::Replace(
+    $hostManifest,
+    '(?m)^version = "[^"]+"$',
+    "version = `"$HostVersion`"",
+    1
+)
+if ($hostUpdated -eq $hostManifest) { throw 'Host package version line was not found.' }
+[IO.File]::WriteAllText($hostManifestPath, $hostUpdated, [Text.UTF8Encoding]::new($false))
+Write-Host "nai-fabric-host -> $HostVersion"
 
 # npm versions and the client dependency range.
 & npm version $NpmClientVersion --workspace packages/naf-client-ts --no-git-tag-version --allow-same-version | Out-Host

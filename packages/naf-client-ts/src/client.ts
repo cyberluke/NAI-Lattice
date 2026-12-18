@@ -68,9 +68,31 @@ export function defaultPipePaths(): { canonical?: string; legacy: string } {
   return { legacy };
 }
 
+export async function defaultPipePathsAsync(): Promise<{ canonical?: string; legacy: string }> {
+  const local = process.env.LOCALAPPDATA;
+  if (local) {
+    const cand = path.join(local, 'NAI', 'Lattice', 'v1', 'endpoint.json');
+    try {
+      const text = await fs.promises.readFile(cand, 'utf8');
+      const v = JSON.parse(text);
+      const canonical = typeof v.canonical_pipe === 'string' ? v.canonical_pipe : undefined;
+      const alias = typeof v.legacy_alias === 'string' ? v.legacy_alias : '';
+      if (canonical) return { canonical, legacy: alias || canonical };
+    } catch { /* fall through */ }
+  }
+  const user = (process.env.USERNAME || 'unknown').toLowerCase();
+  const legacy = `\\\\.\\pipe\\NAI.AmbientFabric.NAF1.${stableHex(user, 6)}`;
+  return { legacy };
+}
+
 /** Per-user pipe endpoint: prefer canonical discovery, else legacy alias. */
 function defaultPipePath(): string {
   const p = defaultPipePaths();
+  return p.canonical ?? p.legacy;
+}
+
+async function defaultPipePathAsync(): Promise<string> {
+  const p = await defaultPipePathsAsync();
   return p.canonical ?? p.legacy;
 }
 
@@ -192,14 +214,18 @@ export class NafClient {
     this.connected = true;
   }
 
-  /** Dispatch a typed NAF method with JSON args. */
+  /** Dispatch a typed NAF method with JSON args (multiplexed + request_id correlated). */
   dispatch(method: string, args: unknown, idempotencyKey?: string): Promise<DispatchResult> {
-    if (this.queue.length >= (this.opts.maxQueue ?? MAX_QUEUE)) {
+    if (this.pendings.size >= (this.opts.maxQueue ?? MAX_QUEUE)) {
       return Promise.reject(new NafError('NAF write queue full (backpressure)', 'QUEUE_FULL'));
     }
+    if (!this.connected || this.socket === null) {
+      return Promise.reject(new NafError('not connected', 'NOT_CONNECTED'));
+    }
+    const reqId = `r-${++this.seq}-${randomUUID().slice(0, 8)}`;
     const env: EnvelopeDesc = {
-      request_id: 0,
-      request_id_raw: new TextEncoder().encode(randomUUID()),
+      request_id: this.seq >>> 0,
+      request_id_raw: new TextEncoder().encode(reqId),
       idempotency_key: idempotencyKey ?? '',
       producer_id: this.producerId,
       correlation_id: '',
@@ -211,54 +237,44 @@ export class NafClient {
       kindType: KindType.Request,
       request: { method, args: new TextEncoder().encode(JSON.stringify(args ?? {})) },
     };
-    this.queue.push(env);
-    return this.flush();
+    const wire = encodeWireFrame(env);
+    return this.sendCorrelated(reqId, wire, method);
   }
 
-  private async flush(): Promise<DispatchResult> {
-    if (!this.connected || this.socket === null) {
-      throw new NafError('not connected', 'NOT_CONNECTED');
-    }
-    // Send all queued frames (ordered per producer + epoch).
-    while (this.queue.length > 0) {
-      const env = this.queue.shift()!;
-      const result = await this.sendRaw(encodeWireFrame(env), env.request?.method ?? '');
-      if (result.ok) return result;
-      // Re-queue on transient failure and break; caller can retry.
-      this.queue.unshift(env);
-      return result;
-    }
-    throw new NafError('empty dispatch', 'EMPTY');
-  }
-
-  private sendRaw(data: Uint8Array, method: string): Promise<DispatchResult> {
+  private sendCorrelated(id: string, data: Uint8Array, method: string): Promise<DispatchResult> {
     return new Promise<DispatchResult>((resolve, reject) => {
       if (!this.socket) return reject(new NafError('not connected', 'NOT_CONNECTED'));
-      const id = `m-${this.seq++}-${method}-${randomUUID().slice(0, 6)}`;
       const timer = setTimeout(() => {
         this.pendings.delete(id);
         resolve({ ok: false, status: 504, body: new Uint8Array(0), error: `timeout calling ${method}` });
       }, this.opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
       this.pendings.set(id, { resolve, timer });
-      this.socket.write(Buffer.from(data), (err) => {
+      this.socket.write(Buffer.from(data.buffer, data.byteOffset, data.byteLength), (err) => {
         if (err) { clearTimeout(timer); this.pendings.delete(id); reject(err); }
       });
     });
   }
 
   private onData(data: Buffer): void {
-    this.readBuffer = Buffer.concat([this.readBuffer, data]);
+    this.readBuffer = this.readBuffer.length === 0 ? data : Buffer.concat([this.readBuffer, data]);
     const { frames, rest, errors } = parseFrames(this.readBuffer);
-    this.readBuffer = Buffer.from(rest);
+    this.readBuffer = rest.length === 0 ? Buffer.alloc(0) : Buffer.from(rest.buffer, rest.byteOffset, rest.byteLength);
     for (const err of errors) if (this.opts.onDisconnect) this.opts.onDisconnect(new Error(err));
     for (const env of frames) {
       if (env.kindType === KindType.Response && env.response) {
-        // Match response to the earliest pending caller (FIFO correlation;
-        // the host answers in request order).
-        const pending = this.pendings.values().next().value as { resolve: (r: DispatchResult) => void; timer: NodeJS.Timeout } | undefined;
-        if (pending) {
+        let key: string | undefined;
+        if (env.request_id_raw && env.request_id_raw.length > 0) {
+          const cand = new TextDecoder().decode(env.request_id_raw);
+          if (this.pendings.has(cand)) key = cand;
+        }
+        // Fallback to FIFO correlation when talking to an older host that omits request_id_raw.
+        if (!key) {
+          key = this.pendings.keys().next().value as string | undefined;
+        }
+        const pending = key ? this.pendings.get(key) : undefined;
+        if (key && pending) {
           clearTimeout(pending.timer);
-          this.pendings.delete(this.pendings.keys().next().value as string);
+          this.pendings.delete(key);
           pending.resolve({
             ok: env.response.status === 0,
             status: env.response.status,
@@ -298,9 +314,9 @@ export class NafClient {
 
   private retryMs = 200;
 
-  /** Resolve the endpoint to (re)connect to, rediscovering the canonical pipe. */
+  /** Resolve the endpoint to (re)connect to, rediscovering the canonical pipe asynchronously. */
   private async _resolvePipe(): Promise<string> {
-    return this.opts.pipePath ?? defaultPipePath();
+    return this.opts.pipePath ?? await defaultPipePathAsync();
   }
 
   async close(): Promise<void> {
@@ -467,6 +483,63 @@ export class NafClient {
 
   async leaseRelease(leaseId: string, ownerId: string): Promise<DispatchResult> {
     return this.dispatch('lease.release', { lease_id: leaseId, owner_id: ownerId });
+  }
+
+  // ---- hot.v1 (FjallTxStore ordered KV / range / batch / tx) ----
+
+  async hotGet(key: string, encoding: 'utf8' | 'b64' = 'utf8'): Promise<DispatchResult> {
+    return this.dispatch('hot.get', { key, encoding });
+  }
+
+  async hotGetMany(keys: string[], encoding: 'utf8' | 'b64' = 'utf8'): Promise<DispatchResult> {
+    return this.dispatch('hot.get_many', { keys, encoding });
+  }
+
+  async hotScanPrefix(args: {
+    prefix: string;
+    limit?: number;
+    reverse?: boolean;
+    keys_only?: boolean;
+    encoding?: 'utf8' | 'b64';
+  }): Promise<DispatchResult> {
+    return this.dispatch('hot.scan_prefix', args);
+  }
+
+  async hotScanRange(args: {
+    start: string;
+    end?: string;
+    limit?: number;
+    reverse?: boolean;
+    keys_only?: boolean;
+    encoding?: 'utf8' | 'b64';
+  }): Promise<DispatchResult> {
+    return this.dispatch('hot.scan_range', args);
+  }
+
+  async hotWriteBatch(args: {
+    ops: Array<{
+      op: 'put' | 'del';
+      k: string;
+      v?: string;
+      if_absent?: boolean;
+      expect?: string | null;
+    }>;
+    sync?: boolean;
+    encoding?: 'utf8' | 'b64';
+  }): Promise<DispatchResult> {
+    return this.dispatch('hot.write_batch', args);
+  }
+
+  async hotDeletePrefix(args: {
+    prefix: string;
+    sync?: boolean;
+    encoding?: 'utf8' | 'b64';
+  }): Promise<DispatchResult> {
+    return this.dispatch('hot.delete_prefix', args);
+  }
+
+  async hotCompact(): Promise<DispatchResult> {
+    return this.dispatch('hot.compact', {});
   }
 }
 

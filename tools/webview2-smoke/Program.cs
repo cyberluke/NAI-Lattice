@@ -92,6 +92,7 @@ internal sealed partial class SmokeForm : Form
     private readonly Options _options;
     private readonly WebView2 _webView;
     private readonly List<CoreWebView2Frame> _auditFrames = new();
+    private readonly List<(string Source, string Json)> _webMessages = new();
 
     public Dictionary<string, object?> Result { get; private set; } = new()
     {
@@ -133,10 +134,57 @@ internal sealed partial class SmokeForm : Form
             var core = _webView.CoreWebView2 ?? throw new InvalidOperationException("CoreWebView2 was not created");
             core.Settings.AreDevToolsEnabled = false;
             core.Settings.IsStatusBarEnabled = false;
-            if (_options.AuditDock || _options.AuditDockCompound)
+            if (_options.AuditDock || _options.AuditDockCompound || _options.AuditPreviewSecurity)
             {
-                await core.AddScriptToExecuteOnDocumentCreatedAsync(ReadEmbeddedDockAudit());
-                core.FrameCreated += (_, frameArgs) => _auditFrames.Add(frameArgs.Frame);
+                if (_options.AuditDock || _options.AuditDockCompound)
+                {
+                    await core.AddScriptToExecuteOnDocumentCreatedAsync(ReadEmbeddedDockAudit());
+                }
+                void RegisterFrame(CoreWebView2Frame frame)
+                {
+                    _auditFrames.Add(frame);
+                    // Record frame-level bridge delivery separately from the
+                    // top-level CoreWebView2.WebMessageReceived event.
+                    frame.WebMessageReceived += (_, messageArgs) =>
+                    {
+                        try
+                        {
+                            _webMessages.Add((
+                                $"frame:{frame.FrameId}:{messageArgs.Source ?? string.Empty}",
+                                messageArgs.WebMessageAsJson ?? string.Empty));
+                        }
+                        catch (Exception)
+                        {
+                            // A malformed frame message must not break the audit.
+                        }
+                    };
+                    // The display-only preview nests the remote application one
+                    // frame deeper than an approved app. CoreWebView2Frame has
+                    // its own FrameCreated event in this SDK.
+                    frame.FrameCreated += (_, childArgs) => RegisterFrame(childArgs.Frame);
+                }
+                core.FrameCreated += (_, frameArgs) => RegisterFrame(frameArgs.Frame);
+            }
+
+            if (_options.InjectTauriIpcBridge)
+            {
+                // Reproduce the NAI OS Tauri shell's injected bridge. This is
+                // deliberately the same wrapper string found in the installed
+                // NAI-OS.exe; it is test-only and records messages without
+                // invoking any privileged command.
+                await core.AddScriptToExecuteOnDocumentCreatedAsync(
+                    "Object.defineProperty(window, 'ipc', { value: Object.freeze({ postMessage: (s) => window.chrome.webview.postMessage(s) }) });");
+                core.WebMessageReceived += (_, messageArgs) =>
+                {
+                    try
+                    {
+                        _webMessages.Add((messageArgs.Source ?? string.Empty, messageArgs.WebMessageAsJson ?? string.Empty));
+                    }
+                    catch (Exception)
+                    {
+                        // A malformed message must not break the audit.
+                    }
+                };
             }
 
             var navigated = new TaskCompletionSource<CoreWebView2NavigationCompletedEventArgs>(
@@ -259,6 +307,24 @@ internal sealed partial class SmokeForm : Form
                                 ? failures
                                 : Array.Empty<string>();
                         result["error"] = "dock audit: " + string.Join("; ", failureList);
+                    }
+                }
+
+                if (_options.AuditPreviewSecurity)
+                {
+                    var previewSecurity = await AuditPreviewSecurityAsync(core, outDir);
+                    result["previewSecurity"] = previewSecurity;
+                    result["previewSecurityJson"] =
+                        previewSecurity.TryGetValue("json", out var previewJson) ? previewJson : null;
+                    result["previewSecurityOk"] =
+                        previewSecurity.TryGetValue("ok", out var previewOk) ? previewOk : false;
+                    if (!DictBool(previewSecurity, "ok"))
+                    {
+                        result["ok"] = false;
+                        result["error"] = "preview security: " +
+                            (previewSecurity.TryGetValue("error", out var previewError)
+                                ? previewError
+                                : "one or more isolation checks failed");
                     }
                 }
 
@@ -1742,6 +1808,12 @@ internal sealed record Options(
     bool AuditContrast,
     bool AuditDock,
     bool AuditDockCompound,
+    bool AuditPreviewSecurity,
+    string? PreviewAppId,
+    bool ApprovedFdc3,
+    bool AuditFdc3Intent,
+    string? TraceId,
+    bool InjectTauriIpcBridge,
     bool RequireExtensions,
     string? SearchQuery,
     string? OutDir)
@@ -1761,6 +1833,12 @@ internal sealed record Options(
         var auditDiscover = false;
         var auditDock = false;
         var auditDockCompound = false;
+        var auditPreviewSecurity = false;
+        string? previewAppId = null;
+        var approvedFdc3 = false;
+        var auditFdc3Intent = false;
+        string? traceId = null;
+        var injectTauriIpcBridge = false;
         var requireExtensions = false;
         string? searchQuery = null;
 
@@ -1819,6 +1897,24 @@ internal sealed record Options(
                 case "--audit-dock-compound":
                     auditDockCompound = true;
                     break;
+                case "--audit-preview-security":
+                    auditPreviewSecurity = true;
+                    break;
+                case "--preview-app":
+                    previewAppId = Value(args, ref i);
+                    break;
+                case "--approved-fdc3":
+                    approvedFdc3 = true;
+                    break;
+                case "--audit-fdc3-intent":
+                    auditFdc3Intent = true;
+                    break;
+                case "--trace-id":
+                    traceId = Value(args, ref i);
+                    break;
+                case "--inject-tauri-ipc-bridge":
+                    injectTauriIpcBridge = true;
+                    break;
                 case "--require-extensions":
                     requireExtensions = true;
                     break;
@@ -1844,7 +1940,7 @@ internal sealed record Options(
             throw new ArgumentException("--out is required");
         }
 
-        return new Options(url, output, waitMs, userDataDir, width, height, audit, auditTicker, auditDiscover, auditContrast, auditDock, auditDockCompound, requireExtensions, searchQuery, outDir);
+        return new Options(url, output, waitMs, userDataDir, width, height, audit, auditTicker, auditDiscover, auditContrast, auditDock, auditDockCompound, auditPreviewSecurity, previewAppId, approvedFdc3, auditFdc3Intent, traceId, injectTauriIpcBridge, requireExtensions, searchQuery, outDir);
     }
 
     private static string Value(string[] args, ref int index)

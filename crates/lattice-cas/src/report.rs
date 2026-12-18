@@ -102,7 +102,17 @@ pub fn cas_report(root: &Path) -> Result<CasReport, CasError> {
             };
             match std::fs::metadata(absolute) {
                 Ok(metadata) if metadata.is_file() => {
-                    objects.insert(hash, metadata.len());
+                    let physical_len = metadata.len();
+                    let logical_len = std::fs::File::open(absolute)
+                        .ok()
+                        .and_then(|mut f| {
+                            use std::io::Read as _;
+                            let mut prefix = [0u8; 16];
+                            let n = f.read(&mut prefix).ok()?;
+                            nai_lattice_guard::nlse_logical_len(&prefix[..n], physical_len)
+                        })
+                        .unwrap_or(physical_len);
+                    objects.insert(hash, logical_len);
                 }
                 Ok(_) => push_bounded(
                     &mut corrupt_index,

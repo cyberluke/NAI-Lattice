@@ -230,10 +230,18 @@ fn collect_trace_hits(
     trace_id: &str,
     opts: &TraceGraphOpts,
 ) -> (Vec<Value>, u64, bool) {
-    // 1. Try caught-up multi_dim_index first
+    // 1. Try the bounded multi_dim_index whenever it is caught up. A non-empty
+    // hot result is authoritative for the retained window; an empty result
+    // falls through to the authoritative ledger so pruning never hides history.
     let high_water = crate::lattice_query::runtime_high_water(rt).unwrap_or(0);
     let caught_up = rt.multi_dim_index.applied_sequence() >= high_water && high_water > 0;
-    if caught_up {
+    let (_, coverage, _) = rt.multi_dim_index.coverage();
+    // A trace-only investigation has no time window, so the old coverage
+    // predicate never allowed the hot index to answer. That made a recent trace
+    // beyond the 50 000-record ledger scan budget look absent. Query the hot
+    // index whenever it is caught up; an empty result still falls through to
+    // the authoritative ledger, so old/pruned traces are not hidden.
+    if caught_up && coverage.is_some() {
         let indexed_query = nai_lattice_ledger::multi_dim::EventQuery {
             trace_id: Some(trace_id.to_string()),
             after_seq: opts.after,
@@ -248,15 +256,20 @@ fn collect_trace_hits(
             ..Default::default()
         };
         let metas = rt.multi_dim_index.query(&indexed_query);
-        let examined = metas.len() as u64;
-        let hits: Vec<Value> = metas
-            .iter()
-            .map(|meta| crate::lattice_query::meta_to_record(rt, meta))
-            .collect();
-        return (hits, examined, false);
+        if !metas.is_empty() {
+            let examined = metas.len() as u64;
+            let hits: Vec<Value> = metas
+                .iter()
+                .map(|meta| crate::lattice_query::meta_to_record(rt, meta))
+                .collect();
+            return (hits, examined, false);
+        }
+        // Empty hot-index result: do not conclude "trace absent"; verify against
+        // the ledger below.
     }
 
-    // 2. Fall back to paging the ledger via query_on
+    // 2. Authoritative ledger paging, explicitly forced so query_on cannot
+    // route back into the bounded projection.
     let mut hits: Vec<Value> = Vec::new();
     let mut after: u64 = opts.after.unwrap_or(0);
     let mut examined: u64 = 0;
@@ -282,6 +295,7 @@ fn collect_trace_hits(
                 until_ms: opts.until_ms,
                 limit: PAGE_LIMIT,
                 scan_budget: remaining,
+                force_ledger: true,
                 ..Default::default()
             },
         );
@@ -1637,6 +1651,129 @@ mod tests {
             assert!(ids.contains(e["source"].as_str().unwrap()));
             assert!(ids.contains(e["target"].as_str().unwrap()));
         }
+    }
+
+    /// Regression: a trace-only investigation has no time window. It must use
+    /// the caught-up hot projection before the bounded old ledger scan, or a
+    /// recent trace beyond the 50 000-record budget looks absent.
+    #[test]
+    fn recent_trace_in_hot_window_is_found_before_the_ledger_scan_budget() {
+        let (_dir, rt) = open_runtime();
+        for index in 0..10u64 {
+            append(
+                &rt,
+                "filler-trace",
+                "info",
+                Some("filler"),
+                &format!("filler {index}"),
+                100 + index,
+                json!({}),
+            );
+        }
+        append(
+            &rt,
+            "recent-trace",
+            "info",
+            Some("recent"),
+            "recent span",
+            200,
+            json!({"span_id": "s-recent"}),
+        );
+        let hwm = rt.health()["ledger_high_water_mark"].as_u64().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while rt.multi_dim_index.applied_sequence() < hwm {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "projection did not catch up"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let out = graph_on_with_opts(
+            &rt,
+            "recent-trace",
+            &TraceGraphOpts {
+                // The old ledger scan would see only the first filler record.
+                scan_budget: Some(1),
+                ..Default::default()
+            },
+        );
+        let nodes = out["nodes"].as_array().expect("nodes");
+        assert!(
+            nodes
+                .iter()
+                .any(|node| node["id"].as_str().unwrap_or("").contains("recent-trace")),
+            "recent trace must be answered from the hot projection, got {} nodes",
+            nodes.len()
+        );
+    }
+
+    /// P0 coverage regression: a trace older than the bounded hot projection
+    /// must still be found by the authoritative ledger fallback. Without the
+    /// coverage check, `caught_up == true` would silently return an empty graph.
+    #[test]
+    fn historical_trace_outside_hot_window_falls_back_to_ledger() {
+        let (_dir, rt) = open_runtime();
+        append(
+            &rt,
+            "old-trace",
+            "info",
+            Some("old-component"),
+            "old event",
+            1,
+            json!({"span_id": "s-old"}),
+        );
+        let filler: Vec<Value> = (0..6_000u64)
+            .map(|index| {
+                json!({
+                    "event_type": "log.record",
+                    "timestamp_utc_ms": 1_000 + index,
+                    "payload": {"level": "info", "message": "filler"}
+                })
+            })
+            .collect();
+        rt.dispatch(
+            "event.append_batch",
+            &serde_json::to_vec(&json!({"namespace": OBS, "events": filler})).unwrap(),
+            "trace-coverage-test",
+            None,
+        )
+        .expect("append filler");
+        let hwm = rt.health()["ledger_high_water_mark"].as_u64().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while rt.multi_dim_index.applied_sequence() < hwm {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "projection did not catch up"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let old_query = nai_lattice_ledger::multi_dim::EventQuery {
+            trace_id: Some("old-trace".to_string()),
+            limit: 10,
+            ..Default::default()
+        };
+        assert!(
+            rt.multi_dim_index.query(&old_query).is_empty(),
+            "fixture must have pruned the old trace from the hot window"
+        );
+        let out = graph_on_with_opts(
+            &rt,
+            "old-trace",
+            &TraceGraphOpts {
+                since_ms: Some(0),
+                until_ms: Some(10),
+                scan_budget: Some(5_000),
+                ..Default::default()
+            },
+        );
+        let nodes = out["nodes"].as_array().expect("nodes");
+        assert!(
+            nodes
+                .iter()
+                .any(|node| node["id"].as_str().unwrap_or("").contains("old-trace")),
+            "historical trace must be recovered from the ledger, got {} nodes",
+            nodes.len()
+        );
     }
 
     #[test]

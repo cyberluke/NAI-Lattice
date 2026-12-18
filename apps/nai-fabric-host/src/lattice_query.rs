@@ -80,6 +80,10 @@ pub(crate) struct QueryOpts {
     pub after: u64,
     pub limit: usize,
     pub scan_budget: u64,
+    /// Bypass the bounded multi-dim projection and page the authoritative
+    /// ledger. Used when coverage cannot prove the requested history is fully
+    /// indexed (for example an unbounded trace investigation).
+    pub force_ledger: bool,
 }
 
 impl Default for QueryOpts {
@@ -94,6 +98,7 @@ impl Default for QueryOpts {
             after: 0,
             limit: DEFAULT_QUERY_LIMIT,
             scan_budget: DEFAULT_SCAN_BUDGET,
+            force_ledger: false,
         }
     }
 }
@@ -480,7 +485,7 @@ fn fabric_payload_to_record(
     Some(record)
 }
 
-fn fabric_event_to_record(ev: &Value, seq: u64) -> Option<Value> {
+pub(crate) fn fabric_event_to_record(ev: &Value, seq: u64) -> Option<Value> {
     let payload = ev.get("payload")?;
     let event_type = ev.get("event_type").and_then(Value::as_str).unwrap_or("");
     let producer = ev.get("producer_app").and_then(Value::as_str).unwrap_or("");
@@ -670,14 +675,20 @@ fn empty_page() -> Value {
 /// Testable core: query a specific runtime (isolated fixtures use this).
 pub(crate) fn query_on(rt: &LatticeRuntime, opts: &QueryOpts) -> Value {
     let limit = opts.limit.clamp(1, MAX_QUERY_LIMIT);
-    let budget = opts.scan_budget.clamp(1, MAX_SCAN_BUDGET);
     // Historical time windows are served by the durable multi-dimensional
-    // projection: bounds are indexes, not a reason to scan from the ledger
-    // origin. The unchanged scan path remains only for unbounded live/search
-    // reads and explicit diagnostics.
-    if opts.since_ms.is_some() || opts.until_ms.is_some() {
+    // projection when coverage can prove the window is inside the hot index.
+    // `force_ledger` is used by trace investigation when coverage is partial.
+    if (opts.since_ms.is_some() || opts.until_ms.is_some()) && !opts.force_ledger {
         return query_indexed(rt, opts, limit);
     }
+    query_ledger_on(rt, opts)
+}
+
+/// Authoritative ledger paging path. Bounded by `scan_budget`; used for live
+/// reads, explicit diagnostics and coverage-forced historical reads.
+fn query_ledger_on(rt: &LatticeRuntime, opts: &QueryOpts) -> Value {
+    let limit = opts.limit.clamp(1, MAX_QUERY_LIMIT);
+    let budget = opts.scan_budget.clamp(1, MAX_SCAN_BUDGET);
     // Frozen at request start: a record appended mid-request belongs to the
     // next page, never to this one.
     let hwm = runtime_high_water(rt).unwrap_or(u64::MAX);
@@ -694,8 +705,18 @@ pub(crate) fn query_on(rt: &LatticeRuntime, opts: &QueryOpts) -> Value {
     let mut budget_hit = false;
     let mut failed = false;
 
+    let filtered = opts.level_min.is_some()
+        || opts.component.is_some()
+        || opts.trace.is_some()
+        || opts.q.is_some();
+    let page_hint = if filtered {
+        READ_PAGE_MAX.min(budget as usize).max(read_page_hint(limit))
+    } else {
+        read_page_hint(limit)
+    };
+
     loop {
-        if refill_all(rt, &mut streams, hwm, read_page_hint(limit)).is_err() {
+        if refill_all(rt, &mut streams, hwm, page_hint).is_err() {
             // A ledger read failed: never claim the ledger end.
             failed = true;
             break;
@@ -782,6 +803,31 @@ fn query_indexed(rt: &LatticeRuntime, opts: &QueryOpts, limit: usize) -> Value {
     let next_after = metas.last().map(|meta| meta.seq);
     let has_more = count >= limit;
     let (applied, coverage, indexed_events) = rt.multi_dim_index.coverage();
+    // The in-memory analytical index is a bounded hot window; the durable
+    // journal retains full history. A requested range that starts before the
+    // retained window is explicitly incomplete, never silently "empty".
+    let complete = coverage.map_or(false, |(first, _last)| {
+        let since_covered = opts
+            .since_ms
+            .map_or(true, |since| since.min(i64::MAX as u64) as i64 >= first);
+        let until_covered = opts
+            .until_ms
+            .map_or(true, |until| until.min(i64::MAX as u64) as i64 >= first);
+        since_covered && until_covered
+    });
+    let high_water = runtime_high_water(rt).unwrap_or(applied);
+    let (status, reason) = if applied == 0 {
+        ("unavailable", json!("projection has not indexed any events yet"))
+    } else if applied < high_water {
+        ("catching_up", json!("projection is behind the ledger high-water mark"))
+    } else if complete {
+        ("complete", Value::Null)
+    } else {
+        (
+            "partial",
+            json!("requested interval precedes the retained hot projection window"),
+        )
+    };
     json!({
         "schema": 1,
         "hits": hits,
@@ -796,12 +842,33 @@ fn query_indexed(rt: &LatticeRuntime, opts: &QueryOpts, limit: usize) -> Value {
         "projection": {
             "name": "observability-multi-dim",
             "schemaVersion": 2,
-            "state": if applied > 0 { "READY" } else { "BUILDING" },
+            "state": match status {
+                "complete" | "partial" => "READY",
+                "catching_up" => "CATCHING_UP",
+                _ => "BUILDING",
+            },
             "appliedSequence": applied,
+            "ledgerHighWater": high_water,
             "indexedEvents": indexed_events,
+            "retainedEvents": indexed_events,
+            "maxEvents": rt.multi_dim_index.max_events(),
+            "approxBytes": rt.multi_dim_index.approx_bytes(),
+            "maxBytes": rt.multi_dim_index.max_bytes(),
             "coverage": coverage
-                .map(|(first, last)| json!({"firstTsMs": first, "lastTsMs": last}))
-                .unwrap_or(Value::Null),
+                .map(|(first, last)| json!({
+                    "firstTsMs": first,
+                    "lastTsMs": last,
+                    "complete": complete,
+                    "status": status,
+                    "reason": reason,
+                }))
+                .unwrap_or_else(|| json!({
+                    "firstTsMs": Value::Null,
+                    "lastTsMs": Value::Null,
+                    "complete": false,
+                    "status": status,
+                    "reason": reason,
+                })),
         },
     })
 }
@@ -1287,8 +1354,42 @@ fn build_traces(groups: BTreeMap<String, Vec<TraceRec>>) -> Vec<Value> {
 /// the frozen bound stops it. A trace older than the recent window is still
 /// found; an unknown id yields an empty list (never a fabricated span).
 fn filtered_traces_on(rt: &LatticeRuntime, trace_id: &str) -> Value {
-    let (hits, examined, truncated) =
-        collect_trace_hits(rt, trace_id, TRACE_FILTER_HIT_CAP, TRACE_FILTER_SCAN_BUDGET);
+    filtered_traces_with(
+        rt,
+        trace_id,
+        MAX_TRACE_WINDOW,
+        TRACE_FILTER_HIT_CAP,
+        TRACE_FILTER_SCAN_BUDGET,
+    )
+}
+
+/// Recent-first deep-link lookup. The old forward scan starts at the oldest
+/// record; with a ledger larger than the 50 000-record budget it never reaches
+/// a trace the dashboard is currently displaying. Check the same recent window
+/// the traces endpoint serves first, then fall back to the bounded old scan for
+/// genuinely historical ids.
+fn filtered_traces_with(
+    rt: &LatticeRuntime,
+    trace_id: &str,
+    recent_window: usize,
+    hit_cap: usize,
+    scan_budget: u64,
+) -> Value {
+    let (mut recent, recent_examined, recent_truncated) = window_groups(rt, recent_window);
+    if let Some(recs) = recent.remove(trace_id) {
+        let mut groups: BTreeMap<String, Vec<TraceRec>> = BTreeMap::new();
+        groups.insert(trace_id.to_string(), recs);
+        return json!({
+            "schema": 1,
+            "window": recent_examined,
+            "traces": build_traces(groups),
+            "trace": trace_id,
+            "truncated": recent_truncated,
+            "generatedAt": crate::now_unix_ms(),
+        });
+    }
+
+    let (hits, examined, truncated) = collect_trace_hits(rt, trace_id, hit_cap, scan_budget);
     let mut recs: Vec<TraceRec> = hits.iter().filter_map(trace_rec_from_hit).collect();
     // Defensive: the query filter is exact; never emit a foreign trace here.
     recs.retain(|rec| rec.trace_id == trace_id);
@@ -1468,11 +1569,21 @@ pub(crate) fn aggregate_on(rt: &LatticeRuntime, opts: &AggregateOpts) -> Value {
         },
     );
     let high_water = runtime_high_water(rt).unwrap_or(result.applied_sequence);
-    let state = if result.applied_sequence >= high_water {
-        "READY"
+    let (_, aggregation_coverage, retained_events) = rt.multi_dim_index.coverage();
+    let complete = aggregation_coverage.map_or(false, |(first, _last)| {
+        since_ms >= first && until_ms >= first
+    });
+    let (status, state) = if result.applied_sequence == 0 {
+        ("unavailable", "BUILDING")
+    } else if result.applied_sequence < high_water {
+        ("catching_up", "CATCHING_UP")
+    } else if complete {
+        ("complete", "READY")
     } else {
-        "CATCHING_UP"
+        ("partial", "READY")
     };
+    let exact = result.exact && status == "complete";
+    let truncated = result.truncated || status != "complete";
     let error_rate = if result.total == 0 {
         0.0
     } else {
@@ -1490,9 +1601,23 @@ pub(crate) fn aggregate_on(rt: &LatticeRuntime, opts: &AggregateOpts) -> Value {
             "applied_sequence": result.applied_sequence,
             "ledger_high_water": high_water,
             "state": state,
+            "retainedEvents": retained_events,
+            "maxEvents": rt.multi_dim_index.max_events(),
+            "approxBytes": rt.multi_dim_index.approx_bytes(),
+            "maxBytes": rt.multi_dim_index.max_bytes(),
+            "coverageStatus": status,
+            "coverage": aggregation_coverage
+                .map(|(first, last)| json!({
+                    "firstTsMs": first,
+                    "lastTsMs": last,
+                    "complete": complete,
+                    "status": status,
+                }))
+                .unwrap_or(Value::Null),
         },
-        "exact": result.exact,
-        "truncated": result.truncated,
+        "exact": exact,
+        "truncated": truncated,
+        "coverageStatus": status,
         "total": result.total,
         "error_count": result.error_count,
         "warn_count": result.warn_count,
@@ -1872,12 +1997,11 @@ mod tests {
         }
     }
 
-    /// T03/Q01 acceptance gate: a 10k-record store must return every retained
-    /// line exactly once through cursor pagination, with exact filtered counts.
-    /// Ignored by default because it writes 10k records; run explicitly:
-    /// `cargo test -p nai-fabric-host ten_thousand -- --ignored --nocapture`.
+    /// T03/Q01 acceptance gate, reconciled with the bounded hot projection:
+    /// every one of the 10k authoritative ledger rows remains page-recoverable,
+    /// while the in-memory analytical window stays within its 4,096-event cap
+    /// and reports partial coverage for a since-zero query.
     #[test]
-    #[ignore = "10k acceptance fixture: run explicitly with --ignored"]
     fn ten_thousand_record_fixture_is_fully_recoverable() {
         let (_dir, rt) = open_runtime();
         const N: u64 = 10_000;
@@ -1916,6 +2040,48 @@ mod tests {
             hwm,
             N + 1,
             "10k fixture records + the boot lifecycle record"
+        );
+
+        // Bounded projection semantics: the worker must catch up, but it must
+        // retain only the configured hot window. Full history remains in the
+        // ledger and is page-recovered below.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while rt.multi_dim_index.applied_sequence() < hwm {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "projection did not catch up to hwm {hwm}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let max_events = rt.multi_dim_index.max_events();
+        let retention_slack = (max_events / 4).max(64);
+        assert!(
+            rt.multi_dim_index.len() <= max_events.saturating_add(retention_slack),
+            "hot projection exceeded its event cap: {}",
+            rt.multi_dim_index.len()
+        );
+        let partial = query_on(
+            &rt,
+            &QueryOpts {
+                since_ms: Some(0),
+                until_ms: Some(base + N),
+                limit: 100,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            partial["projection"]["coverage"]["complete"], false,
+            "since-zero query must not claim complete hot-window coverage"
+        );
+        assert_eq!(
+            partial["projection"]["coverage"]["status"], "partial",
+            "coverage status must describe the requested interval"
+        );
+        assert!(
+            partial["projection"]["retainedEvents"]
+                .as_u64()
+                .unwrap_or(u64::MAX)
+                <= max_events.saturating_add(retention_slack) as u64
         );
 
         let mut after = 0u64;
@@ -2333,6 +2499,44 @@ mod tests {
     }
 
     #[test]
+    fn recent_trace_deep_link_uses_the_recent_window_before_the_old_scan() {
+        let (_dir, rt) = open_runtime();
+        settle_runtime(&rt);
+        let base = 1_764_600_000_000u64;
+        for i in 0..40u64 {
+            append_trace(
+                &rt,
+                "info",
+                "NOISE",
+                &format!("noise {i}"),
+                base + i,
+                json!({"noise": i}),
+            );
+        }
+        append_trace(
+            &rt,
+            "info",
+            "RECENT-1",
+            "npilot.turn.submitted",
+            base + 100,
+            json!({}),
+        );
+
+        // The forward old scan starts at the oldest record; this tiny budget
+        // cannot reach the recent trace.
+        let (hits, _, truncated) = collect_trace_hits(&rt, "RECENT-1", 100, 5);
+        assert!(hits.is_empty(), "the old scan must not reach the recent trace");
+        assert!(truncated, "a stopped old scan reports truncation");
+
+        // The recent-first lookup reads the same window the dashboard serves.
+        let found = filtered_traces_with(&rt, "RECENT-1", 10, 100, 5);
+        assert_eq!(found["trace"], "RECENT-1");
+        let traces = found["traces"].as_array().expect("traces array");
+        assert_eq!(traces.len(), 1);
+        assert_eq!(traces[0]["traceId"], "RECENT-1");
+    }
+
+    #[test]
     fn trace_filter_bounds_delivery_and_examination() {
         let (_dir, rt) = open_runtime();
         settle_runtime(&rt);
@@ -2408,10 +2612,10 @@ mod tests {
                 "event": {
                     "eventType": "inference.completed",
                     "operationId": "fabric-projection-test",
-                    "providerId": "beehive",
+                    "providerId": "cyberlukes-beehive",
                     "modelId": "qwen2.5-7b",
                     "latencyMs": 42.5,
-                    "extras": {"engineVersion": "beehive-qa"}
+                    "extras": {"engineVersion": "cyberlukes-beehive-qa"}
                 }
             }
         });
@@ -2439,7 +2643,7 @@ mod tests {
         assert_eq!(projected["level"], "info");
         assert_eq!(projected["component"], "lusi");
         assert_eq!(projected["payload"]["source"], "lusi");
-        assert_eq!(projected["extras"]["engineVersion"], "beehive-qa");
+        assert_eq!(projected["extras"]["engineVersion"], "cyberlukes-beehive-qa");
 
         let live = logs_after_on(&rt, 0, 200);
         assert!(live
@@ -2462,10 +2666,10 @@ mod tests {
                 "event": {
                     "eventType": "inference.completed",
                     "operationId": "historical-projection-test",
-                    "providerId": "beehive",
+                    "providerId": "cyberlukes-beehive",
                     "modelId": "qwen2.5-7b",
                     "latencyMs": 321.0,
-                    "extras": {"engineVersion": "beehive-qa"}
+                    "extras": {"engineVersion": "cyberlukes-beehive-qa"}
                 }
             }
         });
@@ -2503,7 +2707,7 @@ mod tests {
         assert_eq!(hit["component"], "lusi");
         assert_eq!(hit["level"], "info");
         assert_eq!(hit["payload"]["source"], "lusi");
-        assert_eq!(hit["extras"]["engineVersion"], "beehive-qa");
+        assert_eq!(hit["extras"]["engineVersion"], "cyberlukes-beehive-qa");
         assert_eq!(hit["timestamp_utc_ms"], ts);
     }
     #[test]

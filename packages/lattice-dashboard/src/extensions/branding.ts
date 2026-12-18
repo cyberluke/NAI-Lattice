@@ -88,6 +88,31 @@ export function verifiedTabArtwork(
 }
 
 /**
+ * Renderer layout for verified tab artwork.
+ *
+ * The signed package bytes are never changed. Assets drawn as a compact
+ * wordmark on the nominal 5:1 canvas stay contained in the compact box. A
+ * source with a lockup-shaped intrinsic ratio (between 2:1 and 3.6:1, e.g.
+ * LUSI's 479×192 artwork) would letterbox to roughly half the box width and
+ * read as a tiny logo; those sources are rendered as a bottom-anchored,
+ * full-width band instead. Square/short icons stay on the contained path so
+ * they are never cropped, and normal 5:1 wordmarks stay compact.
+ */
+export const TAB_ARTWORK_BAND_MIN_ASPECT = 2;
+export const TAB_ARTWORK_BAND_MAX_ASPECT = 3.6;
+export type TabArtworkLayout = 'mark' | 'band';
+
+export function tabArtworkLayout(width: number, height: number): TabArtworkLayout {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return 'mark';
+  }
+  const aspect = width / height;
+  return aspect >= TAB_ARTWORK_BAND_MIN_ASPECT && aspect < TAB_ARTWORK_BAND_MAX_ASPECT
+    ? 'band'
+    : 'mark';
+}
+
+/**
  * Compact module identifier shown beside a product wordmark when the product
  * ships several modules. The shared leading words ("SIGNAL", "Acme") are
  * removed; an open-panel suffix such as `· A` is preserved.

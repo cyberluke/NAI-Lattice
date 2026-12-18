@@ -97,9 +97,10 @@ afterEach(() => {
 });
 
 describe('ShellChrome workspace controls', () => {
-  it('keeps all six KPI cards and promotes MODULES + LAYOUT to primary actions', async () => {
+  it('keeps all seven KPI cards (including storage) and promotes MODULES + LAYOUT to primary actions', async () => {
     const wrapper = mountShell();
-    expect(wrapper.findAll('.kpi')).toHaveLength(6);
+    expect(wrapper.findAll('.kpi')).toHaveLength(7);
+    expect(wrapper.findAll('.kpi').map((kpi) => kpi.find('.kpi-label').text())).toContain('Storage');
     expect(wrapper.findAll('.workspace-actions > button')).toHaveLength(2);
     expect(buttonByText(wrapper, 'MODULES')).toBeDefined();
     expect(buttonByText(wrapper, 'LAYOUT')).toBeDefined();
@@ -110,6 +111,88 @@ describe('ShellChrome workspace controls', () => {
     expect(buttonByText(wrapper, 'MAXIMIZE / RESTORE')).toBeDefined();
     expect(buttonByText(wrapper, 'DUPLICATE ACTIVE')).toBeDefined();
     expect(buttonByText(wrapper, 'RESET LAYOUT')).toBeDefined();
+  });
+
+  it('shows the canonical attention chip and opens the owning panel', async () => {
+    const context = shellContext();
+    context.summary.summary.value = {
+      ...(context.summary.summary.value as NonNullable<typeof context.summary.summary.value>),
+      attention: {
+        schema: 1,
+        level: 'critical',
+        headline: 'Storage over budget',
+        counts: { critical: 1, warning: 0, notice: 0 },
+        findings: [
+          {
+            id: 'storage.pressure',
+            severity: 'critical',
+            source: 'storage',
+            title: 'Storage over budget',
+            detail: 'the volume is below its reserve',
+            panel: 'storage',
+            sinceUnixMs: 1,
+            observedAtUnixMs: 2,
+            evidence: null,
+          },
+        ],
+      },
+    };
+    const requested: string[] = [];
+    (context as unknown as { investigation: { requestPanel(panel: string): void } }).investigation =
+      {
+        requestPanel: (panel: string) => requested.push(panel),
+      };
+
+    const wrapper = mount(ShellChrome, {
+      global: {
+        provide: { [APP_CONTEXT_KEY]: context },
+        stubs: { teleport: true },
+      },
+    });
+    await nextTick();
+    const chip = wrapper.find('.attention-chip');
+    expect(chip.exists()).toBe(true);
+    expect(normalize(chip.text())).toContain('Storage over budget');
+    expect(chip.attributes('title')).toContain('below its reserve');
+    await chip.trigger('click');
+    expect(requested).toEqual(['storage']);
+  });
+
+  it('shows the measured host version with dashboard/protocol/storage details', async () => {
+    const context = shellContext();
+    context.summary.summary.value = {
+      ...(context.summary.summary.value as NonNullable<typeof context.summary.summary.value>),
+      version: {
+        host: '0.1.17',
+        dashboard: '0.1.0',
+        protocolMin: 1,
+        protocolMax: 1,
+        storageSchema: 1,
+      },
+    };
+    const wrapper = mount(ShellChrome, {
+      global: {
+        provide: { [APP_CONTEXT_KEY]: context },
+        stubs: { teleport: true },
+      },
+    });
+    await nextTick();
+    const version = wrapper.find('.brand-version');
+    expect(version.exists()).toBe(true);
+    expect(version.text()).toBe('v0.1.17');
+    expect(version.attributes('title')).toContain('Host 0.1.17');
+    expect(version.attributes('title')).toContain('dashboard 0.1.0');
+    expect(version.attributes('title')).toContain('protocol 1–1');
+    expect(version.attributes('title')).toContain('storage schema 1');
+  });
+
+  it('falls back to the dashboard bundle version when the host is not measured', async () => {
+    const wrapper = mountShell();
+    await nextTick();
+    const version = wrapper.find('.brand-version');
+    expect(version.exists()).toBe(true);
+    expect(version.text()).toBe('ui 0.1.0');
+    expect(version.attributes('title')).toContain('host version not measured');
   });
 
   it('emits the appearance request from the jade LAYOUT action', async () => {

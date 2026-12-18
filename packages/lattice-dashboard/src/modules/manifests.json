@@ -1,0 +1,350 @@
+{
+  "schema": "nai.lattice.module.v1",
+  "modules": [
+    {
+      "moduleType": "log-tail",
+      "id": "nai.lattice.log-tail",
+      "name": "Log Tail",
+      "description": "Live bounded observability stream with honest gap reporting.",
+      "vendor": { "id": "nanotrik", "name": "NANOTRIK.AI" },
+      "toolbar": {
+        "widgets": [
+          {
+            "id": "nai.lattice.log-tail.ticker",
+            "title": "Log Tail",
+            "description": "Newest warning and error records from the bounded log window.",
+            "category": "lattice",
+            "presentation": ["ticker"],
+            "channels": ["nai.lattice.log-tail.messages"],
+            "primaryChannel": "nai.lattice.log-tail.messages",
+            "sizing": { "minWidth": 140, "preferredWidth": 280, "priority": 40, "collapsible": true },
+            "actions": [
+              { "id": "open", "label": "Open Log Tail", "kind": "open-module", "target": "log-tail" }
+            ],
+            "ticker": {
+              "source": "logs",
+              "select": "hits",
+              "fields": ["level", "component", "message"],
+              "template": "{level} {component}: {message}",
+              "maxItems": 8,
+              "maxChars": 320,
+              "refreshMs": 2000,
+              "staleAfterMs": 10000
+            }
+          }
+        ]
+      }
+    },
+    {
+      "moduleType": "traces",
+      "id": "nai.lattice.traces",
+      "name": "Request → Response Traces",
+      "description": "Request→response correlation and trace focus.",
+      "vendor": { "id": "nanotrik", "name": "NANOTRIK.AI" },
+      "toolbar": {
+        "widgets": [
+          {
+            "id": "nai.lattice.traces.ticker",
+            "title": "Traces",
+            "description": "Newest completed traces with terminal status and duration.",
+            "category": "lattice",
+            "presentation": ["ticker"],
+            "channels": ["nai.lattice.traces.messages"],
+            "primaryChannel": "nai.lattice.traces.messages",
+            "sizing": { "minWidth": 140, "preferredWidth": 280, "priority": 38, "collapsible": true },
+            "actions": [
+              { "id": "open", "label": "Open Traces", "kind": "open-module", "target": "traces" }
+            ],
+            "ticker": {
+              "source": "traces",
+              "select": "traces",
+              "fields": ["traceId", "status", "durationMs"],
+              "template": "{traceId} {status} {durationMs}ms",
+              "maxItems": 6,
+              "maxChars": 320,
+              "refreshMs": 5000,
+              "staleAfterMs": 20000
+            }
+          }
+        ]
+      }
+    },
+    {
+      "moduleType": "components",
+      "id": "nai.lattice.components",
+      "name": "Components",
+      "description": "Per-component activity and severity distribution.",
+      "vendor": { "id": "nanotrik", "name": "NANOTRIK.AI" }
+    },
+    {
+      "moduleType": "health",
+      "id": "nai.lattice.health",
+      "name": "Health & Stream",
+      "description": "Runtime, ledger and subsystem health.",
+      "vendor": { "id": "nanotrik", "name": "NANOTRIK.AI" },
+      "toolbar": {
+        "widgets": [
+          {
+            "id": "nai.lattice.health.status",
+            "title": "Health",
+            "description": "Runtime health and the live stream subscriber count.",
+            "category": "lattice",
+            "presentation": ["status"],
+            "channels": ["nai.lattice.health.state", "nai.lattice.health.active_sse"],
+            "primaryChannel": "nai.lattice.health.state",
+            "sizing": { "minWidth": 72, "preferredWidth": 112, "priority": 46, "collapsible": true },
+            "actions": [
+              { "id": "open", "label": "Open Health", "kind": "open-module", "target": "health" }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "moduleType": "storage",
+      "id": "nai.lattice.storage",
+      "name": "Storage",
+      "description": "Retention, pruning and pinned runtime evidence.",
+      "vendor": { "id": "nanotrik", "name": "NANOTRIK.AI" },
+      "toolbar": {
+        "widgets": [
+          {
+            "id": "nai.lattice.storage.ticker",
+            "title": "Storage",
+            "description": "Measured storage pressure, footprint and volume headroom.",
+            "category": "lattice",
+            "presentation": ["ticker"],
+            "channels": ["nai.lattice.storage.messages"],
+            "primaryChannel": "nai.lattice.storage.messages",
+            "sizing": { "minWidth": 140, "preferredWidth": 280, "priority": 48, "collapsible": true },
+            "actions": [
+              { "id": "open", "label": "Open Storage", "kind": "open-module", "target": "storage" }
+            ],
+            "ticker": {
+              "source": "storage",
+              "select": "storage",
+              "fields": ["pressure", "usedBytes", "budgetBytes", "freeBytes", "reserveBytes"],
+              "template": "{pressure} {usedBytes}/{budgetBytes} used · {freeBytes} free/{reserveBytes} reserve",
+              "maxItems": 1,
+              "maxChars": 240,
+              "refreshMs": 5000,
+              "staleAfterMs": 15000
+            }
+          }
+        ]
+      }
+    },
+    {
+      "moduleType": "overview",
+      "id": "nai.lattice.overview",
+      "name": "Overview",
+      "description": "Workspace state, stream health and investigation summary.",
+      "vendor": { "id": "nanotrik", "name": "NANOTRIK.AI" }
+    },
+    {
+      "moduleType": "errors",
+      "id": "nai.lattice.errors",
+      "name": "Error Intelligence",
+      "description": "Error and warning intelligence over the current window.",
+      "vendor": { "id": "nanotrik", "name": "NANOTRIK.AI" }
+    },
+    {
+      "moduleType": "discover",
+      "id": "nai.lattice.discover",
+      "name": "Discover",
+      "description": "Server-side historical discovery with facets and paging.",
+      "vendor": { "id": "nanotrik", "name": "NANOTRIK.AI" }
+    },
+    {
+      "moduleType": "host",
+      "id": "nai.lattice.host",
+      "name": "Host & GPU",
+      "description": "Host, GPU and accelerator telemetry.",
+      "vendor": { "id": "nanotrik", "name": "NANOTRIK.AI" }
+    },
+    {
+      "moduleType": "resources",
+      "id": "nai.lattice.resources",
+      "name": "Workstation Resources",
+      "description": "Plain-English diagnosis of what is using CPU, memory, GPU, and battery, with timeline and bar charts.",
+      "vendor": { "id": "nanotrik", "name": "NANOTRIK.AI" }
+    },
+    {
+      "moduleType": "lusi-aiops",
+      "id": "nai.lattice.lusi-aiops",
+      "name": "LUSI AIOps",
+      "description": "LUSI models/v1 engine and lane diagnosis with a bounded N-Pilot repair handoff.",
+      "vendor": { "id": "nanotrik", "name": "NANOTRIK.AI" },
+      "toolbar": {
+        "widgets": [
+          {
+            "id": "nai.lattice.lusi-aiops.status",
+            "title": "LUSI AIOps",
+            "description": "Engine and lane readiness with a bounded Diagnose/Plan/Apply handoff.",
+            "category": "inference",
+            "presentation": ["status", "ticker"],
+            "channels": ["nai.lattice.lusi-aiops.level", "nai.lattice.lusi-aiops.messages"],
+            "primaryChannel": "nai.lattice.lusi-aiops.level",
+            "sizing": { "minWidth": 96, "preferredWidth": 168, "priority": 64, "collapsible": true },
+            "actions": [
+              { "id": "open", "label": "Open LUSI AIOps", "kind": "open-module", "target": "lusi-aiops" }
+            ],
+            "ticker": {
+              "source": "aiops",
+              "select": "lanes",
+              "fields": ["lane", "state"],
+              "template": "{lane} {state}",
+              "maxItems": 7,
+              "maxChars": 240,
+              "refreshMs": 5000,
+              "staleAfterMs": 20000
+            }
+          }
+        ]
+      }
+    },
+    {
+      "moduleType": "widgets",
+      "id": "nai.lattice.widgets",
+      "name": "Widget Fabric",
+      "description": "Declarative toolbar widget catalog, typed live values and provider provenance.",
+      "vendor": { "id": "nanotrik", "name": "NANOTRIK.AI" }
+    },
+    {
+      "moduleType": "topology",
+      "id": "nai.lattice.topology",
+      "name": "Topology",
+      "description": "Component interaction graph from the shared trace window.",
+      "vendor": { "id": "nanotrik", "name": "NANOTRIK.AI" }
+    },
+    {
+      "moduleType": "execution-chain",
+      "id": "nai.lattice.execution-chain",
+      "name": "Execution Chain",
+      "description": "Explicit span graph, waterfall and call tree.",
+      "vendor": { "id": "nanotrik", "name": "NANOTRIK.AI" }
+    },
+    {
+      "moduleType": "interop-directory",
+      "id": "nai.lattice.interop-directory",
+      "name": "FINOS Interop Directory",
+      "description": "FINOS FDC3 App Directory discovery with explicit, sandboxed remote launch.",
+      "vendor": { "id": "nanotrik", "name": "NANOTRIK.AI" }
+    },
+    {
+      "moduleType": "interop-inspector",
+      "id": "nai.lattice.interop-inspector",
+      "name": "FDC3 Interop Inspector",
+      "description": "Bounded FDC3 message, intent and trace inspector with redacted payloads.",
+      "vendor": { "id": "nanotrik", "name": "NANOTRIK.AI" }
+    },
+    {
+      "moduleType": "remote-app",
+      "id": "nai.lattice.remote-app",
+      "name": "Remote FDC3 App",
+      "description": "Display-only sandboxed web page; no FDC3 messaging or native capability.",
+      "vendor": { "id": "nanotrik", "name": "NANOTRIK.AI" }
+    },
+    {
+      "moduleType": "fdc3-app",
+      "id": "nai.lattice.fdc3-app",
+      "name": "Approved FDC3 App",
+      "description": "Approved FDC3 web app using standard WCP/DACP; no NAI SDK or native capability.",
+      "vendor": { "id": "nanotrik", "name": "NANOTRIK.AI" }
+    },
+    {
+      "moduleType": "markets-watchlist",
+      "id": "nai.lattice.markets-watchlist",
+      "name": "Markets Watchlist",
+      "description": "Linked instrument watchlist with explicit data provenance.",
+      "vendor": { "id": "nanotrik", "name": "NANOTRIK.AI" },
+      "toolbar": {
+        "widgets": [
+          {
+            "id": "nai.lattice.markets-watchlist.ticker",
+            "title": "Markets",
+            "description": "Watchlist quotes with explicit live/delayed/demo provenance.",
+            "category": "market",
+            "presentation": ["ticker"],
+            "channels": ["nai.lattice.markets-watchlist.messages"],
+            "primaryChannel": "nai.lattice.markets-watchlist.messages",
+            "sizing": { "minWidth": 160, "preferredWidth": 320, "priority": 58, "collapsible": true },
+            "actions": [
+              {
+                "id": "open",
+                "label": "Open Watchlist",
+                "kind": "open-module",
+                "target": "markets-watchlist"
+              }
+            ],
+            "ticker": {
+              "source": "markets",
+              "select": "quotes",
+              "fields": ["symbol", "price", "changePct"],
+              "template": "{symbol} {price} {changePct}%",
+              "maxItems": 12,
+              "maxChars": 320,
+              "refreshMs": 5000,
+              "staleAfterMs": 15000
+            }
+          }
+        ]
+      }
+    },
+    {
+      "moduleType": "markets-chart",
+      "id": "nai.lattice.markets-chart",
+      "name": "Markets Chart",
+      "description": "Instrument chart driven by the standard fdc3.instrument context.",
+      "vendor": { "id": "nanotrik", "name": "NANOTRIK.AI" }
+    },
+    {
+      "moduleType": "markets-company",
+      "id": "nai.lattice.markets-company",
+      "name": "Company Profile",
+      "description": "Company profile linked to the selected instrument.",
+      "vendor": { "id": "nanotrik", "name": "NANOTRIK.AI" }
+    },
+    {
+      "moduleType": "markets-news",
+      "id": "nai.lattice.markets-news",
+      "name": "Financial News",
+      "description": "Financial news for the selected instrument.",
+      "vendor": { "id": "nanotrik", "name": "NANOTRIK.AI" },
+      "toolbar": {
+        "widgets": [
+          {
+            "id": "nai.lattice.markets-news.ticker",
+            "title": "Newswire",
+            "description": "Newest financial headlines with the publishing source.",
+            "category": "signal",
+            "presentation": ["ticker"],
+            "channels": ["nai.lattice.markets-news.messages"],
+            "primaryChannel": "nai.lattice.markets-news.messages",
+            "sizing": { "minWidth": 160, "preferredWidth": 320, "priority": 56, "collapsible": true },
+            "actions": [
+              { "id": "open", "label": "Open Financial News", "kind": "open-module", "target": "markets-news" }
+            ],
+            "ticker": {
+              "source": "signal",
+              "select": "headlines",
+              "fields": ["headline"],
+              "template": "{headline}",
+              "maxItems": 10,
+              "maxChars": 320,
+              "refreshMs": 15000,
+              "staleAfterMs": 60000
+            }
+          }
+        ]
+      }
+    },
+    {
+      "moduleType": "markets-research",
+      "id": "nai.lattice.markets-research",
+      "name": "N-Pilot Research",
+      "description": "N-Pilot research handoff and authorized FDC3 intent surface.",
+      "vendor": { "id": "nanotrik", "name": "NANOTRIK.AI" }
+    }
+  ]
+}

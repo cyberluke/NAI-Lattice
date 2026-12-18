@@ -121,20 +121,37 @@ export async function investigateExecutionChain(
     if (exists === false) {
       return result(
         id,
-        'absent',
-        'the requested trace does not exist in the retained ledger',
+        'unavailable',
+        `the graph endpoint returned HTTP ${graphResult.httpStatus} and the bounded trace summary did not find the trace; absence is not proven`,
         null,
         opts,
       );
     }
-    return result(id, 'unavailable', graphResult.reason, null, opts);
+    return result(id, 'unavailable', 'trace existence could not be determined', null, opts);
   }
 
   const graph = graphResult.graph;
   const projectionState = graph.projection?.state?.toUpperCase() ?? null;
+  // `bounded_ledger_scan` describes where the graph came from, not the
+  // projection lifecycle. A READY projection with a legacy graph is settled;
+  // treating the scan source as "catching up" would hide that truth and send
+  // the caller to the absent branch when the trace has only point events.
   const catchingUp =
-    (projectionState !== null && CATCHING_UP_STATES.has(projectionState)) ||
-    graph.relationshipSource === 'bounded_ledger_scan';
+    projectionState !== null && CATCHING_UP_STATES.has(projectionState);
+
+  // A settled legacy trace carries point events but no explicit spans. The
+  // intent must say so instead of presenting an empty graph as if it were the
+  // execution chain. While the projection is still catching up, the read is not
+  // final and the catching-up path below stays truthful.
+  if (!catchingUp && graph.coverage === 'legacy') {
+    return result(
+      id,
+      'unavailable',
+      'the trace exists as legacy point events only; an explicit causal execution chain is unavailable',
+      graph,
+      opts,
+    );
+  }
 
   if (graph.nodes.length > 0) {
     if (catchingUp) {
@@ -142,15 +159,6 @@ export async function investigateExecutionChain(
         id,
         'catching_up',
         'the execution graph is available from the bounded ledger scan while the durable projection catches up',
-        graph,
-        opts,
-      );
-    }
-    if (graph.coverage === 'legacy') {
-      return result(
-        id,
-        'unavailable',
-        'the trace exists as legacy point events only; explicit causal execution chain is unavailable',
         graph,
         opts,
       );
@@ -165,6 +173,31 @@ export async function investigateExecutionChain(
       );
     }
     return result(id, 'ready', 'the execution graph is ready', graph, opts);
+  }
+
+  // Point events prove the trace exists even when the summary trace endpoint
+  // cannot reach it (the deep-link filter is bounded). Do not report `absent`
+  // for a trace whose graph already carries evidence.
+  if (graph.events.length > 0) {
+    return result(
+      id,
+      catchingUp ? 'catching_up' : 'incomplete',
+      catchingUp
+        ? 'the durable projection is catching up and has produced point events but no span nodes for this trace yet'
+        : 'the trace has point events but no explicit execution spans; the graph is incomplete',
+      graph,
+      opts,
+    );
+  }
+
+  if (graph.truncated) {
+    return result(
+      id,
+      'unavailable',
+      'the bounded graph read did not find the trace; absence is not proven',
+      graph,
+      opts,
+    );
   }
 
   const exists = await traceExists(traces, id);

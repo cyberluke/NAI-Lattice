@@ -17,6 +17,7 @@ import { validateRemoteAppUrl } from '../remote-url';
 export const INTEROP_POLICY_SCHEMA = 'nai.interop.policy.v1';
 export const INTEROP_POLICY_URL = '/lattice/api/interop/policy';
 export const INTEROP_DIRECTORY_PATH = '/lattice/api/interop/directory';
+export const INTEROP_PREVIEW_PATH = '/lattice/api/interop/preview';
 export const INTEROP_FDC3_VERSION = '3.0.0';
 
 export interface InteropHostPolicy {
@@ -25,10 +26,23 @@ export interface InteropHostPolicy {
   providerVersion: string;
   fdc3Version: string;
   directoryUrl: string;
+  /**
+   * Same-origin host document that frames one directory app with an exact
+   * origin CSP. It is not a proxy and gives the app no FDC3 messaging.
+   * Absent on older hosts, which remain discovery-only for unapproved origins.
+   */
+  previewUrl: string | null;
   /** Origins allowed to host an approved, interoperable FDC3 application. */
   approvedOrigins: string[];
   /** Origins allowed in the document frame-src directive. */
   frameOrigins: string[];
+  /**
+   * Host-level capability policy. False means remote application embedding is
+   * disabled at the host, CSP and preview-route boundaries even if the FINOS
+   * directory remains discoverable. The local dashboard and built-in modules
+   * remain active. Missing on older hosts (treated as enabled).
+   */
+  remoteApplicationsEnabled: boolean;
   available: boolean;
   reason: string | null;
 }
@@ -39,14 +53,28 @@ export const EMPTY_INTEROP_POLICY: InteropHostPolicy = {
   providerVersion: 'unknown',
   fdc3Version: INTEROP_FDC3_VERSION,
   directoryUrl: INTEROP_DIRECTORY_PATH,
+  previewUrl: null,
   approvedOrigins: [],
   frameOrigins: [],
+  remoteApplicationsEnabled: false,
   available: false,
   reason: 'host interop policy is unavailable',
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+type PreviewUrlResult = { ok: true; value: string | null } | { ok: false };
+
+function readPreviewUrl(raw: unknown): PreviewUrlResult {
+  // Missing means the host predates the sandboxed preview route. A present but
+  // malformed value is a policy error, not a silent downgrade.
+  if (raw === undefined || raw === null) return { ok: true, value: null };
+  if (typeof raw !== 'string' || raw.length > 200 || raw !== INTEROP_PREVIEW_PATH) {
+    return { ok: false };
+  }
+  return { ok: true, value: raw };
 }
 
 function readOrigins(raw: unknown): string[] | null {
@@ -73,6 +101,17 @@ export function normalizeInteropPolicy(raw: unknown): InteropHostPolicy | null {
   const approvedOrigins = readOrigins(raw['approvedOrigins']);
   const frameOrigins = readOrigins(raw['frameOrigins']);
   if (approvedOrigins === null || frameOrigins === null) return null;
+  const preview = readPreviewUrl(raw['previewUrl']);
+  if (!preview.ok) return null;
+  const remoteRaw = raw['remoteApplicationsEnabled'];
+  const remoteApplicationsEnabled = remoteRaw === undefined ? true : remoteRaw;
+  if (typeof remoteApplicationsEnabled !== 'boolean') return null;
+  if (
+    !remoteApplicationsEnabled &&
+    (preview.value !== null || approvedOrigins.length > 0 || frameOrigins.length > 0)
+  ) {
+    return null;
+  }
   const frameSet = new Set(frameOrigins);
   if (!approvedOrigins.every((origin) => frameSet.has(origin))) return null;
   const fdc3Version =
@@ -88,8 +127,10 @@ export function normalizeInteropPolicy(raw: unknown): InteropHostPolicy | null {
         : 'unknown',
     fdc3Version,
     directoryUrl,
+    previewUrl: preview.value,
     approvedOrigins,
     frameOrigins,
+    remoteApplicationsEnabled,
     available: true,
     reason: null,
   };
@@ -149,9 +190,30 @@ export class InteropPolicyClient {
 }
 
 export function isOriginApproved(policy: InteropHostPolicy, origin: string): boolean {
-  return policy.available && policy.approvedOrigins.includes(origin);
+  return (
+    policy.available &&
+    policy.remoteApplicationsEnabled &&
+    policy.approvedOrigins.includes(origin)
+  );
 }
 
 export function isOriginFrameable(policy: InteropHostPolicy, origin: string): boolean {
-  return policy.available && policy.frameOrigins.includes(origin);
+  return (
+    policy.available &&
+    policy.remoteApplicationsEnabled &&
+    policy.frameOrigins.includes(origin)
+  );
+}
+
+/**
+ * True when the host serves the sandboxed preview document. Any valid directory
+ * record may then be shown display-only, even when its origin is not in the
+ * document `frame-src` allowlist.
+ */
+export function hostPreviewAvailable(policy: InteropHostPolicy): boolean {
+  return (
+    policy.available &&
+    policy.remoteApplicationsEnabled &&
+    policy.previewUrl !== null
+  );
 }

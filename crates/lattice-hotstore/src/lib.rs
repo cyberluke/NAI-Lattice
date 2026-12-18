@@ -162,6 +162,11 @@ pub trait HotStore: Send + Sync + Debug {
     fn flush(&self) -> Result<(), HotStoreError> {
         Ok(())
     }
+
+    /// Run full-range SSTable compaction and tombstone reclamation when supported.
+    fn compact_all(&self) -> Result<(), HotStoreError> {
+        Ok(())
+    }
 }
 
 /// Convenience: a strongly-typed keyspace over `HotStore` allowing the spec's

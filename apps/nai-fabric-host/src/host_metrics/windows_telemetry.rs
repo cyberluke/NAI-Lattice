@@ -15,7 +15,7 @@
 //! caller turns it into a per-metric availability reason.
 
 use std::collections::HashMap;
-use std::ffi::c_void;
+use std::ffi::{c_char, c_void, CStr};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -130,9 +130,19 @@ pub(crate) struct LoadedModule {
     pub(crate) path: PathBuf,
 }
 
-/// Enumerate real DXGI adapters. Software adapters are flagged, not dropped:
-/// the caller decides whether a software adapter is meaningful.
+/// Enumerate real DXGI adapters (cached behind the power-aware cooldown so
+/// battery mode avoids recreating `IDXGIFactory1` on rapid reads).
 pub(crate) fn adapters() -> Vec<WindowsAdapter> {
+    static ADAPTER_CACHE: OnceLock<Mutex<Option<(Instant, Vec<WindowsAdapter>)>>> = OnceLock::new();
+    let cache = ADAPTER_CACHE.get_or_init(|| Mutex::new(None));
+    let min_interval = crate::power::adaptive_interval(2_500, 9_500, 14_500);
+    if let Ok(guard) = cache.lock() {
+        if let Some((at, ref cached)) = *guard {
+            if at.elapsed() < min_interval {
+                return cached.clone();
+            }
+        }
+    }
     let mut out = Vec::new();
     // SAFETY: CreateDXGIFactory1 returns a valid COM interface; EnumAdapters1
     // is walked until DXGI_ERROR_NOT_FOUND; every returned description is POD.
@@ -161,6 +171,9 @@ pub(crate) fn adapters() -> Vec<WindowsAdapter> {
             out.push(adapter_from_desc(&desc, budgets));
             index += 1;
         }
+    }
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((Instant::now(), out.clone()));
     }
     out
 }
@@ -211,8 +224,19 @@ fn wide_to_string(buf: &[u16]) -> String {
 }
 
 /// One PDH sample. The first call collects twice (PDH rate counters need a
-/// baseline); later calls reuse the interval since the previous collect.
+/// baseline); later calls reuse the interval since the previous collect, bounded
+/// by a power-aware cooldown so battery mode avoids rapid wildcard PDH sweeps.
 pub(crate) fn sample_pdh() -> PdhSnapshot {
+    static PDH_CACHE: OnceLock<Mutex<Option<(Instant, PdhSnapshot)>>> = OnceLock::new();
+    let cache = PDH_CACHE.get_or_init(|| Mutex::new(None));
+    let min_interval = crate::power::adaptive_interval(2_500, 9_500, 14_500);
+    if let Ok(c) = cache.lock() {
+        if let Some((at, ref cached)) = *c {
+            if at.elapsed() < min_interval {
+                return cached.clone();
+            }
+        }
+    }
     let mut guard = match PDH.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
@@ -243,6 +267,9 @@ pub(crate) fn sample_pdh() -> PdhSnapshot {
             &read_counter_array(state.shared),
         );
         snapshot.query_ok = true;
+        if let Ok(mut c) = cache.lock() {
+            *c = Some((Instant::now(), snapshot.clone()));
+        }
         snapshot
     }
 }
@@ -717,6 +744,187 @@ pub(crate) fn process_modules(pid: u32) -> Vec<LoadedModule> {
     }
 }
 
+/// One real NVIDIA GPU reading queried directly via in-process NVML (`nvml.dll`).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct NvmlGpuSample {
+    pub(crate) name: String,
+    pub(crate) utilization_pct: Option<f64>,
+    pub(crate) memory_used_bytes: u64,
+    pub(crate) memory_total_bytes: u64,
+    pub(crate) temperature_c: Option<f64>,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct NvmlUtilization {
+    gpu: u32,
+    memory: u32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct NvmlMemory {
+    total: u64,
+    free: u64,
+    used: u64,
+}
+
+struct NvmlApi {
+    init: unsafe extern "C" fn() -> i32,
+    device_get_count: unsafe extern "C" fn(*mut u32) -> i32,
+    device_get_handle_by_index: unsafe extern "C" fn(u32, *mut *mut c_void) -> i32,
+    device_get_name: unsafe extern "C" fn(*mut c_void, *mut c_char, u32) -> i32,
+    device_get_utilization_rates: unsafe extern "C" fn(*mut c_void, *mut NvmlUtilization) -> i32,
+    device_get_memory_info: unsafe extern "C" fn(*mut c_void, *mut NvmlMemory) -> i32,
+    device_get_temperature: unsafe extern "C" fn(*mut c_void, u32, *mut u32) -> i32,
+}
+
+// SAFETY: `NvmlApi` holds plain function pointers into the process-global
+// `nvml.dll` module, which stays loaded for the host's lifetime and is
+// documented as thread-safe by NVIDIA NVML.
+unsafe impl Send for NvmlApi {}
+unsafe impl Sync for NvmlApi {}
+
+static NVML_API: OnceLock<Option<NvmlApi>> = OnceLock::new();
+
+fn nvml_api() -> Option<&'static NvmlApi> {
+    NVML_API.get_or_init(load_nvml_api).as_ref()
+}
+
+fn load_nvml_module() -> Option<windows::Win32::Foundation::HMODULE> {
+    use std::os::windows::ffi::OsStrExt;
+    unsafe {
+        if let Ok(module) = LoadLibraryW(w!("nvml.dll")) {
+            return Some(module);
+        }
+        let program_files = std::env::var_os("ProgramFiles")?;
+        let candidate = PathBuf::from(program_files)
+            .join("NVIDIA Corporation")
+            .join("NVSMI")
+            .join("nvml.dll");
+        if !candidate.is_file() {
+            return None;
+        }
+        let wide: Vec<u16> = candidate
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        LoadLibraryW(PCWSTR(wide.as_ptr())).ok()
+    }
+}
+
+fn load_nvml_api() -> Option<NvmlApi> {
+    // SAFETY: `nvml.dll` remains loaded for the host's lifetime; every symbol
+    // is checked non-null via `GetProcAddress` before transmute, and `nvmlInit`
+    // is called once before returning the table.
+    unsafe {
+        let module = load_nvml_module()?;
+        let resolve = |name: windows::core::PCSTR| -> FARPROC { GetProcAddress(module, name) };
+        let init: unsafe extern "C" fn() -> i32 = std::mem::transmute(
+            resolve(s!("nvmlInit_v2")).or_else(|| resolve(s!("nvmlInit")))?,
+        );
+        let api = NvmlApi {
+            init,
+            device_get_count: std::mem::transmute(
+                resolve(s!("nvmlDeviceGetCount_v2")).or_else(|| resolve(s!("nvmlDeviceGetCount")))?,
+            ),
+            device_get_handle_by_index: std::mem::transmute(
+                resolve(s!("nvmlDeviceGetHandleByIndex_v2"))
+                    .or_else(|| resolve(s!("nvmlDeviceGetHandleByIndex")))?,
+            ),
+            device_get_name: std::mem::transmute(resolve(s!("nvmlDeviceGetName"))?),
+            device_get_utilization_rates: std::mem::transmute(resolve(s!(
+                "nvmlDeviceGetUtilizationRates"
+            ))?),
+            device_get_memory_info: std::mem::transmute(resolve(s!("nvmlDeviceGetMemoryInfo"))?),
+            device_get_temperature: std::mem::transmute(resolve(s!("nvmlDeviceGetTemperature"))?),
+        };
+        if (api.init)() != 0 {
+            return None;
+        }
+        Some(api)
+    }
+}
+
+/// Query every NVIDIA GPU directly via in-process `nvml.dll` with zero
+/// child-process (`nvidia-smi.exe` / `conhost.exe`) spawns.
+pub(crate) fn nvml_samples() -> Vec<NvmlGpuSample> {
+    const NVML_SUCCESS: i32 = 0;
+    const NVML_ERROR_UNINITIALIZED: i32 = 1;
+    const NVML_TEMPERATURE_GPU: u32 = 0;
+
+    let Some(api) = nvml_api() else {
+        return Vec::new();
+    };
+    // SAFETY: `api` pointers come from a live initialized `nvml.dll` module
+    // and every stack buffer passed across FFI has explicit capacity.
+    unsafe {
+        let mut count = 0u32;
+        let mut rc = (api.device_get_count)(&mut count);
+        if rc == NVML_ERROR_UNINITIALIZED {
+            if (api.init)() != NVML_SUCCESS {
+                return Vec::new();
+            }
+            rc = (api.device_get_count)(&mut count);
+        }
+        if rc != NVML_SUCCESS || count == 0 {
+            return Vec::new();
+        }
+        let mut out = Vec::with_capacity(count as usize);
+        for index in 0..count {
+            let mut handle: *mut c_void = std::ptr::null_mut();
+            if (api.device_get_handle_by_index)(index, &mut handle) != NVML_SUCCESS
+                || handle.is_null()
+            {
+                continue;
+            }
+            let mut name_buf = [0u8; 128];
+            if (api.device_get_name)(
+                handle,
+                name_buf.as_mut_ptr() as *mut c_char,
+                name_buf.len() as u32,
+            ) != NVML_SUCCESS
+            {
+                continue;
+            }
+            name_buf[name_buf.len() - 1] = 0;
+            let name = CStr::from_ptr(name_buf.as_ptr() as *const c_char)
+                .to_string_lossy()
+                .trim()
+                .to_string();
+            if name.is_empty() {
+                continue;
+            }
+
+            let mut mem = NvmlMemory::default();
+            if (api.device_get_memory_info)(handle, &mut mem) != NVML_SUCCESS || mem.total == 0 {
+                continue;
+            }
+
+            let mut util = NvmlUtilization::default();
+            let utilization_pct =
+                ((api.device_get_utilization_rates)(handle, &mut util) == NVML_SUCCESS)
+                    .then_some(util.gpu as f64);
+
+            let mut temp = 0u32;
+            let temperature_c =
+                ((api.device_get_temperature)(handle, NVML_TEMPERATURE_GPU, &mut temp)
+                    == NVML_SUCCESS)
+                    .then_some(temp as f64);
+
+            out.push(NvmlGpuSample {
+                name,
+                utilization_pct,
+                memory_used_bytes: mem.used,
+                memory_total_bytes: mem.total,
+                temperature_c,
+            });
+        }
+        out
+    }
+}
+
 /// File version resource (`major.minor.build.revision`) for a real DLL/EXE.
 pub(crate) fn file_version(path: &Path) -> Option<String> {
     use std::os::windows::ffi::OsStrExt;
@@ -856,5 +1064,18 @@ mod tests {
             snapshot.memory["luid_0x00000000_0x0001fddb"].shared_used,
             Some(1_685_561_344)
         );
+    }
+
+    #[test]
+    fn nvml_samples_query_does_not_fail_or_panic() {
+        let samples = nvml_samples();
+        for gpu in &samples {
+            assert!(!gpu.name.is_empty());
+            assert!(gpu.memory_total_bytes > 0);
+            assert!(gpu.memory_used_bytes <= gpu.memory_total_bytes);
+            if let Some(util) = gpu.utilization_pct {
+                assert!((0.0..=100.0).contains(&util));
+            }
+        }
     }
 }

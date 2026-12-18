@@ -187,15 +187,10 @@ function setGraphicalTitles(event: Event): void {
   });
 }
 
-function setGraphicalTitleScale(event: Event): void {
-  const value = Number((event.target as HTMLInputElement).value);
-  if (Number.isFinite(value)) appearanceController.setTabs({ graphicalTitleScale: value });
-}
-
-function setGraphicalTitleMaxWidth(event: Event): void {
+function setGraphicalTitleHeight(event: Event): void {
   const value = Number((event.target as HTMLInputElement).value);
   if (Number.isFinite(value)) {
-    appearanceController.setTabs({ graphicalTitleMaxWidthPx: value });
+    appearanceController.setTabs({ graphicalTitleHeightPx: value });
   }
 }
 
@@ -233,7 +228,7 @@ function deleteNamed(id: string): void {
 
 function resetAppearance(): void {
   appearanceController.reset();
-  setStatus('Appearance reset to canonical Saigon. The workspace layout is untouched.', 'ok');
+  setStatus('Appearance reset to canonical Lattice defaults. The workspace layout is untouched.', 'ok');
 }
 
 async function copyTheme(): Promise<void> {
@@ -392,7 +387,7 @@ function resetLayout(): void {
         <section class="studio" role="dialog" aria-modal="true" aria-label="Layout and appearance">
           <header class="studio-header">
             <div class="studio-title">
-              <span class="studio-kicker">SAIGON DESIGN SYSTEM</span>
+              <span class="studio-kicker">LATTICE DESIGN SYSTEM</span>
               <strong>LAYOUT &amp; APPEARANCE</strong>
               <span class="studio-sub">
                 Appearance · {{ settings.name }} · Layout v4 · independent persistence
@@ -504,19 +499,15 @@ function resetLayout(): void {
                 />
               </div>
               <div class="studio-row">
-                <label for="studio-wordmark-scale">Wordmark scale <span class="studio-value">{{ tabs.graphicalTitleScale.toFixed(2) }}×</span></label>
-                <input id="studio-wordmark-scale" type="range" min="0.5" max="1.2" step="0.05" :value="tabs.graphicalTitleScale" @input="setGraphicalTitleScale" />
-              </div>
-              <div class="studio-row">
-                <label for="studio-wordmark-max-width">Wordmark max width <span class="studio-value">{{ Math.round(tabs.graphicalTitleMaxWidthPx) }}px</span></label>
-                <input id="studio-wordmark-max-width" type="range" min="40" max="220" step="2" :value="tabs.graphicalTitleMaxWidthPx" @input="setGraphicalTitleMaxWidth" />
+                <label for="studio-wordmark-height">Wordmark height <span class="studio-value">{{ Math.round(tabs.graphicalTitleHeightPx) }}px</span></label>
+                <input id="studio-wordmark-height" type="range" min="16" max="24" step="1" :value="tabs.graphicalTitleHeightPx" @input="setGraphicalTitleHeight" />
               </div>
               <div class="studio-row">
                 <label for="studio-wordmark-gap">Wordmark spacing <span class="studio-value">{{ Math.round(tabs.graphicalTitleGapPx) }}px</span></label>
                 <input id="studio-wordmark-gap" type="range" min="0" max="14" step="1" :value="tabs.graphicalTitleGapPx" @input="setGraphicalTitleGap" />
               </div>
               <p class="studio-note">
-                Wordmarks come only from signed modules with verified artwork; the accessible text title remains the fallback. Multi-module products keep a compact identifier beside the wordmark.
+                Wordmarks come only from signed modules with verified artwork; the accessible text title remains the fallback. Height is 16–24px; width uses the 5:1 tab-artwork box. Multi-module products keep a compact identifier beside the wordmark.
               </p>
             </section>
 
@@ -580,8 +571,8 @@ function resetLayout(): void {
             </section>
 
             <section class="studio-section">
-              <h3>SAIGON PRIMITIVES</h3>
-              <p class="studio-note">All fifteen canonical colours are live tokens. #EBC201 is Vietnam luxury gold.</p>
+              <h3>COLOR PRIMITIVES</h3>
+              <p class="studio-note">All fifteen palette colours are live tokens.</p>
               <div class="palette-grid">
                 <label v-for="key in SAIGON_COLOR_ORDER" :key="key" class="palette-chip">
                   <input type="color" :value="settings.palette[key]" :aria-label="SAIGON_COLOR_LABELS[key]" @input="setPalette(key, $event)" />
@@ -758,7 +749,7 @@ function resetLayout(): void {
 }
 
 .studio-kicker {
-  color: var(--nai-module-beehive);
+  color: var(--nai-module-hive);
   font-family: var(--nai-font-mono);
   font-size: 8px;
   letter-spacing: 1.1px;
@@ -807,8 +798,8 @@ function resetLayout(): void {
 }
 
 .studio-header-actions .studio-button:first-child {
-  border-color: color-mix(in srgb, var(--nai-module-beehive) 65%, var(--nai-line-strong));
-  color: var(--nai-module-beehive);
+  border-color: color-mix(in srgb, var(--nai-module-hive) 65%, var(--nai-line-strong));
+  color: var(--nai-module-hive);
 }
 
 .studio-status {
@@ -1100,11 +1091,11 @@ function resetLayout(): void {
 
 .preset-card:hover,
 .preset-card.is-active {
-  border-color: var(--nai-module-beehive);
+  border-color: var(--nai-module-hive);
 }
 
 .preset-card.is-active {
-  background: var(--nai-module-beehive-surface);
+  background: var(--nai-module-hive-surface);
 }
 
 .studio-inline-form {

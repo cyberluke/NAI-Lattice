@@ -2,6 +2,7 @@
 // Public export surface. Protocol source of truth: protos/naf/protocol.proto.
 export {
   NafClient, NafError,
+  defaultPipePaths, defaultPipePathsAsync,
   type NafClientOptions, type DispatchResult,
 } from './client.js';
 export {

@@ -24,6 +24,20 @@ import { fromFdc3Metadata } from './metadata';
 
 export type Fdc3Status = 'initializing' | 'ready' | 'unavailable' | 'error';
 
+/**
+ * Why an external Desktop Agent is not ready. `not-found` is the normal
+ * absence; the rest are distinct discovery/protocol/binding outcomes.
+ */
+export type Fdc3UnavailableReason =
+  | 'not-found'
+  | 'discovery-timeout'
+  | 'incompatible-protocol'
+  | 'permission-denied'
+  | 'connection-failure'
+  | 'listener-failure'
+  | 'disconnected'
+  | null;
+
 /** Dedicated app channel for Lattice contexts (frozen contract §10). */
 export const LATTICE_APP_CHANNEL = 'nai.lattice';
 
@@ -116,6 +130,50 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
   });
 }
 
+function classifyDiscoveryFailure(message: string): {
+  reason: Fdc3UnavailableReason;
+  detail: string;
+  keepMessage: boolean;
+} {
+  const lower = message.toLowerCase();
+  if (lower.includes('agentnotfound') || lower.includes('desktopagentnotfound')) {
+    return { reason: 'not-found', detail: 'no external desktop agent', keepMessage: false };
+  }
+  if (lower.includes('timed out') || lower.includes('timeout')) {
+    return {
+      reason: 'discovery-timeout',
+      detail: 'external desktop agent discovery timed out',
+      keepMessage: false,
+    };
+  }
+  if (lower.includes('incompatible') || lower.includes('protocol') || lower.includes('version')) {
+    return {
+      reason: 'incompatible-protocol',
+      detail: 'external desktop agent speaks an incompatible protocol',
+      keepMessage: false,
+    };
+  }
+  if (lower.includes('permission') || lower.includes('denied') || lower.includes('notallowed')) {
+    return {
+      reason: 'permission-denied',
+      detail: 'external desktop agent permission was denied',
+      keepMessage: false,
+    };
+  }
+  if (lower.includes('disconnect')) {
+    return {
+      reason: 'disconnected',
+      detail: 'external desktop agent disconnected',
+      keepMessage: false,
+    };
+  }
+  return {
+    reason: 'connection-failure',
+    detail: 'external desktop agent connection failed',
+    keepMessage: true,
+  };
+}
+
 function toAppIdentifier(raw: Fdc3AppIdentifier): AppIdentifier {
   return {
     appId: raw.appId,
@@ -132,6 +190,10 @@ export class Fdc3Adapter {
   readonly status: ShallowRef<Fdc3Status> = shallowRef('initializing');
   readonly detail: ShallowRef<string | null> = shallowRef(null);
   readonly lastError: ShallowRef<string | null> = shallowRef(null);
+  /** True while an explicit re-discovery is in flight. */
+  readonly discovering: ShallowRef<boolean> = shallowRef(false);
+  /** Structured reason for the non-ready state; null once connected. */
+  readonly reason: ShallowRef<Fdc3UnavailableReason> = shallowRef(null);
   readonly agentName: ShallowRef<string | null> = shallowRef(null);
   /** App channel id once joined; null on the default-channel fallback. */
   readonly channel: ShallowRef<string | null> = shallowRef(null);
@@ -162,8 +224,10 @@ export class Fdc3Adapter {
   connect(): Promise<void> {
     if (this.disposed || this.status.value === 'ready') return Promise.resolve();
     if (this.connecting !== null) return this.connecting;
+    this.discovering.value = true;
     this.connecting = this.doConnect().finally(() => {
       this.connecting = null;
+      this.discovering.value = false;
     });
     return this.connecting;
   }
@@ -426,6 +490,19 @@ export class Fdc3Adapter {
     }
   }
 
+  /**
+   * The embedding host can report a lost transport without pretending the
+   * agent never existed. Kept separate from `not-found`.
+   */
+  markDisconnected(): void {
+    if (this.disposed) return;
+    this.status.value = 'unavailable';
+    this.reason.value = 'disconnected';
+    this.detail.value = 'external desktop agent disconnected';
+    this.lastError.value = null;
+    this.agent = null;
+  }
+
   dispose(): void {
     this.disposed = true;
     for (const listener of this.listeners.splice(0)) {
@@ -454,7 +531,9 @@ export class Fdc3Adapter {
       if (this.disposed) return;
       if (agent === null) {
         this.status.value = 'unavailable';
-        this.detail.value = 'no desktop agent';
+        this.reason.value = 'not-found';
+        this.detail.value = 'no external desktop agent';
+        this.lastError.value = null;
         this.agent = null;
         return;
       }
@@ -463,14 +542,21 @@ export class Fdc3Adapter {
       } catch (error) {
         if (this.disposed) return;
         this.status.value = 'error';
+        this.reason.value = 'listener-failure';
         this.detail.value = 'desktop agent listener registration failed';
         this.lastError.value = error instanceof Error ? error.message : 'listener registration failed';
       }
     } catch (error) {
       if (this.disposed) return;
+      const message = error instanceof Error ? error.message : 'discovery failed';
+      const failure = classifyDiscoveryFailure(message);
       this.status.value = 'unavailable';
-      this.detail.value = 'no desktop agent';
-      this.lastError.value = error instanceof Error ? error.message : 'discovery failed';
+      this.reason.value = failure.reason;
+      this.detail.value = failure.detail;
+      // A missing external agent is the normal state, not an error to display.
+      // Timeout/protocol/permission outcomes are explained by `detail`; only
+      // unexpected transport failures retain the raw message.
+      this.lastError.value = failure.keepMessage ? message : null;
     }
   }
 
@@ -541,6 +627,7 @@ export class Fdc3Adapter {
       () => null,
     );
     this.status.value = 'ready';
+    this.reason.value = null;
     this.detail.value =
       channel !== null
         ? `desktop agent connected · app channel ${LATTICE_APP_CHANNEL}`

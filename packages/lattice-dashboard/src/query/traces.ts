@@ -114,6 +114,8 @@ export interface TraceGraph {
   edges: TraceGraphEdge[];
   events: TraceGraphEvent[];
   diagnostics: TraceGraphDiagnostic[];
+  /** The host's bounded read reported a partial scan or a node/edge cap. */
+  truncated: boolean;
   /** Durable projection state when the producer exposes it. */
   projection?: TraceGraphProjection | null;
   /** `durable_projection` or `bounded_ledger_scan` when exposed. */
@@ -604,6 +606,9 @@ export function normalizeTraceGraph(payload: unknown, fallbackTraceId: string | 
     edges,
     events,
     diagnostics,
+    truncated:
+      raw['truncated'] === true ||
+      diagnostics.some((diagnostic) => diagnostic.code === 'truncated'),
     ...(projection !== null ? { projection } : {}),
     ...(relationshipSource !== null ? { relationshipSource } : {}),
   };

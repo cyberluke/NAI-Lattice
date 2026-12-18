@@ -364,6 +364,26 @@ impl FjallTxStore {
         Ok(out)
     }
 
+    /// Ordered prefix scan in descending key order over a consistent read snapshot.
+    pub fn scan_prefix_rev(
+        &self,
+        prefix: &[u8],
+        limit: Option<usize>,
+    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, HotStoreError> {
+        let snap = self.inner.db.read_tx();
+        let mut out = Vec::new();
+        for guard in snap.prefix(&self.inner.defaults, prefix).rev() {
+            if let Some(max) = limit {
+                if out.len() >= max {
+                    break;
+                }
+            }
+            let (k, v) = guard.into_inner().map_err(map_fjall_err)?;
+            out.push((k.to_vec(), v.to_vec()));
+        }
+        Ok(out)
+    }
+
     /// Ordered, bounded range scan `[start, end_exclusive)` over a consistent read snapshot.
     pub fn scan_range(
         &self,
@@ -386,6 +406,45 @@ impl FjallTxStore {
             }
             let (k, v) = guard.into_inner().map_err(map_fjall_err)?;
             out.push((k.to_vec(), v.to_vec()));
+        }
+        Ok(out)
+    }
+
+    /// Ordered, bounded descending range scan `[start, end_exclusive)` over a consistent read snapshot.
+    pub fn scan_range_rev(
+        &self,
+        start: &[u8],
+        end_exclusive: Option<&[u8]>,
+        limit: usize,
+    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, HotStoreError> {
+        let snap = self.inner.db.read_tx();
+        let bounds: (Bound<&[u8]>, Bound<&[u8]>) = (
+            Bound::Included(start),
+            match end_exclusive {
+                Some(end) => Bound::Excluded(end),
+                None => Bound::Unbounded,
+            },
+        );
+        let mut out = Vec::new();
+        for guard in snap.range::<&[u8], _>(&self.inner.defaults, bounds).rev() {
+            if out.len() >= limit {
+                break;
+            }
+            let (k, v) = guard.into_inner().map_err(map_fjall_err)?;
+            out.push((k.to_vec(), v.to_vec()));
+        }
+        Ok(out)
+    }
+
+    /// Batch snapshot point reads in the default keyspace under a single MVCC snapshot.
+    pub fn get_many(&self, keys: &[Vec<u8>]) -> Result<Vec<Option<Vec<u8>>>, HotStoreError> {
+        let snap = self.inner.db.read_tx();
+        let mut out = Vec::with_capacity(keys.len());
+        for key in keys {
+            let val = snap
+                .get(&self.inner.defaults, key)
+                .map_err(map_fjall_err)?;
+            out.push(val.map(|v| v.to_vec()));
         }
         Ok(out)
     }

@@ -132,8 +132,8 @@ path.
 
 - release `0f3aa7fe220d9ea1f3b0345ce1a729cce722bed3c085bb1b121fcfe204f9dd7c`;
 - renderer `C@peer-field/9`, contract `peer-mesh-renderer/1`;
-- all 17 assets (including `peer-mesh.js`, `peer-field-c3.js` and vendor
-  `three.module.js`, `RoundedBoxGeometry.js`) by size and SHA-256.
+- all 18 assets (including `peer-mesh.js`, `peer-field-c3.js` and vendor
+  `three.module.js`, `three.core.js`, `RoundedBoxGeometry.js`) by size and SHA-256.
 
 Regenerate only intentionally:
 
@@ -141,12 +141,14 @@ Regenerate only intentionally:
 node scripts/signal/pin-renderer.mjs
 ```
 
-The host serves assets under `/lattice/api/signal/renderer/<name>` and the two exact
-vendor paths `/vendor/three.module.js` and `/vendor/RoundedBoxGeometry.js`. Each fetch
-is verified against the pin before serving/caching. A mismatch returns 409 and logs an
-error; unverified bytes are never served. A previously verified local renderer cache is
-used during a remote outage. The renderer source is **not** vendored or rewritten in
-this repository.
+The host serves assets under `/lattice/api/signal/renderer/<name>` and the exact vendor
+paths `/vendor/three.module.js`, `/vendor/three.core.js`, and
+`/vendor/RoundedBoxGeometry.js`. Each fetch is verified against the pin before
+serving/caching. A mismatch returns 409 and logs an error; unverified bytes are never
+served. A previously verified local renderer cache is used during a remote outage. The
+renderer source is **not** vendored; the host rewrites only the two root-relative vendor
+import specifiers to the trusted loopback origin because an opaque extension frame has
+an `about:blank` base URL. The original pinned bytes remain the integrity source.
 
 A module gets this namespace only when its signed manifest declares
 `signal.render` + `signal.renderer`. The CSP still has `connect-src 'none'`; the

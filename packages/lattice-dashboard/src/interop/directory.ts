@@ -30,21 +30,19 @@ const INTENT_RE = /^[A-Z][A-Za-z0-9]*$/;
 const CONTEXT_RE = /^[A-Za-z][A-Za-z0-9.-]*$/;
 
 /**
- * Directory records that need a human-readable verification note. These are
- * observations from the 2026-11-26 inspection, not runtime certification.
+ * Directory records that need a stable, human-readable compatibility note.
+ * These describe the declaration, not a live reachability or runtime result.
  */
 export const DIRECTORY_NOTES: Record<string, string> = {
   'fdc3-workbench':
-    'Current bundle calls getAgent() and contains the 3.0 getCurrentContextWithMetadata path; the directory still declares Sail injectApi 1.2. No runtime handshake against Lattice has been verified.',
-  'ticker-grid':
-    'Declares Sail injectApi 2.0. The Connectifi host did not resolve DNS on 2026-11-26, so actual compatibility is unverified.',
-  'ticker-details':
-    'Declares Sail injectApi 1.2. The Connectifi host did not resolve DNS on 2026-11-26, so actual compatibility is unverified.',
-  'trading-view-chart':
-    'Declares Sail injectApi 2.0. The Connectifi host did not resolve DNS on 2026-11-26, so actual compatibility is unverified.',
-  'news-api':
-    'Declares Sail injectApi 2.0. The Connectifi host did not resolve DNS on 2026-11-26, so actual compatibility is unverified.',
+    'Bundle calls standard getAgent(); the directory declares Sail injectApi 1.2. Lattice does not inject Sail.',
 };
+
+/** A Sail declaration is a risk to surface, not an API Lattice emulates. */
+export function sailInjectNote(injectApi: string | null): string | null {
+  if (injectApi === null) return null;
+  return `Declares Sail injectApi ${injectApi}; Lattice does not inject it. FDC3 needs standard getAgent().`;
+}
 
 export type RemoteAppCompatibility = 'sail-injected' | 'unverified';
 
@@ -82,7 +80,12 @@ export interface FinosRemoteApp {
 
 export interface FinosDirectorySnapshot {
   apps: FinosRemoteApp[];
+  /** Backward-compatible alias of `revalidatedAt`. */
   fetchedAt: string;
+  /** When this host last successfully revalidated the directory snapshot. */
+  revalidatedAt: string;
+  /** Upstream content timestamp (`Last-Modified`), when the host exposes it. */
+  contentUpdatedAt: string | null;
   source: 'live' | 'cached';
   warnings: string[];
   total: number;
@@ -194,7 +197,7 @@ export function normalizeDirectoryApp(
   const sailInjectApi = readSailInjectApi(raw);
   const compatibility: RemoteAppCompatibility = sailInjectApi === null ? 'unverified' : 'sail-injected';
   const fdc3Version = text(raw['fdc3Version'], 80) || null;
-  const note = DIRECTORY_NOTES[appId] ?? null;
+  const note = DIRECTORY_NOTES[appId] ?? sailInjectNote(sailInjectApi);
 
   let available = false;
   let unavailableReason: string | null = null;
@@ -395,8 +398,16 @@ export class FinosDirectoryClient {
       const hostSource = response.headers?.get('X-NAI-Interop-Source') ?? null;
       const hostWarning = response.headers?.get('X-NAI-Interop-Warning') ?? null;
       const hostFetchedAt = response.headers?.get('X-NAI-Interop-Fetched-At') ?? null;
+      const hostContentLastModified =
+        response.headers?.get('X-NAI-Interop-Content-Last-Modified') ?? null;
       const parsedHostFetchedAt =
-        hostFetchedAt === null ? Number.NaN : Date.parse(hostFetchedAt);
+        hostFetchedAt === null
+          ? Number.NaN
+          : /^\d+$/.test(hostFetchedAt.trim())
+            ? Number(hostFetchedAt)
+            : Date.parse(hostFetchedAt);
+      const parsedContentUpdatedAt =
+        hostContentLastModified === null ? Number.NaN : Date.parse(hostContentLastModified);
       const source: FinosDirectorySnapshot['source'] =
         hostSource === 'cached' ? 'cached' : 'live';
       const warnings = [...normalized.warnings];
@@ -405,11 +416,16 @@ export class FinosDirectoryClient {
       } else if (source === 'cached') {
         warnings.unshift('host served the last validated cached directory');
       }
+      const revalidatedAt = Number.isFinite(parsedHostFetchedAt)
+        ? new Date(parsedHostFetchedAt).toISOString()
+        : this.now().toISOString();
       const snapshot: FinosDirectorySnapshot = {
         apps: normalized.apps,
-        fetchedAt: Number.isFinite(parsedHostFetchedAt)
-          ? new Date(parsedHostFetchedAt).toISOString()
-          : this.now().toISOString(),
+        fetchedAt: revalidatedAt,
+        revalidatedAt,
+        contentUpdatedAt: Number.isFinite(parsedContentUpdatedAt)
+          ? new Date(parsedContentUpdatedAt).toISOString()
+          : null,
         source,
         warnings: warnings.slice(0, MAX_WARNINGS),
         total: normalized.apps.length,

@@ -180,6 +180,7 @@ function fixtureGraph(branched = false): TraceGraph {
     edges,
     events: EVENTS,
     diagnostics: [],
+    truncated: false,
   };
 }
 
@@ -278,6 +279,7 @@ describe('trace detail truthful accounting', () => {
         },
       ],
       diagnostics: [],
+      truncated: false,
     };
     const wrapper = await mountDetail(legacyGraph, legacyTrace);
 
@@ -569,3 +571,4 @@ describe('trace waterfall accounting', () => {
     wrapper.unmount();
   });
 });
+

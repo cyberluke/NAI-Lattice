@@ -65,6 +65,9 @@ may be absent. Product lifecycles must never invoke it or write those paths.
 | Path | Owner | Purpose |
 |---|---|---|
 | `%LOCALAPPDATA%\NAI\Lattice\active.json` | **products (shared)** | Active release pointer |
+| `%LOCALAPPDATA%\NAI\Lattice\previous.json` | activating product | Exact rollback target captured by the last transaction (metadata only; never authority by itself) |
+| `%LOCALAPPDATA%\NAI\Lattice\activation.json` | activating product | Transaction journal (`activate` or `rollback`, phase, candidate, previous) |
+| `%LOCALAPPDATA%\NAI\Lattice\activation-hold.json` | **products (shared)** | Operator rollback ceiling; newest-valid-wins is clamped while `hold = true` |
 | `%LOCALAPPDATA%\NAI\Lattice\runtime\<version>\nai-fabric-host.exe` | **products (shared)** | Installed host artifacts |
 | `%LOCALAPPDATA%\NAI\Lattice\v1\endpoint.json` | host | Live endpoint manifest (read-only) |
 | `%LOCALAPPDATA%\NAI\Lattice\releases\...`, `v1\nai-fabric-host.exe` | optional HELLDESK / legacy | Migration/adoption only |
@@ -84,7 +87,11 @@ may be absent. Product lifecycles must never invoke it or write those paths.
   "git": "1a2b3c4",
   "signature_status": "Signed",
   "signer_subject": "CN=NAI Lattice",
-  "signer_thumbprint": "0123456789abcdef0123456789abcdef01234567"
+  "signer_thumbprint": "0123456789abcdef0123456789abcdef01234567",
+  "remote_apps": "runtime-policy",
+  "capability_policy": "nai.lattice.capability-policy.v1",
+  "capability_default_profile": "restricted",
+  "capability_profiles": ["standalone", "nai-os"]
 }
 ```
 
@@ -103,6 +110,24 @@ may be absent. Product lifecycles must never invoke it or write those paths.
 - `signer_subject`/`signer_thumbprint`: present when the exe is signed. A
   consumer that enforces signing pins the NAI Lattice leaf thumbprint and
   rejects any other signer or a `NotSigned` bundle.
+- `remote_apps`: `runtime-policy` means the FINOS remote-application capability
+  is compiled in but remains disabled until a validated capability policy
+  enables it. **Never treat `runtime-policy` as enabled.** `disabled`/`enabled`
+  are legacy manifest values; the host still requires the runtime policy for
+  remote embedding.
+- `capability_policy`/`capability_default_profile`/`capability_profiles`: the
+  policy schema, default profile and supported profiles. A product must supply
+  `NAI_LATTICE_CAPABILITY_PROFILE` (and its product-owned policy path) and must
+  not use `NAI_LATTICE_REMOTE_APPS=1` as a substitute for the policy.
+
+#### Capability policy boundary
+
+The host binary is capability-complete for ordinary builds. Remote embedding is
+off when the policy is missing, malformed, profile-mismatched, unqualified or
+unauthorized. A `nai-os` profile stays restricted until its native security
+boundary is qualified and an unexpired authorization is recorded. The policy is
+local, bounded and exposed at `GET /lattice/api/interop/policy`; it is not a
+remote trust cache and does not verify remote content.
 
 ### Shared activation (`active.json`)
 
@@ -419,10 +444,34 @@ its parent. Do not assert "one process total" — assert one serving worker.
 ### Rollback
 
 - Normal rollback = ship a **higher** version containing the fix.
-- A recovery downgrade is permitted only when the active artifact fails
-  verification and no compatible newer host is running.
+- An **operator rollback** to an exact older release is a transaction, never a
+  file copy. Do not write `previous.json` over `active.json`; that bypasses the
+  journal, can leave an incomplete manifest and loses exclusive ownership.
+- The activating product writes `activation.json` (`kind: "rollback"`,
+  phases `rollback_staging → rollback_captured → rollback_active_written →
+  rollback_complete`) and `activation-hold.json` **before** moving the pointer.
+  It verifies the exact rollback SHA-256 (independently pinned, never read from
+  the rollback's own manifest), stops monitor-before-worker, writes
+  `active.json` atomically, starts the target and records completion only after
+  the endpoint reports that exact version.
+- `activation-hold.json` is a shared ceiling:
+  `{ schema, hold, ceiling, ceiling_sha256, reason, created_at_unix_ms,
+  created_by }`. While `hold = true` and the ceiling artifact is valid, **no
+  product may install or promote a bundle version above the ceiling**, even if
+  it is newer than `active.json`. A product whose bundle is above the ceiling
+  adopts the ceiling and logs the hold instead of reinstalling.
+- A missing/invalid ceiling artifact is **not** permission to re-promote the
+  version the operator rolled back from: degrade and report
+  `LATTICE_ROLLBACK_TARGET_INVALID`. Only an explicit `release-hold` (clearing
+  the file) restores newest-valid-wins.
+- An interrupted rollback resumes from its journal phase on the next supervisor
+  turn. A crash before the hold is committed aborts the rollback; a crash after
+  it completes the rollback. The runtime converges to exactly one valid active
+  configuration.
 - Never reuse a version number for different bytes; the shared pointer and other
   products would disagree about what that version means.
+- Preserve committed ledger events through every rollback; never restore stale
+  derived storage over newer committed ledger frames.
 
 ---
 
@@ -534,7 +583,7 @@ installed per user:
   ...
 ```
 
-A product one-click installer that ships LUSI Engine, Beehive Runtime or a
+A product one-click installer that ships LUSI Engine, CyberLuke's BEEHIVE or a
 vendor module must:
 
 1. stage the product's normal artifacts and the shared host as before;

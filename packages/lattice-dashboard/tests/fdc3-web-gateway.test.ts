@@ -16,7 +16,9 @@ const POLICY: InteropHostPolicy = {
   providerVersion: '0.1.0',
   fdc3Version: '3.0.0',
   directoryUrl: INTEROP_DIRECTORY_PATH,
+  previewUrl: null,
   approvedOrigins: [ORIGIN],
+  remoteApplicationsEnabled: true,
   frameOrigins: [ORIGIN],
   available: true,
   reason: null,
@@ -385,4 +387,5 @@ describe('FDC3 WCP/DACP gateway', () => {
     expect(gateway.statusFor(INSTANCE)?.state).toBe('pending');
   });
 });
+
 

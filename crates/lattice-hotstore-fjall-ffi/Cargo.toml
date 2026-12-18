@@ -13,8 +13,8 @@ name = "nai_lattice_fjall_ffi"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-nai-lattice-hotstore = { path = "../lattice-hotstore", version = "0.1.44" }
-nai-lattice-hotstore-fjall = { path = "../lattice-hotstore-fjall", version = "0.1.44" }
+nai-lattice-hotstore = { path = "../lattice-hotstore", version = "0.1.46" }
+nai-lattice-hotstore-fjall = { path = "../lattice-hotstore-fjall", version = "0.1.46" }
 
 [dev-dependencies]
 tempfile = "3"

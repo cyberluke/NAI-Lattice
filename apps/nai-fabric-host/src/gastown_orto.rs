@@ -2579,28 +2579,32 @@ pub(crate) fn start_scheduler_thread() {
     };
     std::thread::Builder::new()
         .name("gastown-orto-scheduler".into())
-        .spawn(move || loop {
-            // Ensure a town exists (default) so ticks have a home.
-            let _ = orch.tick(&HostAgentRunner);
-            // NAI Inquisitor governor (AAF delta): drain NEW runtime events into
-            // the 5 hooks so the adversarial CTO issues corrective/verification /
-            // durable-blocked / unsafe decisions on the durable loop. Gated by
-            // the event watermark â†’ the Inquisitor never recursively re-triggers
-            // without NEW events (idempotency + no self-retrigger). The brain is
-            // the OpenAI `gpt-6-luna` Codex path (federated).
-            if std::env::var("NAI_INQUISITOR_ENABLED")
-                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-                .unwrap_or(true)
-            {
-                if let Some(town) = orch.town() {
-                    let _ = crate::inquisitor::governor::process_hook_events(
-                        orch.store(),
-                        &town.town_id,
-                        "codex",
-                    );
+        .spawn(move || {
+            crate::power::enable_background_thread_eco_qos();
+            loop {
+                // Ensure a town exists (default) so ticks have a home.
+                let _ = orch.tick(&HostAgentRunner);
+                // NAI Inquisitor governor (AAF delta): drain NEW runtime events into
+                // the 5 hooks so the adversarial CTO issues corrective/verification /
+                // durable-blocked / unsafe decisions on the durable loop. Gated by
+                // the event watermark -> the Inquisitor never recursively re-triggers
+                // without NEW events (idempotency + no self-retrigger). The brain is
+                // the OpenAI `gpt-6-luna` Codex path (federated).
+                if std::env::var("NAI_INQUISITOR_ENABLED")
+                    .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                    .unwrap_or(true)
+                {
+                    if let Some(town) = orch.town() {
+                        let _ = crate::inquisitor::governor::process_hook_events(
+                            orch.store(),
+                            &town.town_id,
+                            "codex",
+                        );
+                    }
                 }
+                let sleep_dur = crate::power::adaptive_interval(11_000, 30_000, 45_000);
+                std::thread::sleep(sleep_dur);
             }
-            std::thread::sleep(std::time::Duration::from_secs(11));
         })
         .ok();
     tracing::info!("Gas Town durable scheduler thread (Inquisitor governor) started");
@@ -2610,7 +2614,7 @@ pub(crate) fn start_scheduler_thread() {
 // server. Bound concurrency so a disconnected dashboard or hostile local
 // client cannot strand hundreds of request workers.
 static ACTIVE_CTRL_HTTP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-const MAX_CTRL_HTTP: usize = 64;
+const MAX_CTRL_HTTP: usize = 128;
 struct HttpLease;
 impl HttpLease {
     fn acquire() -> Option<Self> {
@@ -2671,6 +2675,10 @@ pub(crate) fn start_control_server() {
                     let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(4)));
                     let mut buf = [0u8; 8192];
                     let n = stream.read(&mut buf).unwrap_or(0);
+                    if n == 0 {
+                        // Speculative preconnect or closed idle socket before sending an HTTP request.
+                        return;
+                    }
                     let req = String::from_utf8_lossy(&buf[..n]);
                     let mut parts = req.split_whitespace();
                     let method = parts.next().unwrap_or("GET").to_string();
@@ -2722,14 +2730,22 @@ pub(crate) fn start_control_server() {
                         );
                     }
                     // The control server's first read is 8 KiB. A SIGNAL evidence
-                    // pin is JSON and may legitimately be larger. Read the declared
-                    // remainder only for this route, with a hard 1 MiB+1 ceiling so
-                    // the adapter can return its own 413 instead of a truncated 400.
-                    if method == "POST"
-                        && path.split('?').next() == Some("/lattice/api/signal/pin")
-                    {
-                        if let Some(declared) = content_length {
-                            let cap = 1_048_577usize;
+                    // pin and a widget publish payload are JSON and may legitimately
+                    // be larger. Read the declared remainder only for those routes,
+                    // with a bounded ceiling so the adapter can return its own 413
+                    // instead of a truncated 400.
+                    if method == "POST" {
+                        let route = path.split('?').next();
+                        let cap = match route {
+                            Some("/lattice/api/signal/pin") => Some(1_048_577usize),
+                            Some("/lattice/api/widgets/publish") => Some(32 * 1024 + 1),
+                            Some("/lattice/api/modules/publish") => Some(16 * 1024 + 1),
+                            Some("/lattice/api/workspace/state") => Some(8 * 1024 * 1024 + 1),
+                            Some("/lattice/api/storage/prune") => Some(1024),
+                            Some("/lattice/api/observability/policy") => Some(1024),
+                            _ => None,
+                        };
+                        if let (Some(cap), Some(declared)) = (cap, content_length) {
                             let want = declared.min(cap);
                             let already = body.len();
                             if want > already {
@@ -2751,14 +2767,28 @@ pub(crate) fn start_control_server() {
                     // loopback Host (and, when an Origin is sent, a loopback
                     // Origin) proceed. CLI/curl typically send no Origin.
                     let host_ok = host_loopback(host_header.as_deref());
-                    let origin_ok = match origin_header.as_deref() {
-                        None => true, // no browser â†’ allowed (curl/tests)
-                        Some(origin) => loopback_origin(origin),
+                    // A sandboxed extension frame is an opaque origin and sends
+                    // `Origin: null` for CORS module imports. Only the exact
+                    // signed renderer/vendor asset namespace may accept that
+                    // origin; every control API still requires loopback.
+                    let opaque_signal_asset = method == "GET"
+                        && origin_header.as_deref() == Some("null")
+                        && signal_renderer_asset_path(&path);
+                    let origin_ok = if opaque_signal_asset {
+                        true
+                    } else {
+                        match origin_header.as_deref() {
+                            None => true, // no browser â†’ allowed (curl/tests)
+                            Some(origin) => loopback_origin(origin),
+                        }
                     };
                     // The browser must not be able to use a loopback Host with a
                     // different Origin (or vice versa) to reach the control plane.
-                    let authority_ok =
-                        authority_agrees(host_header.as_deref(), origin_header.as_deref());
+                    let authority_ok = if opaque_signal_asset {
+                        host_ok
+                    } else {
+                        authority_agrees(host_header.as_deref(), origin_header.as_deref())
+                    };
                     if (!host_ok || !origin_ok || !authority_ok) && path != "/health" {
                         let reason = if !host_ok {
                             "non-loopback or missing Host (DNS rebinding guard)"
@@ -2773,7 +2803,30 @@ pub(crate) fn start_control_server() {
                         let allow_external = std::env::var("GT_ALLOW_EXTERNAL_HOST").is_ok()
                             && !extension_asset;
                         if !allow_external {
-                            tracing::warn!(host = %host_header.unwrap_or_default(), origin = %origin_header.unwrap_or_default(), "blocked control-plane request: {}", reason);
+                            static LAST_BLOCKED_WARN: std::sync::Mutex<Option<std::time::Instant>> =
+                                std::sync::Mutex::new(None);
+                            let should_log = {
+                                let mut guard = LAST_BLOCKED_WARN
+                                    .lock()
+                                    .unwrap_or_else(|p| p.into_inner());
+                                match *guard {
+                                    Some(at) if at.elapsed() < std::time::Duration::from_secs(60) => {
+                                        false
+                                    }
+                                    _ => {
+                                        *guard = Some(std::time::Instant::now());
+                                        true
+                                    }
+                                }
+                            };
+                            if should_log {
+                                tracing::warn!(
+                                    host = %host_header.unwrap_or_default(),
+                                    origin = %origin_header.unwrap_or_default(),
+                                    "blocked control-plane request: {}",
+                                    reason
+                                );
+                            }
                             return write_resp_status(&mut stream, 403, &serde_json::json!({"error":"forbidden", "reason": reason}));
                         }
                     }
@@ -2883,6 +2936,119 @@ pub(crate) fn start_control_server() {
                             .or_else(|| crate::lattice_query::query_param_u64(&path, "after"));
                         crate::lattice_dashboard::lattice_sse(&mut stream, last);
                         return;
+                    } else if path.split('?').next() == Some("/lattice/api/storage/heal") {
+                        if method != "POST" {
+                            write_resp_status(
+                                &mut stream,
+                                405,
+                                &serde_json::json!({
+                                    "ok": false,
+                                    "error": "method_not_allowed",
+                                    "detail": "POST required"
+                                }),
+                            );
+                        } else if origin_header.is_none() {
+                            write_resp_status(
+                                &mut stream,
+                                403,
+                                &serde_json::json!({
+                                    "ok": false,
+                                    "error": "forbidden",
+                                    "detail": "Storage self-heal is dashboard-only"
+                                }),
+                            );
+                        } else if let Some(rt) = RUNTIME.get() {
+                            let report = crate::self_heal::trigger_now(rt, "api", true);
+                            write_resp_status(&mut stream, 200, &serde_json::json!({ "ok": true, "report": report }));
+                        } else {
+                            write_resp_status(&mut stream, 503, &serde_json::json!({ "ok": false, "error": "runtime_unavailable" }));
+                        }
+                        return;
+                    } else if path.split('?').next() == Some("/lattice/api/workspace/state") {
+                        if method == "POST" && origin_header.is_none() {
+                            write_resp_status(
+                                &mut stream,
+                                403,
+                                &serde_json::json!({
+                                    "ok": false,
+                                    "error": "forbidden",
+                                    "detail": "Workspace state writes require a dashboard Origin"
+                                }),
+                            );
+                        } else {
+                            crate::lattice_workspace_state::serve(
+                                &mut stream,
+                                &method,
+                                body.as_bytes(),
+                            );
+                        }
+                        return;
+                    } else if path.split('?').next() == Some("/lattice/api/storage/prune") {
+                        // Safe storage maintenance for the Storage panel. The
+                        // shared policy refuses ledger/hot/read-model paths; the
+                        // route is POST-only and requires a browser Origin so it
+                        // cannot be driven by a foreign page. Runtime pruning
+                        // stays in the explicit maintenance CLI.
+                        if method != "POST" {
+                            write_resp_status(
+                                &mut stream,
+                                405,
+                                &serde_json::json!({
+                                    "ok": false,
+                                    "error": "method_not_allowed",
+                                    "detail": "POST required"
+                                }),
+                            );
+                        } else if origin_header.is_none() {
+                            write_resp_status(
+                                &mut stream,
+                                403,
+                                &serde_json::json!({
+                                    "ok": false,
+                                    "error": "forbidden",
+                                    "detail": "Storage maintenance is dashboard-only; use the maintenance CLI from a terminal"
+                                }),
+                            );
+                        } else {
+                            crate::lattice_maintenance::serve(
+                                &mut stream,
+                                &method,
+                                body.as_bytes(),
+                            );
+                        }
+                        return;
+                    } else if path.split('?').next() == Some("/lattice/api/observability/policy") {
+                        if method == "POST" {
+                            let parsed = serde_json::from_str::<serde_json::Value>(&body).ok();
+                            let enabled = parsed
+                                .as_ref()
+                                .and_then(|v| v.get("traceEnabled").and_then(|b| b.as_bool()));
+                            match enabled {
+                                Some(flag) => {
+                                    write_lattice_json(
+                                        &mut stream,
+                                        &crate::lattice_dashboard::set_trace_enabled(flag),
+                                    );
+                                }
+                                None => {
+                                    write_resp_status(
+                                        &mut stream,
+                                        400,
+                                        &serde_json::json!({
+                                            "ok": false,
+                                            "error": "invalid_policy",
+                                            "detail": "expected JSON body {\"traceEnabled\": boolean}"
+                                        }),
+                                    );
+                                }
+                            }
+                        } else {
+                            write_lattice_json(
+                                &mut stream,
+                                &crate::lattice_dashboard::policy_json(),
+                            );
+                        }
+                        return;
                     } else if path.split('?').next() == Some("/lattice/api/summary") {
                         // Compact NAI OS / shell summary (DASHBOARD_API §1).
                         write_lattice_json(&mut stream, &crate::lattice_dashboard::summary());
@@ -2893,25 +3059,58 @@ pub(crate) fn start_control_server() {
                         // product installer / NAI OS, never to the dashboard.
                         write_lattice_json(&mut stream, &crate::lattice_extensions::catalog());
                         return;
-                    } else if path.starts_with("/lattice/api/signal")
-                        || path == "/vendor/three.module.js"
-                        || path == "/vendor/RoundedBoxGeometry.js"
-                        || path.starts_with("/vendor/three.module.js?")
-                        || path.starts_with("/vendor/RoundedBoxGeometry.js?")
-                    {
-                        // NAI SIGNAL remote adapter + the exact, SHA-256-pinned
-                        // Three.js modules imported by the released peer-mesh
-                        // renderer. The adapter owns its own strict allowlist;
-                        // this dispatch is only the namespace boundary.
-                        crate::lattice_signal::serve(
+                    } else if path.split('?').next() == Some("/lattice/api/modules/publish") {
+                        // Bounded dashboard-owned ticker snapshots (markets).
+                        // Host-owned sources never accept external values.
+                        crate::widget_fabric::serve_module_publish(
+                            &mut stream,
+                            body.as_bytes(),
+                        );
+                        return;
+                    } else if path.split('?').next() == Some("/lattice/api/modules") {
+                        // The Lattice-owned built-in module manifest. NAI OS and
+                        // other shells consume this spec; they never redeclare it.
+                        write_lattice_json(&mut stream, &crate::module_manifest::catalog());
+                        return;
+                    } else if path.starts_with("/lattice/api/widgets") {
+                        // Declarative toolbar widget fabric: catalog, typed live
+                        // snapshot and the capability-gated extension publish
+                        // channel. NAI OS owns presentation/composition; this
+                        // host only produces descriptors and measured values.
+                        crate::widget_fabric::serve(
                             &mut stream,
                             &method,
                             &path,
                             body.as_bytes(),
                         );
                         return;
+                    } else if path.starts_with("/lattice/api/signal")
+                        || path == "/vendor/three.module.js"
+                        || path == "/vendor/three.core.js"
+                        || path == "/vendor/RoundedBoxGeometry.js"
+                        || path.starts_with("/vendor/three.module.js?")
+                        || path.starts_with("/vendor/three.core.js?")
+                        || path.starts_with("/vendor/RoundedBoxGeometry.js?")
+                    {
+                        // NAI SIGNAL remote adapter + the exact, SHA-256-pinned
+                        // Three.js modules imported by the released peer-mesh
+                        // renderer. The adapter owns its own strict allowlist;
+                        // this dispatch is only the namespace boundary.
+                        let renderer_origin = extension_origins
+                            .first()
+                            .map(String::as_str)
+                            .unwrap_or("");
+                        crate::lattice_signal::serve(
+                            &mut stream,
+                            &method,
+                            &path,
+                            body.as_bytes(),
+                            renderer_origin,
+                        );
+                        return;
                     } else if path.split('?').next() == Some(crate::lattice_interop::DIRECTORY_ROUTE)
                         || path.split('?').next() == Some(crate::lattice_interop::POLICY_ROUTE)
+                        || path.split('?').next() == Some(crate::lattice_interop::PREVIEW_ROUTE)
                         || path.split('?').next() == Some(crate::lattice_interop::EVIDENCE_ROUTE)
                     {
                         // Same-origin FINOS directory gateway, approved-origin
@@ -2924,6 +3123,7 @@ pub(crate) fn start_control_server() {
                             &method,
                             &path,
                             body.as_bytes(),
+                            extension_origins.as_slice(),
                         );
                         return;
                     } else if path.starts_with("/lattice/extensions/") {
@@ -3854,6 +4054,17 @@ fn host_loopback(host: Option<&str>) -> bool {
     }
 }
 
+/// Only the pinned renderer asset namespace may be requested by the
+/// opaque-origin extension frame with `Origin: null`. This is a read-only
+/// transport allowance; all SIGNAL data APIs remain loopback-only.
+fn signal_renderer_asset_path(path: &str) -> bool {
+    let path = path.split('?').next().unwrap_or(path);
+    path.starts_with("/lattice/api/signal/renderer/")
+        || path == "/vendor/three.module.js"
+        || path == "/vendor/three.core.js"
+        || path == "/vendor/RoundedBoxGeometry.js"
+}
+
 /// Browser cross-origin guard: a foreign Origin cannot drive the control plane.
 fn loopback_origin(origin: &str) -> bool {
     let origin = origin.trim();
@@ -4042,6 +4253,15 @@ mod auth_tests {
         assert!(!host_loopback(Some("127.0.0.1:not-a-port")));
         assert!(!host_loopback(Some("127.0.0.1:0")));
         assert!(!host_loopback(None));
+        assert!(signal_renderer_asset_path(
+            "/lattice/api/signal/renderer/peer-field-c3.js?cache=1"
+        ));
+        assert!(signal_renderer_asset_path("/vendor/three.module.js"));
+        assert!(signal_renderer_asset_path(
+            "/vendor/RoundedBoxGeometry.js?x=1"
+        ));
+        assert!(!signal_renderer_asset_path("/lattice/api/signal/status"));
+        assert!(!signal_renderer_asset_path("/vendor/other.js"));
     }
 
     #[test]

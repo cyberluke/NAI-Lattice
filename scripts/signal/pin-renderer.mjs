@@ -128,10 +128,15 @@ for (const shared of renderer.shared ?? []) {
   await addAsset(shared.name, shared.url, shared.integrity, role);
 }
 
-// The renderer dynamically imports these two root-relative vendor modules. They
-// are pinned here and served by the host at the exact paths the released bundle
-// expects; the extension CSP allows only those two exact paths.
-for (const vendor of ['/vendor/three.module.js', '/vendor/RoundedBoxGeometry.js']) {
+// The renderer dynamically imports root-relative vendor modules. They are
+// pinned here and served by the host at the exact paths the released bundle
+// expects; the extension CSP allows only those exact paths. three.module.js
+// itself imports ./three.core.js, so the core module is pinned too.
+for (const vendor of [
+  '/vendor/three.module.js',
+  '/vendor/three.core.js',
+  '/vendor/RoundedBoxGeometry.js',
+]) {
   const name = vendor.slice('/vendor/'.length);
   const bytes = await fetchBytes(vendor);
   files.set(`vendor/${name}`, {

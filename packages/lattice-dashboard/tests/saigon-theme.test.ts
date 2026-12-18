@@ -61,11 +61,11 @@ describe('Saigon design tokens', () => {
     expect(vars['--saigon-vietnam-luxury-gold']).toBe('#EBC201');
     expect(vars['--nai-accent']).toBe('#50D1BA');
     expect(vars['--nai-bad']).toBe('#EF5368');
-    expect(vars['--nai-module-beehive']).toBe('#EBC201');
+    expect(vars['--nai-module-hive']).toBe('#EBC201');
     expect(vars['--nai-module-financial']).toBe('#FEEB80');
     expect(vars['--nai-chart-1']).toBe(DEFAULT_CHART_SERIES[0]);
     expect(vars['--nai-group-gap']).toBe('3px');
-    expect(vars['--nai-tab-height']).toBe('32px');
+    expect(vars['--nai-tab-height']).toBe('42px');
   });
 
   it('builds the Dockview 8.9.1 theme adapter and honours reduced motion', () => {
@@ -82,11 +82,12 @@ describe('Saigon design tokens', () => {
   it('maps built-in and extension modules to distinct identity families', () => {
     expect(moduleFamilyForBuiltin('log-tail')).toBe('observability');
     expect(moduleFamilyForBuiltin('host')).toBe('host');
+    expect(moduleFamilyForBuiltin('lusi-aiops')).toBe('lusi');
     expect(moduleFamilyForBuiltin('execution-chain')).toBe('execution');
     expect(moduleFamilyForBuiltin('markets-chart')).toBe('financial');
     expect(moduleFamilyForBuiltin('markets-news')).toBe('financial');
     expect(moduleFamilyForExtension('nai.lusi.engine')).toBe('lusi');
-    expect(moduleFamilyForExtension('nai.beehive.runtime')).toBe('beehive');
+    expect(moduleFamilyForExtension('nai.cyberlukes-beehive.runtime')).toBe('hive');
     expect(moduleFamilyForExtension('nai.signal.newswire')).toBe('financial');
     expect(moduleFamilyForExtension('vendor.market-data')).toBe('financial');
     expect(moduleFamilyForExtension('vendor.unknown')).toBe('execution');
@@ -194,7 +195,7 @@ describe('appearance persistence', () => {
     const decoded = decodeAppearanceDocument(storage.getItem(APPEARANCE_STORAGE_KEY));
     expect(decoded.reason).toBe('malformed');
     expect(decoded.notice).not.toBeNull();
-    expect(decoded.document.active.name).toBe('Saigon');
+    expect(decoded.document.active.name).toBe('Lattice');
   });
 
   it('feeds the canvas chart contract from the same live tokens', async () => {

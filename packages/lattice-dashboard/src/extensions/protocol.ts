@@ -13,6 +13,8 @@ import type {
   ContextMetadata,
   DirectoryApp,
 } from './contracts';
+import type { HostMetrics } from '../host/host-metrics';
+import type { NpilotAIOpsRequest } from '../npilot/bridge';
 import type { TickerPublicState } from '../ticker/public';
 
 export const MODULE_PROTOCOL_VERSION = 1 as const;
@@ -35,8 +37,16 @@ export const MODULE_REQUEST_METHODS = [
   'config.save',
   'catalog.open',
   'host.status',
+  // Read-only host observation surfaces. `host.metrics` returns the same
+  // sanitised sample as GET /lattice/api/host-metrics; it never grants the
+  // sandbox network access. `aiops.*` is a bounded N-Pilot handoff owned by
+  // the shell, not a native execution primitive.
+  'host.metrics',
+  'aiops.status',
+  'aiops.request',
   'ticker.state',
   'ticker.setPaused',
+  'widgets.publish',
   'signal.request',
   'signal.search',
   'signal.pin',
@@ -62,8 +72,12 @@ const METHOD_CAPABILITY: Record<ModuleRequestMethod, ExtensionCapability | null>
   'config.save': 'workspace.config',
   'catalog.open': 'catalog.open',
   'host.status': null,
+  'host.metrics': 'host.metrics.read',
+  'aiops.status': null,
+  'aiops.request': 'aiops.request',
   'ticker.state': 'ticker.read',
   'ticker.setPaused': 'ticker.control',
+  'widgets.publish': 'widgets.publish',
   'signal.request': 'signal.read',
   'signal.search': 'signal.stream',
   'signal.pin': 'signal.pin',
@@ -126,6 +140,49 @@ export interface SignalCancelParams {
 export interface ExternalOpenParams {
   /** Absolute https URL; private/loopback hosts and credentials are rejected. */
   url: string;
+}
+
+/** Sanitised host observation sample returned by `host.metrics`. */
+export interface HostMetricsResult {
+  metrics: HostMetrics;
+  /** Shell receipt time, not a fabricated host timestamp. */
+  fetchedAt: number;
+}
+
+/** Read-only availability of the host-owned N-Pilot AIOps handoff. */
+export interface AiopsStatusResult {
+  available: boolean;
+  detail: string | null;
+}
+
+/** Bounded N-Pilot AIOps request; the bridge validates and re-bounds it. */
+export interface AiopsRequestParams {
+  request: NpilotAIOpsRequest;
+}
+
+/**
+ * Typed values for a declared toolbar widget. Values are scalars (or string
+ * arrays for ticker messages) keyed by the widget's declared channels; the
+ * host rejects unknown channels and oversized payloads.
+ */
+export interface WidgetPublishParams {
+  widgetId: string;
+  state?: 'measured' | 'estimated' | 'stale' | 'unavailable' | 'error';
+  label?: string;
+  detail?: string;
+  source?: string;
+  /** Maximum 15 s in the desktop shell; the host clamps to 60 s. */
+  ttlMs?: number;
+  channels: Record<
+    string,
+    | string
+    | number
+    | boolean
+    | null
+    | string[]
+    | { value: string | number | boolean | null; unit?: string; state?: string; detail?: string }
+  >;
+  messages?: string[];
 }
 
 export function capabilityForMethod(method: ModuleRequestMethod): ExtensionCapability | null {

@@ -24,6 +24,7 @@ import {
 import { duplicateFdc3Descriptor } from '../interop/fdc3-web/duplicate';
 import type { CatalogModule, ExtensionModuleDescriptor } from '../extensions/catalog';
 import {
+  decodeWorkspace,
   nextExtensionInstanceId,
   nextInstanceId,
   seedInstanceId,
@@ -40,9 +41,15 @@ import {
 } from '../workspace/schema';
 import { WorkspaceStore } from '../workspace/store';
 import {
+  getBootHostWorkspaceState,
+  pushHostWorkspaceState,
+} from '../workspace/host-state';
+import { migrateLegacyLusiAiopsPanels } from '../workspace/lusi-aiops-migration';
+import {
   loadWorkspacePreset,
   saveWorkspacePreset,
   workspaceCorruptKey,
+  workspaceLegacyKeys,
   workspaceStorageKey,
   type WorkspacePreset,
 } from '../workspace/presets';
@@ -110,17 +117,42 @@ const noticeTone = shallowRef<'warn' | 'info'>('warn');
 const preset = ref<WorkspacePreset>(
   props.initialPreset ?? loadWorkspacePreset(),
 );
-let store = new WorkspaceStore(
-  undefined,
-  undefined,
-  workspaceStorageKey(preset.value),
-  workspaceCorruptKey(preset.value),
-);
+function createStoreForPreset(targetPreset: WorkspacePreset): WorkspaceStore {
+  return new WorkspaceStore(
+    undefined,
+    undefined,
+    workspaceStorageKey(targetPreset),
+    workspaceCorruptKey(targetPreset),
+    {
+      legacyKeys: workspaceLegacyKeys(targetPreset),
+      onPersist: (payload, options) => {
+        void pushHostWorkspaceState(
+          {
+            preset: targetPreset,
+            workspaces: { [targetPreset]: payload },
+          },
+          options,
+        );
+      },
+    },
+  );
+}
+let store = createStoreForPreset(preset.value);
 const disposables: Disposable[] = [];
 let hydrating = true;
+let userMutatedSinceReady = false;
 let noticeTimer: ReturnType<typeof setTimeout> | null = null;
 let headerSyncTimer: ReturnType<typeof setTimeout> | null = null;
 let cancelModuleDrag: (() => void) | null = null;
+
+function saveCurrentWorkspace(instance: DockviewApi): void {
+  userMutatedSinceReady = true;
+  store.saveImmediate(instance.toJSON());
+}
+
+function flushWorkspaceNow(): void {
+  store.flush({ keepalive: true });
+}
 
 /**
  * The appearance controller already tracks the OS reduced-motion query; this
@@ -246,6 +278,52 @@ function applyHeaderPositions(instance: DockviewApi): void {
   }
 }
 
+const LEGACY_LUSI_AIOPS: ModuleType = 'lusi-aiops';
+const LUSI_AIOPS_EXTENSION_ID = 'nai.lusi.aiops';
+const FIRST_PARTY_LUSI_EXTENSIONS = new Set(['nai.lusi.aiops', 'nai.lusi.engine']);
+
+/**
+ * LUSI AIOps moved from a built-in panel to the signed `nai.lusi.aiops`
+ * extension. The legacy module type stays registered so old saved layouts keep
+ * validating; when the extension is installed, each legacy panel is rewritten
+ * in place to the extension parameters. The built-in renderer remains a
+ * fallback only when the package is absent.
+ */
+function migrateLegacyLusiAiops(instance: DockviewApi): boolean {
+  const module = appContext.extensions.recommendedVersionFor(LUSI_AIOPS_EXTENSION_ID);
+  return migrateLegacyLusiAiopsPanels(
+    instance.panels,
+    module,
+    module === undefined ? {} : appContext.extensions.configFor(module),
+  );
+}
+
+/**
+ * First-party LUSI panels are upgraded in place to the newest compatible
+ * package. A pinned extension version is normally intentional, but an old
+ * LUSI AIOps/Engine panel must not keep showing a pre-endpoint UI after the
+ * package has been updated.
+ */
+function upgradeFirstPartyLusiExtensions(instance: DockviewApi): boolean {
+  let upgraded = false;
+  for (const panel of instance.panels) {
+    if (!isExtensionModuleParams(panel.params)) continue;
+    if (!FIRST_PARTY_LUSI_EXTENSIONS.has(panel.params.extensionId)) continue;
+    const module = appContext.extensions.recommendedVersionFor(panel.params.extensionId);
+    if (module === undefined || !module.loadable) continue;
+    if (module.version === panel.params.extensionVersion) continue;
+    const params: ExtensionModuleParams = {
+      ...panel.params,
+      extensionName: module.name,
+      extensionVersion: module.version,
+      config: appContext.extensions.configFor(module),
+    };
+    panel.api.updateParameters(params as unknown as Record<string, unknown>);
+    upgraded = true;
+  }
+  return upgraded;
+}
+
 function onReady(event: DockviewReadyEvent): void {
   const instance = markRaw(event.api);
   api.value = instance;
@@ -264,6 +342,8 @@ function onReady(event: DockviewReadyEvent): void {
       // A reset/migration is persisted immediately so the canonical layout is
       // restored silently on the next reload instead of re-triggering the notice.
       if (loaded.reason !== 'missing') store.save(instance.toJSON());
+    } else if (migrateLegacyLusiAiops(instance) || upgradeFirstPartyLusiExtensions(instance)) {
+      store.save(instance.toJSON());
     }
   } catch {
     resetWorkspace(instance);
@@ -275,6 +355,7 @@ function onReady(event: DockviewReadyEvent): void {
   }
 
   hydrating = false;
+  userMutatedSinceReady = false;
   emit('presetChange', preset.value);
   applyHeaderPositions(instance);
   reconcileFdc3Instances(instance);
@@ -288,8 +369,7 @@ function onReady(event: DockviewReadyEvent): void {
 
   appContext.workspacePersistence = {
     saveNow: () => {
-      const layout = instance.toJSON();
-      store.scheduleSave(layout, 0);
+      saveCurrentWorkspace(instance);
     },
     snapshot: () => instance.toJSON(),
     restore: (layout) => restoreLayout(layout),
@@ -304,6 +384,7 @@ function onReady(event: DockviewReadyEvent): void {
     }),
     instance.onDidLayoutChange(() => {
       if (hydrating) return;
+      userMutatedSinceReady = true;
       store.scheduleSave(instance.toJSON());
     }),
     instance.onDidMaximizedGroupChange((change) => {
@@ -320,6 +401,43 @@ function onReady(event: DockviewReadyEvent): void {
 
   const request = appContext.investigation.panelRequest.value;
   if (request !== null) activateModule(request.panel);
+  void syncWorkspaceWithHost(instance, preset.value, loaded.reason);
+}
+
+async function syncWorkspaceWithHost(
+  instance: DockviewApi,
+  targetPreset: WorkspacePreset,
+  localReason: ReturnType<WorkspaceStore['load']>['reason'],
+): Promise<void> {
+  const hostState = await getBootHostWorkspaceState();
+  if (hostState === null) return;
+  if (api.value !== instance || preset.value !== targetPreset) return;
+  const hostRaw = hostState.workspaces?.[targetPreset];
+  if (localReason === 'missing' && hostRaw !== undefined && hostRaw !== null) {
+    if (userMutatedSinceReady) return;
+    const decoded = decodeWorkspace(
+      typeof hostRaw === 'string' ? hostRaw : JSON.stringify(hostRaw),
+    );
+    if (decoded.reason !== 'ok' || decoded.layout === null) return;
+    hydrating = true;
+    try {
+      instance.clear();
+      instance.fromJSON(decoded.layout);
+      migrateLegacyLusiAiops(instance);
+      upgradeFirstPartyLusiExtensions(instance);
+      applyHeaderPositions(instance);
+      reconcileFdc3Instances(instance);
+      store.save(instance.toJSON(), { notifyHost: false });
+    } catch {
+      resetWorkspace(instance);
+    } finally {
+      hydrating = false;
+    }
+    return;
+  }
+  if (localReason === 'ok' && (hostRaw === undefined || hostRaw === null)) {
+    store.save(instance.toJSON());
+  }
 }
 
 /**
@@ -353,9 +471,11 @@ function restoreLayout(layout: SerializedDockview): string | null {
   hydrating = true;
   try {
     instance.fromJSON(layout);
+    migrateLegacyLusiAiops(instance);
+    upgradeFirstPartyLusiExtensions(instance);
     applyHeaderPositions(instance);
     reconcileFdc3Instances(instance);
-    store.scheduleSave(instance.toJSON(), 0);
+    saveCurrentWorkspace(instance);
     return null;
   } catch (error) {
     try {
@@ -452,7 +572,11 @@ function seed(instance: DockviewApi): void {
  * built-in module; the only shared state is the standard fdc3.instrument
  * context and the read-only Markets provider. No trading surface exists.
  */
-function seedMarkets(instance: DockviewApi): void {  const watchId = seedInstanceId('markets-watchlist');
+let marketsSignalReferenceId = seedInstanceId('markets-news');
+let marketsSignalActivate = false;
+
+function seedMarkets(instance: DockviewApi): void {
+  const watchId = seedInstanceId('markets-watchlist');
   const chartId = seedInstanceId('markets-chart');
   const companyId = seedInstanceId('markets-company');
   const newsId = seedInstanceId('markets-news');
@@ -460,47 +584,147 @@ function seedMarkets(instance: DockviewApi): void {  const watchId = seedInstanc
   const inspectorId = seedInstanceId('interop-inspector');
   const directoryId = seedInstanceId('interop-directory');
 
-  addModule(instance, 'markets-watchlist', {
-    id: watchId,
-    initialWidth: 390,
-    initialHeight: 760,
-  });
-  addModule(instance, 'markets-chart', {
-    id: chartId,
-    initialWidth: 760,
-    position: { referencePanel: watchId, direction: 'right' },
-  });
-  addModule(instance, 'markets-company', {
-    id: companyId,
-    initialWidth: 360,
-    position: { referencePanel: chartId, direction: 'right' },
-  });
-  addModule(instance, 'markets-news', {
-    id: newsId,
-    initialHeight: 300,
-    position: { referencePanel: chartId, direction: 'below' },
-  });
-  addModule(instance, 'markets-research', {
-    id: researchId,
-    initialHeight: 340,
-    position: { referencePanel: companyId, direction: 'below' },
-  });
-  // Interop surfaces live as tabs with the news group, not as extra columns.
-  addModule(instance, 'interop-inspector', {
-    id: inspectorId,
-    position: { referencePanel: newsId, direction: 'within' },
-  });
-  addModule(instance, 'interop-directory', {
-    id: directoryId,
-    position: { referencePanel: newsId, direction: 'within' },
-  });
+  // Markets is a terminal surface, not a landing page: keep the quote rail,
+  // company facts, chart, news and Signal evidence visible together. The
+  // SIGNAL surfaces declare a 640px minimum, so the wide grid is only taken
+  // when all three columns can meet their floors.
+  const viewport = typeof window === 'undefined' ? 1600 : window.innerWidth;
+  const workspaceHeight = Math.max(520, (typeof window === 'undefined' ? 900 : window.innerHeight) - 64);
+  const wide = viewport >= 1320;
+  const narrow = viewport < 1000;
+  const railWidth = Math.max(280, Math.min(330, Math.round(viewport * 0.16)));
+  const signalWidth = 640;
+  const watchHeight = Math.max(300, Math.round(workspaceHeight * 0.55));
+  const companyHeight = Math.max(240, workspaceHeight - watchHeight - 8);
+  const newsHeight = Math.max(260, Math.round(workspaceHeight * 0.36));
+
+  function resizeGroup(id: string, width: number, height: number): void {
+    const group = instance.getPanel(id)?.api.group;
+    const box = group?.api.boundingBox;
+    if (group !== undefined && box !== undefined) {
+      group.api.setSize({ width: Math.round(width), height: Math.round(height) });
+    }
+  }
+
+  if (wide) {
+    /*
+     * watchlist | chart        | SIGNAL
+     * company   | news/research | SIGNAL
+     *
+     * The left and centre columns are split; the Signal column is full height.
+     * This puts every primary data surface on one screen instead of hiding the
+     * watchlist and company behind tabs.
+     */
+    addModule(instance, 'markets-watchlist', { id: watchId });
+    addModule(instance, 'markets-chart', {
+      id: chartId,
+      position: { referencePanel: watchId, direction: 'right' },
+    });
+    addModule(instance, 'interop-directory', {
+      id: directoryId,
+      initialWidth: signalWidth,
+      position: { referencePanel: chartId, direction: 'right' },
+    });
+    addModule(instance, 'markets-company', {
+      id: companyId,
+      initialHeight: companyHeight,
+      position: { referencePanel: watchId, direction: 'below' },
+    });
+    addModule(instance, 'markets-news', {
+      id: newsId,
+      initialHeight: newsHeight,
+      position: { referencePanel: chartId, direction: 'below' },
+    });
+    addModule(instance, 'markets-research', {
+      id: researchId,
+      position: { referencePanel: newsId, direction: 'within' },
+    });
+    addModule(instance, 'interop-inspector', {
+      id: inspectorId,
+      position: { referencePanel: newsId, direction: 'within' },
+    });
+    resizeGroup(directoryId, signalWidth, workspaceHeight);
+    resizeGroup(watchId, railWidth, watchHeight);
+    resizeGroup(newsId, viewport - railWidth - signalWidth - 16, newsHeight);
+  } else if (!narrow) {
+    /*
+     * Compact: the quote/company rail remains visible and the chart, news,
+     * research, interop and Signal surfaces share one full-height tab group.
+     * The chart stays active so the primary surface is never hidden by an
+     * asynchronous extension load.
+     */
+    addModule(instance, 'markets-watchlist', { id: watchId });
+    addModule(instance, 'markets-chart', {
+      id: chartId,
+      position: { referencePanel: watchId, direction: 'right' },
+    });
+    addModule(instance, 'markets-company', {
+      id: companyId,
+      initialHeight: companyHeight,
+      position: { referencePanel: watchId, direction: 'below' },
+    });
+    addModule(instance, 'markets-news', {
+      id: newsId,
+      position: { referencePanel: chartId, direction: 'within' },
+    });
+    addModule(instance, 'markets-research', {
+      id: researchId,
+      position: { referencePanel: newsId, direction: 'within' },
+    });
+    addModule(instance, 'interop-inspector', {
+      id: inspectorId,
+      position: { referencePanel: newsId, direction: 'within' },
+    });
+    addModule(instance, 'interop-directory', {
+      id: directoryId,
+      position: { referencePanel: newsId, direction: 'within' },
+    });
+    resizeGroup(watchId, railWidth, watchHeight);
+  } else {
+    /*
+     * Narrow: one tab group. A vertical split would need chart 320 + SIGNAL
+     * 540 and clip a 700px-tall WebView2; the tab strip scrolls instead.
+     */
+    addModule(instance, 'markets-chart', { id: chartId });
+    addModule(instance, 'markets-news', {
+      id: newsId,
+      position: { referencePanel: chartId, direction: 'within' },
+    });
+    addModule(instance, 'markets-watchlist', {
+      id: watchId,
+      position: { referencePanel: chartId, direction: 'within' },
+    });
+    addModule(instance, 'markets-company', {
+      id: companyId,
+      position: { referencePanel: chartId, direction: 'within' },
+    });
+    addModule(instance, 'markets-research', {
+      id: researchId,
+      position: { referencePanel: newsId, direction: 'within' },
+    });
+    addModule(instance, 'interop-inspector', {
+      id: inspectorId,
+      position: { referencePanel: newsId, direction: 'within' },
+    });
+    addModule(instance, 'interop-directory', {
+      id: directoryId,
+      position: { referencePanel: newsId, direction: 'within' },
+    });
+  }
+
+  // The directory panel is the stable seed for the Signal group in every
+  // layout: a dedicated right column when wide, a tab in the shared group
+  // otherwise. Installed SIGNAL surfaces are inserted into that group.
+  marketsSignalReferenceId = directoryId;
+  marketsSignalActivate = wide;
+
+  // In the wide grid the news group is a separate bottom pane; keep the
+  // newswire in front instead of the last-added interop tab. In compact/narrow
+  // the news lives beside the chart, so the chart must stay active.
+  if (wide) instance.getPanel(newsId)?.api.setActive();
 
   const chartPanel = instance.getPanel(chartId);
   if (chartPanel !== undefined) chartPanel.api.setActive();
-  const watchPanel = instance.getPanel(watchId);
-  if (watchPanel !== undefined) watchPanel.api.setActive();
-  const newsPanel = instance.getPanel(newsId);
-  if (newsPanel !== undefined) newsPanel.api.setActive();
 }
 
 /**
@@ -509,14 +733,16 @@ function seedMarkets(instance: DockviewApi): void {  const watchId = seedInstanc
  * module is simply skipped. The catalog can load after the initial seed, so a
  * watcher invokes this once when both the preset and the catalog are ready.
  */
-function addInstalledSignalSurfaces(instance: DockviewApi, referencePanel: string): void {
+function addInstalledSignalSurfaces(
+  instance: DockviewApi,
+  referencePanel: string,
+  activate: boolean,
+): void {
   const wanted = ['nai.signal.peer-mesh', 'nai.signal.connections', 'nai.signal.dossier'];
   const reference = instance.getPanel(referencePanel);
-  const placement =
-    reference !== undefined
-      ? ({ referenceGroup: reference.api.group.id, direction: 'within' } as const)
-      : undefined;
+  const groupId = reference?.api.group.id;
   let added = 0;
+  let firstPanelId: string | null = null;
   for (const id of wanted) {
     const descriptor = appContext.extensions.findExtensionById(id);
     if (descriptor === undefined || !descriptor.loadable) continue;
@@ -528,9 +754,17 @@ function addInstalledSignalSurfaces(instance: DockviewApi, referencePanel: strin
     const panelId = addExtension(
       descriptor,
       appContext.extensions.configFor(descriptor),
-      placement,
+      groupId === undefined
+        ? undefined
+        : { referenceGroup: groupId, direction: 'within', index: added },
     );
-    if (panelId !== null) added += 1;
+    if (panelId !== null) {
+      added += 1;
+      firstPanelId ??= panelId;
+    }
+  }
+  if (activate && firstPanelId !== null) {
+    instance.getPanel(firstPanelId)?.api.setActive();
   }
   if (added > 0) {
     showNotice(
@@ -548,17 +782,34 @@ watch(
     if (marketsSignalSeeded || preset.value !== 'markets') return;
     const instance = api.value;
     if (instance === null) return;
-    const reference = instance.getPanel(seedInstanceId('markets-news'));
+    const reference = instance.getPanel(marketsSignalReferenceId);
     if (reference === undefined) return;
     const installed = ['nai.signal.peer-mesh', 'nai.signal.connections', 'nai.signal.dossier'].some(
       (id) => appContext.extensions.findExtensionById(id)?.loadable === true,
     );
     if (!installed) return;
     marketsSignalSeeded = true;
-    addInstalledSignalSurfaces(instance, reference.id);
+    addInstalledSignalSurfaces(instance, reference.id, marketsSignalActivate);
   },
   { immediate: true },
 );
+
+/**
+ * Content-driven floor for first-party panels. Without these Dockview can
+ * shrink a panel until its header and data controls clip; the minimums keep
+ * the last usable width and let the responsive seed choose a different
+ * arrangement for small windows instead of crushing columns.
+ */
+const BUILTIN_MIN_SIZE: Partial<Record<ModuleType, { width: number; height: number }>> = {
+  'markets-watchlist': { width: 240, height: 240 },
+  'markets-chart': { width: 360, height: 320 },
+  'markets-company': { width: 280, height: 240 },
+  'markets-news': { width: 360, height: 260 },
+  'markets-research': { width: 360, height: 240 },
+  'lusi-aiops': { width: 420, height: 320 },
+  'log-tail': { width: 420, height: 220 },
+  traces: { width: 320, height: 220 },
+};
 
 function addModule(
   instance: DockviewApi,
@@ -571,6 +822,7 @@ function addModule(
   },
 ): void {
   const params: BuiltinModuleParams = { moduleType: type, instanceId: placement.id };
+  const minimum = BUILTIN_MIN_SIZE[type];
   instance.addPanel({
     id: placement.id,
     component: 'module',
@@ -578,6 +830,9 @@ function addModule(
     params,
     initialWidth: placement.initialWidth,
     initialHeight: placement.initialHeight,
+    ...(minimum !== undefined
+      ? { minimumWidth: minimum.width, minimumHeight: minimum.height }
+      : {}),
     ...(placement.position !== undefined ? { position: placement.position } : {}),
   });
 }
@@ -666,6 +921,7 @@ function addExtension(
     });
     const panel = instance.getPanel(instanceId);
     panel?.api.setActive();
+    saveCurrentWorkspace(instance);
     return instanceId;
   } catch (error) {
     showNotice(
@@ -687,6 +943,24 @@ function activateModule(type: ModuleType): void {
   const instance = api.value;
   if (instance === null) return;
   try {
+    // `lusi-aiops` is the legacy deep-link/widget target. Prefer the signed
+    // extension whenever it is installed; the builtin renderer is a fallback.
+    if (type === LEGACY_LUSI_AIOPS) {
+      const module = appContext.extensions.recommendedVersionFor(LUSI_AIOPS_EXTENSION_ID);
+      if (module !== undefined && module.loadable) {
+        const existing = instance.panels.find(
+          (panel) =>
+            isExtensionModuleParams(panel.params) &&
+            panel.params.extensionId === module.id,
+        );
+        if (existing !== undefined) {
+          existing.api.setActive();
+          return;
+        }
+        addExtension(module);
+        return;
+      }
+    }
     const existing = findPanel(type);
     if (existing !== undefined) {
       existing.api.setActive();
@@ -703,6 +977,7 @@ function activateModule(type: ModuleType): void {
         ? { position: { referencePanel: first.id, direction: 'right' as const } }
         : {}),
     });
+    saveCurrentWorkspace(instance);
   } catch (error) {
     showNotice(
       `Could not open module: ${error instanceof Error ? error.message : 'unknown error'}`,
@@ -752,6 +1027,7 @@ function openRemoteApp(descriptor: RemoteAppDescriptor): string | null {
     minimumHeight: 320,
   });
   instance.getPanel(instanceId)?.api.setActive();
+  saveCurrentWorkspace(instance);
   return instanceId;
 }
 
@@ -791,6 +1067,7 @@ function openFdc3App(descriptor: ApprovedFdc3App): string | null {
     minimumHeight: 360,
   });
   instance.getPanel(panelId)?.api.setActive();
+  saveCurrentWorkspace(instance);
   return panelId;
 }
 
@@ -804,6 +1081,7 @@ function closeFdc3App(instanceId: string): void {
       panel.params.fdc3App?.instanceId === instanceId
     ) {
       instance.removePanel(panel);
+      saveCurrentWorkspace(instance);
       return;
     }
   }
@@ -823,22 +1101,22 @@ function switchPreset(next: WorkspacePreset): void {
   store.flush();
   preset.value = next;
   saveWorkspacePreset(next);
-  store = new WorkspaceStore(
-    undefined,
-    undefined,
-    workspaceStorageKey(next),
-    workspaceCorruptKey(next),
-  );
+  store = createStoreForPreset(next);
   emit('presetChange', next);
   if (instance === null) return;
   hydrating = true;
+  userMutatedSinceReady = false;
+  let localReason: ReturnType<WorkspaceStore['load']>['reason'] = 'missing';
   try {
     instance.clear();
     const loaded = store.load();
+    localReason = loaded.reason;
     if (loaded.notice !== null) showNotice(loaded.notice, 'warn', 14_000);
     if (loaded.layout !== null) instance.fromJSON(loaded.layout);
     if (instance.panels.length === 0) {
       seed(instance);
+      if (loaded.reason !== 'missing') store.save(instance.toJSON());
+    } else if (migrateLegacyLusiAiops(instance) || upgradeFirstPartyLusiExtensions(instance)) {
       store.save(instance.toJSON());
     }
     applyHeaderPositions(instance);
@@ -853,6 +1131,7 @@ function switchPreset(next: WorkspacePreset): void {
   } finally {
     hydrating = false;
   }
+  void syncWorkspaceWithHost(instance, next, localReason);
 }
 
 function dragPreviewFor(module: CatalogModule): CatalogDragPreview {
@@ -993,6 +1272,7 @@ function addCatalogModule(module: CatalogModule, target: ModuleDropTarget | null
       ...(placement !== undefined ? { position: placement } : {}),
     });
     instance.getPanel(instanceId)?.api.setActive();
+    saveCurrentWorkspace(instance);
   } catch (error) {
     showNotice(
       `Could not add ${module.name}: ${error instanceof Error ? error.message : 'unknown error'}`,
@@ -1093,6 +1373,7 @@ function perform(action: WorkspaceAction): void {
       const active = instance.activePanel;
       if (active === undefined) return;
       instance.addFloatingGroup(active, { x: 64, y: 52, width: 680, height: 420 });
+      saveCurrentWorkspace(instance);
       showNotice('Module floated inside the dashboard window.', 'info', 5000);
       break;
     }
@@ -1107,6 +1388,7 @@ function perform(action: WorkspaceAction): void {
         const active = instance.activePanel;
         if (active !== undefined) instance.maximizeGroup(active);
       }
+      saveCurrentWorkspace(instance);
       break;
     }
     case 'duplicate': {
@@ -1123,6 +1405,7 @@ function perform(action: WorkspaceAction): void {
           params: { ...active.params, instanceId },
           position: { referencePanel: active.id, direction: 'within' },
         });
+        saveCurrentWorkspace(instance);
         return;
       }
       if (isBuiltinModuleParams(active.params) && active.params.moduleType === 'fdc3-app') {
@@ -1154,6 +1437,7 @@ function perform(action: WorkspaceAction): void {
           position: { referencePanel: active.id, direction: 'within' },
         });
         instance.getPanel(duplicate.panelId)?.api.setActive();
+        saveCurrentWorkspace(instance);
         return;
       }
       if (isBuiltinModuleParams(active.params) && active.params.moduleType === 'remote-app') {
@@ -1171,6 +1455,7 @@ function perform(action: WorkspaceAction): void {
           position: { referencePanel: active.id, direction: 'within' },
         });
         instance.getPanel(panelId)?.api.setActive();
+        saveCurrentWorkspace(instance);
         return;
       }
       const instanceId = nextInstanceId(active.params.moduleType, ids);
@@ -1182,6 +1467,7 @@ function perform(action: WorkspaceAction): void {
         params: { moduleType: active.params.moduleType, instanceId },
         position: { referencePanel: active.id, direction: 'within' },
       });
+      saveCurrentWorkspace(instance);
       break;
     }
     default:
@@ -1209,6 +1495,21 @@ const stopSearchWatch = watch(
   () => {
     activateModule('log-tail');
   },
+);
+
+// The extension catalog refreshes asynchronously. A legacy `lusi-aiops` panel
+// restored before the package was discovered is migrated as soon as it becomes
+// loadable; no reload or manual reset is required.
+const stopExtensionCatalogWatch = watch(
+  () => appContext.extensions.extensions.value,
+  () => {
+    const instance = api.value;
+    if (instance === null || hydrating) return;
+    if (migrateLegacyLusiAiops(instance) || upgradeFirstPartyLusiExtensions(instance)) {
+      store.save(instance.toJSON());
+    }
+  },
+  { flush: 'post' },
 );
 
 const stopAppearanceWatch = watch(
@@ -1265,7 +1566,10 @@ function onWorkspaceFocusLoss(): void {
 }
 
 function onWorkspaceVisibilityChange(): void {
-  if (document.visibilityState === 'hidden') onWorkspaceFocusLoss();
+  if (document.visibilityState === 'hidden') {
+    onWorkspaceFocusLoss();
+    flushWorkspaceNow();
+  }
 }
 
 function onWorkspaceKeydown(event: KeyboardEvent): void {
@@ -1310,6 +1614,8 @@ onMounted(() => {
   window.addEventListener('pointercancel', clearDockDrag, true);
   window.addEventListener('blur', onWorkspaceFocusLoss);
   window.addEventListener('keydown', onWorkspaceKeydown, true);
+  window.addEventListener('pagehide', flushWorkspaceNow);
+  window.addEventListener('beforeunload', flushWorkspaceNow);
   document.addEventListener('visibilitychange', onWorkspaceVisibilityChange);
   if (mediaQuery !== null) {
     if (typeof mediaQuery.addEventListener === 'function') {
@@ -1325,6 +1631,7 @@ const maximizedLabel = computed(() => (maximized.value ? 'RESTORE' : 'MAX'));
 onBeforeUnmount(() => {
   stopRequestWatch();
   stopSearchWatch();
+  stopExtensionCatalogWatch();
   stopAppearanceWatch();
   cancelActiveModuleDrag();
   window.removeEventListener('pointerdown', rememberPointer, true);
@@ -1333,9 +1640,11 @@ onBeforeUnmount(() => {
   window.removeEventListener('pointercancel', clearDockDrag, true);
   window.removeEventListener('blur', onWorkspaceFocusLoss);
   window.removeEventListener('keydown', onWorkspaceKeydown, true);
+  window.removeEventListener('pagehide', flushWorkspaceNow);
+  window.removeEventListener('beforeunload', flushWorkspaceNow);
   document.removeEventListener('visibilitychange', onWorkspaceVisibilityChange);
   appContext.workspacePersistence = undefined;
-  store.flush();
+  flushWorkspaceNow();
   for (const disposable of disposables.splice(0)) disposable.dispose();
   if (noticeTimer !== null) {
     clearTimeout(noticeTimer);
@@ -1376,7 +1685,7 @@ defineExpose({
 </script>
 
 <template>
-  <div ref="rootEl" class="workspace-root">
+  <div ref="rootEl" class="workspace-root" :data-nai-preset="preset">
     <!--
       `style` is deliberately inline: DockviewVue renders its own root element
       and does not inherit the parent's scoped-CSS data attribute, so the scoped
@@ -1390,6 +1699,8 @@ defineExpose({
       :theme="dockviewTheme"
       :components="components"
       :default-tab-component="tabComponent"
+      scrollbars="native"
+      :disable-tabs-overflow-list="false"
       :dnd-strategy="'pointer'"
       :floating-group-bounds="'boundedWithinViewport'"
       :floating-group-drag-handle="'titlebar'"

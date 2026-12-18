@@ -54,6 +54,8 @@ pub const DEFAULT_TAIL_CAPACITY: usize = 2048;
 #[derive(serde::Serialize, serde::Deserialize)]
 struct ReadModelSnapshot {
     applied_high_water: u64,
+    #[serde(default)]
+    release_floor_seq: u64,
     events: Vec<CanonicalEvent>,
 }
 
@@ -67,6 +69,10 @@ pub struct LedgerReadModel {
     /// Last ledger high-water mark this model has applied. `sync()` starts from
     /// the exclusive successor of this and replays only what's newer.
     applied_high_water: AtomicU64,
+    /// Highest runtime sequence pruned by release/retention hygiene so empty/short
+    /// live tails stay anchored at the active release instead of falling back
+    /// to pre-release disk segments.
+    release_floor_seq: AtomicU64,
     /// Path to the persisted snapshot (durable cursor + hot queue). `None` when
     /// the read model is ephemeral (tests / temporary).
     snapshot_path: Option<std::path::PathBuf>,
@@ -84,6 +90,7 @@ impl LedgerReadModel {
             queue: Mutex::new(VecDeque::with_capacity(capacity)),
             capacity: capacity.max(1),
             applied_high_water: AtomicU64::new(0),
+            release_floor_seq: AtomicU64::new(0),
             snapshot_path: None,
             snapshot_every: 1024,
             since_snapshot: std::sync::atomic::AtomicU64::new(0),
@@ -99,6 +106,7 @@ impl LedgerReadModel {
             queue: Mutex::new(VecDeque::with_capacity(capacity.max(1))),
             capacity: capacity.max(1),
             applied_high_water: AtomicU64::new(0),
+            release_floor_seq: AtomicU64::new(0),
             snapshot_path: Some(path.clone()),
             snapshot_every: 1024,
             since_snapshot: std::sync::atomic::AtomicU64::new(0),
@@ -110,11 +118,13 @@ impl LedgerReadModel {
                     *q = snap.events.into_iter().collect();
                 }
                 m.applied_high_water.store(snap.applied_high_water, Ordering::Relaxed);
+                m.release_floor_seq.store(snap.release_floor_seq, Ordering::Relaxed);
                 // Always persist a clean baseline immediately so the snapshot file
                 // exists even if the source was corrupt/absent.
             } else {
                 let snap: ReadModelSnapshot = ReadModelSnapshot {
                     applied_high_water: 0,
+                    release_floor_seq: 0,
                     events: Vec::new(),
                 };
                 if let Ok(bytes) = serde_json::to_vec(&snap) {
@@ -130,6 +140,7 @@ impl LedgerReadModel {
         let queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
         let snap = ReadModelSnapshot {
             applied_high_water: self.applied_high_water.load(Ordering::Relaxed),
+            release_floor_seq: self.release_floor_seq.load(Ordering::Relaxed),
             events: queue.iter().cloned().collect(),
         };
         serde_json::to_vec(&snap).ok()
@@ -138,6 +149,69 @@ impl LedgerReadModel {
     /// The highest ledger sequence reflected in this model so far.
     pub fn applied_sequence(&self) -> u64 {
         self.applied_high_water.load(Ordering::Relaxed)
+    }
+
+    /// Sequence floor established by release/retention pruning (`0` when unset).
+    pub fn floor_sequence(&self) -> u64 {
+        self.release_floor_seq.load(Ordering::Relaxed)
+    }
+
+    /// Evict events older than `cutoff_ms` from the live hot queue without
+    /// altering `applied_high_water` (so sync never replays pruned old-release
+    /// events back into the live window).
+    pub fn prune_before_timestamp(&self, cutoff_ms: i64) -> usize {
+        if cutoff_ms <= 0 {
+            return 0;
+        }
+        let mut pruned = 0usize;
+        let mut max_pruned_seq = 0u64;
+        let snapshot_bytes = {
+            let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+            let before_len = queue.len();
+            let mut kept = VecDeque::with_capacity(before_len);
+            for ev in queue.drain(..) {
+                if ev.timestamp_utc_ms < cutoff_ms {
+                    pruned += 1;
+                    if ev.runtime_sequence > max_pruned_seq {
+                        max_pruned_seq = ev.runtime_sequence;
+                    }
+                } else {
+                    kept.push_back(ev);
+                }
+            }
+            *queue = kept;
+            if max_pruned_seq > 0 {
+                self.release_floor_seq
+                    .fetch_max(max_pruned_seq, Ordering::Relaxed);
+            }
+            if pruned > 0 && self.snapshot_path.is_some() {
+                let snap = ReadModelSnapshot {
+                    applied_high_water: self.applied_high_water.load(Ordering::Relaxed),
+                    release_floor_seq: self.release_floor_seq.load(Ordering::Relaxed),
+                    events: queue.iter().cloned().collect(),
+                };
+                serde_json::to_vec(&snap).ok()
+            } else {
+                None
+            }
+        };
+        if let (Some(path), Some(bytes)) = (&self.snapshot_path, snapshot_bytes) {
+            let _ = std::fs::write(path, bytes);
+        }
+        pruned
+    }
+
+    /// Maximum number of events the bounded hot queue can retain.
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    /// Oldest sequence still retained in the hot queue (None when empty).
+    /// A cursor at or after this sequence can be served from memory; an older
+    /// cursor must fall back to the authoritative ledger.
+    pub fn oldest_sequence(&self) -> Option<u64> {
+        let queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        queue.front().map(|event| event.runtime_sequence)
     }
 
     /// Return the last `n` canonical events (newest last). Never touches disk;
@@ -202,6 +276,7 @@ impl LedgerReadModel {
             let bytes = {
                 let snap = ReadModelSnapshot {
                     applied_high_water: last_seq,
+                    release_floor_seq: self.release_floor_seq.load(Ordering::Relaxed),
                     events: queue.iter().cloned().collect(),
                 };
                 serde_json::to_vec(&snap).unwrap_or_default()
@@ -315,4 +390,34 @@ mod tests {
         assert_eq!(m2.applied_sequence(), 9);
         assert_eq!(m2.tail(100).last().unwrap().runtime_sequence, 9);
     }
-}// touch
+
+    #[test]
+    fn prune_before_timestamp_drops_old_release_entries_and_preserves_cursor() {
+        let dir = tempfile::tempdir().unwrap();
+        let snap_path = dir.path().join("read-model.json");
+        let mut m = LedgerReadModel::open_with_snapshot(snap_path.clone(), 8);
+        m.snapshot_every = 1;
+        m.sync(|_| {
+            Ok((1..=6)
+                .map(|seq| {
+                    let mut event = ev(seq);
+                    event.timestamp_utc_ms = if seq <= 4 { 1_000 } else { 5_000 };
+                    event
+                })
+                .collect())
+        })
+        .unwrap();
+
+        let pruned = m.prune_before_timestamp(3_000);
+        assert_eq!(pruned, 4);
+        assert_eq!(m.applied_sequence(), 6);
+        assert_eq!(m.floor_sequence(), 4);
+        let tail: Vec<u64> = m.tail(10).into_iter().map(|e| e.runtime_sequence).collect();
+        assert_eq!(tail, vec![5, 6]);
+
+        let reopened = LedgerReadModel::open_with_snapshot(snap_path, 8);
+        assert_eq!(reopened.applied_sequence(), 6);
+        assert_eq!(reopened.floor_sequence(), 4);
+        assert_eq!(reopened.tail(10).len(), 2);
+    }
+}

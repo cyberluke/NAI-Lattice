@@ -6,6 +6,7 @@
  * overwrites the user's theme. Both are versioned localStorage documents.
  */
 import { computed, shallowRef, type ComputedRef, type ShallowRef } from 'vue';
+import { pushHostWorkspaceState } from '../workspace/host-state';
 import {
   APPEARANCE_PRESETS,
   DENSITY_PRESETS,
@@ -251,13 +252,37 @@ export class AppearanceController {
     return decoded;
   }
 
-  private persist(): void {
-    if (this.storage === null) return;
-    try {
-      this.storage.setItem(APPEARANCE_STORAGE_KEY, encodeAppearanceDocument(this.state.value));
-    } catch {
-      // Appearance must keep working in memory when storage is unavailable.
+  private persist(notifyHost = true): void {
+    if (this.storage !== null) {
+      try {
+        this.storage.setItem(APPEARANCE_STORAGE_KEY, encodeAppearanceDocument(this.state.value));
+      } catch {
+        // Appearance must keep working in memory when storage is unavailable.
+      }
     }
+    if (notifyHost && this.storage === defaultStorage()) {
+      void pushHostWorkspaceState({ appearance: this.state.value });
+    }
+  }
+
+  hasLocalSaved(): boolean {
+    if (this.storage === null) return false;
+    try {
+      return this.storage.getItem(APPEARANCE_STORAGE_KEY) !== null;
+    } catch {
+      return false;
+    }
+  }
+
+  hydrateFromHost(raw: unknown): boolean {
+    if (raw === null || raw === undefined || this.hasLocalSaved()) return false;
+    const encoded = typeof raw === 'string' ? raw : JSON.stringify(raw);
+    const decoded = decodeAppearanceDocument(encoded);
+    if (decoded.reason !== 'ok') return false;
+    this.state.value = decoded.document;
+    this.persist(false);
+    this.apply();
+    return true;
   }
 
   private commit(next: AppearanceSettings): void {

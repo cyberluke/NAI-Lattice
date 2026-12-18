@@ -8,9 +8,11 @@ import {
   isDarkBackground,
   resolveTabArtworkPath,
   tabArtworkGroupKey,
+  tabArtworkLayout,
   verifiedTabArtwork,
   type BrandableModule,
 } from '../src/extensions/branding';
+import { firstPartyBrandOverride } from '../src/extensions/first-party-branding';
 import { validateManifest, type ExtensionManifest } from '../src/extensions/manifest';
 import type {
   ExtensionCatalog,
@@ -192,6 +194,29 @@ describe('tab artwork resolution', () => {
       compactTabLabel('Alpha Grid', 'Alpha Grid', ['Alpha Grid', 'Beta Chart']),
     ).toBe('Alpha Grid');
   });
+
+  it('renders a tall lockup as a full-width band and a 5:1 wordmark compact', () => {
+    expect(tabArtworkLayout(479, 192)).toBe('band');
+    expect(tabArtworkLayout(200, 100)).toBe('band');
+    expect(tabArtworkLayout(640, 128)).toBe('mark');
+    expect(tabArtworkLayout(900, 180)).toBe('mark');
+    expect(tabArtworkLayout(100, 100)).toBe('mark');
+    expect(tabArtworkLayout(150, 100)).toBe('mark');
+    expect(tabArtworkLayout(0, 0)).toBe('mark');
+    expect(tabArtworkLayout(Number.NaN, 192)).toBe('mark');
+  });
+
+  it('defines canonical first-party branding without touching signed packages', () => {
+    const hive = firstPartyBrandOverride('nai.cyberlukes-beehive.runtime');
+    expect(hive?.name).toBe("CyberLuke's BEEHIVE");
+    expect(hive?.layout).toBe('full');
+    expect(hive?.artworkUrl).toContain('hive-tab-artwork');
+    const lusi = firstPartyBrandOverride('nai.lusi.engine');
+    expect(lusi?.name).toBeUndefined();
+    expect(lusi?.layout).toBe('full');
+    expect(lusi?.artworkUrl).toContain('lusi-tab-artwork');
+    expect(firstPartyBrandOverride('nai.signal.peer-mesh')).toBeUndefined();
+  });
 });
 
 describe('LatticeTab wordmark', () => {
@@ -223,6 +248,30 @@ describe('LatticeTab wordmark', () => {
     await nextTick();
     expect(wrapper.find('.lattice-tab__art img').exists()).toBe(true);
     expect(wrapper.find('.lattice-tab__art-label').exists()).toBe(false);
+  });
+
+  it('switches a tall LUSI lockup to the full-width band layout', async () => {
+    const modules = [descriptor('nai.lusi.engine', 'LUSI Engine', artwork)];
+    const wrapper = mountTab(modules, 'nai.lusi.engine', 'LUSI Engine');
+    await nextTick();
+    const image = wrapper.find('.lattice-tab__art img');
+    Object.defineProperty(image.element, 'naturalWidth', { value: 479, configurable: true });
+    Object.defineProperty(image.element, 'naturalHeight', { value: 192, configurable: true });
+    await image.trigger('load');
+    expect(wrapper.classes()).toContain('lattice-tab--artwork-band');
+    expect(wrapper.attributes('data-artwork-layout')).toBe('band');
+  });
+
+  it('keeps a 5:1 wordmark on the compact layout', async () => {
+    const modules = [descriptor('nai.signal.newswire', 'SIGNAL Newswire', artwork)];
+    const wrapper = mountTab(modules, 'nai.signal.newswire', 'SIGNAL Newswire');
+    await nextTick();
+    const image = wrapper.find('.lattice-tab__art img');
+    Object.defineProperty(image.element, 'naturalWidth', { value: 640, configurable: true });
+    Object.defineProperty(image.element, 'naturalHeight', { value: 128, configurable: true });
+    await image.trigger('load');
+    expect(wrapper.classes()).not.toContain('lattice-tab--artwork-band');
+    expect(wrapper.attributes('data-artwork-layout')).toBe('mark');
   });
 
   it('treats multiple installed versions of one module as one product module', async () => {
@@ -295,5 +344,88 @@ describe('LatticeTab wordmark', () => {
     appearanceController.setSemanticColor('panelAlt', '#f5f5f5');
     await nextTick();
     expect(wrapper.find('.lattice-tab__art img').attributes('src')).toContain('tab-light.png');
+  });
+});
+
+describe('LatticeTab attention badge', () => {
+  function mountBuiltin(severity: 'critical' | 'warning' | 'notice' | null) {
+    const findings =
+      severity === null
+        ? []
+        : [
+            {
+              id: 'storage.pressure',
+              severity,
+              source: 'storage',
+              title: 'Storage over budget',
+              detail: 'the volume is below its reserve',
+              panel: 'storage',
+              sinceUnixMs: 1,
+              observedAtUnixMs: 2,
+              evidence: null,
+            },
+          ];
+    return mount(LatticeTab, {
+      props: {
+        params: {
+          api: fakeApi('Storage'),
+          params: { moduleType: 'storage', instanceId: 'storage@test' },
+        },
+      },
+      global: {
+        provide: {
+          [APP_CONTEXT_KEY]: {
+            summary: { summary: shallowRef({ attention: { findings } }) },
+          } as unknown as LatticeAppContext,
+        },
+      },
+    });
+  }
+
+  it('marks the owning tab with the finding severity', async () => {
+    const wrapper = mountBuiltin('critical');
+    await nextTick();
+    expect(wrapper.find('.lattice-tab__attention--critical').exists()).toBe(true);
+    expect(wrapper.find('.lattice-tab__attention').attributes('aria-label')).toContain(
+      'Storage over budget',
+    );
+  });
+
+  it('leaves unrelated and clear tabs unmarked', async () => {
+    const clean = mountBuiltin(null);
+    await nextTick();
+    expect(clean.find('.lattice-tab__attention').exists()).toBe(false);
+
+    const other = mount(LatticeTab, {
+      props: {
+        params: {
+          api: fakeApi('Health'),
+          params: { moduleType: 'health', instanceId: 'health@test' },
+        },
+      },
+      global: {
+        provide: {
+          [APP_CONTEXT_KEY]: {
+            summary: {
+              summary: shallowRef({
+                attention: {
+                  findings: [
+                    {
+                      id: 'storage.pressure',
+                      severity: 'critical',
+                      panel: 'storage',
+                      title: 'Storage over budget',
+                      detail: '',
+                    },
+                  ],
+                },
+              }),
+            },
+          } as unknown as LatticeAppContext,
+        },
+      },
+    });
+    await nextTick();
+    expect(other.find('.lattice-tab__attention').exists()).toBe(false);
   });
 });

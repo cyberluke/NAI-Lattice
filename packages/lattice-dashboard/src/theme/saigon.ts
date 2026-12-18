@@ -54,11 +54,11 @@ export const SAIGON_COLOR_LABELS: Record<SaigonColorKey, string> = {
   silkNeutral: 'Silk neutral',
   coralRed: 'Coral red',
   goldenSilk: 'Golden silk',
-  vietnamLuxuryGold: 'Vietnam luxury gold',
+  vietnamLuxuryGold: 'Luxury gold',
   deepJade: 'Deep jade',
   jadeLight: 'Jade light',
-  turquoise: 'Saigon turquoise',
-  aoDaiViolet: 'Áo dài violet',
+  turquoise: 'Turquoise',
+  aoDaiViolet: 'Violet',
   orchidSilk: 'Orchid silk',
   tangerineSilk: 'Tangerine silk',
   burntLacquer: 'Burnt lacquer',
@@ -78,7 +78,7 @@ export const MODULE_FAMILIES = [
   'host',
   'execution',
   'lusi',
-  'beehive',
+  'hive',
   'agentic',
   'financial',
   'storage',
@@ -91,8 +91,8 @@ export const MODULE_FAMILY_LABELS: Record<ModuleFamily, string> = {
   observability: 'Observability & logs',
   host: 'Host health & resources',
   execution: 'Execution intelligence',
-  lusi: 'LUSI ENGINE',
-  beehive: 'Beehive',
+  lusi: 'LUSI',
+  hive: "CyberLuke's BEEHIVE",
   agentic: 'Agentic Apps',
   financial: 'Financial intelligence',
   storage: 'Storage & infrastructure',
@@ -111,10 +111,10 @@ export const DEFAULT_MODULE_FAMILIES: Record<ModuleFamily, ModuleFamilyTheme> = 
   host: { accent: SAIGON_COLORS.turquoise, surface: 'rgba(80, 209, 186, 0.12)' },
   execution: { accent: SAIGON_COLORS.aoDaiViolet, surface: 'rgba(185, 80, 193, 0.12)' },
   lusi: { accent: SAIGON_COLORS.luxuryRose, surface: 'rgba(216, 68, 140, 0.12)' },
-  beehive: { accent: SAIGON_COLORS.vietnamLuxuryGold, surface: 'rgba(235, 194, 1, 0.12)' },
+  hive: { accent: SAIGON_COLORS.vietnamLuxuryGold, surface: 'rgba(235, 194, 1, 0.12)' },
   agentic: { accent: SAIGON_COLORS.jadeLight, surface: 'rgba(149, 255, 235, 0.10)' },
   // Financial intelligence (Markets built-ins, NAI SIGNAL extensions) uses
-  // golden silk so it stays distinct from Beehive's deeper luxury gold.
+  // golden silk so it stays distinct from CyberLuke's BEEHIVE deeper luxury gold.
   financial: { accent: SAIGON_COLORS.goldenSilk, surface: 'rgba(254, 235, 128, 0.12)' },
   storage: { accent: SAIGON_COLORS.tangerineSilk, surface: 'rgba(255, 146, 99, 0.10)' },
   error: { accent: SAIGON_COLORS.burntLacquer, surface: 'rgba(186, 64, 8, 0.14)' },
@@ -234,10 +234,8 @@ export interface AppearanceTabs {
   outlineIntensity: number;
   /** Use verified vendor wordmarks in module tabs; text remains the fallback. */
   graphicalTitles: boolean;
-  /** Multiplier on the wordmark height inside the existing tab height. */
-  graphicalTitleScale: number;
-  /** Hard cap for unusually wide wordmarks. */
-  graphicalTitleMaxWidthPx: number;
+  /** Rendered wordmark height in CSS px; width is five times this value. */
+  graphicalTitleHeightPx: number;
   /** Gap around the wordmark inside the tab. */
   graphicalTitleGapPx: number;
 }
@@ -274,7 +272,7 @@ export const DEFAULT_GEOMETRY: AppearanceGeometry = {
   density: 'compact',
   gapPx: 3,
   paddingPx: 8,
-  tabHeightPx: 32,
+  tabHeightPx: 42,
   tabRadiusPx: 2,
   groupRadiusPx: 4,
   fontSizePx: 12,
@@ -287,8 +285,7 @@ export const DEFAULT_TABS: AppearanceTabs = {
   tabDividers: true,
   outlineIntensity: 0.55,
   graphicalTitles: true,
-  graphicalTitleScale: 1,
-  graphicalTitleMaxWidthPx: 132,
+  graphicalTitleHeightPx: 20,
   graphicalTitleGapPx: 6,
 };
 
@@ -320,14 +317,14 @@ export const DEFAULT_CHART_SERIES: readonly string[] = [
 ];
 
 export const DENSITY_PRESETS: Record<Density, Pick<AppearanceGeometry, 'gapPx' | 'paddingPx' | 'tabHeightPx' | 'fontSizePx'>> = {
-  compact: { gapPx: 2, paddingPx: 6, tabHeightPx: 30, fontSizePx: 11.5 },
-  comfortable: { gapPx: 4, paddingPx: 14, tabHeightPx: 38, fontSizePx: 13 },
+  compact: { gapPx: 2, paddingPx: 6, tabHeightPx: 40, fontSizePx: 11.5 },
+  comfortable: { gapPx: 4, paddingPx: 14, tabHeightPx: 48, fontSizePx: 13 },
 };
 
 export function defaultAppearance(): AppearanceSettings {
   return {
     version: 1,
-    name: 'Saigon',
+    name: 'Lattice',
     preset: 'saigon',
     palette: { ...SAIGON_COLORS },
     semantic: { ...DEFAULT_SEMANTIC },
@@ -348,10 +345,10 @@ function cloneModuleFamilies(
   return next;
 }
 
-/** High-contrast Saigon variant: stronger boundaries, same identity colours. */
+/** High-contrast Lattice variant: stronger boundaries, same identity colours. */
 export function highContrastAppearance(): AppearanceSettings {
   const base = defaultAppearance();
-  base.name = 'Saigon high contrast';
+  base.name = 'Lattice high contrast';
   base.preset = 'saigon-high-contrast';
   base.semantic.lineStrong = '#6d8b8c';
   base.semantic.activeOutline = SAIGON_COLORS.jadeLight;
@@ -364,20 +361,20 @@ export function highContrastAppearance(): AppearanceSettings {
 /** Jade-forward workspace: deep jade selected surfaces, turquoise interaction. */
 export function jadeAppearance(): AppearanceSettings {
   const base = defaultAppearance();
-  base.name = 'Saigon deep jade';
+  base.name = 'Lattice deep jade';
   base.preset = 'saigon-deep-jade';
   base.semantic.accent = SAIGON_COLORS.turquoise;
   base.semantic.accentStrong = SAIGON_COLORS.jadeLight;
   base.semantic.activeOutline = SAIGON_COLORS.jadeLight;
   base.tabs.activeStyle = 'accent';
-  base.moduleFamilies.beehive = { accent: SAIGON_COLORS.goldenSilk, surface: 'rgba(254, 235, 128, 0.10)' };
+  base.moduleFamilies.hive = { accent: SAIGON_COLORS.goldenSilk, surface: 'rgba(254, 235, 128, 0.10)' };
   return base;
 }
 
-/** Gold-forward variant; Vietnam luxury gold is the primary interaction accent. */
+/** Gold-forward variant; luxury gold is the primary interaction accent. */
 export function goldAppearance(): AppearanceSettings {
   const base = defaultAppearance();
-  base.name = 'Saigon golden silk';
+  base.name = 'Lattice golden silk';
   base.preset = 'saigon-golden-silk';
   base.semantic.accent = SAIGON_COLORS.vietnamLuxuryGold;
   base.semantic.accentStrong = SAIGON_COLORS.goldenSilk;
@@ -400,20 +397,20 @@ export interface AppearancePreset {
 export const APPEARANCE_PRESETS: readonly AppearancePreset[] = [
   {
     id: 'saigon',
-    name: 'Saigon',
-    description: 'Canonical graphite canvas with turquoise interaction and the full Saigon identity.',
+    name: 'Lattice',
+    description: 'Canonical graphite canvas with turquoise interaction and the full Lattice identity.',
     build: defaultAppearance,
   },
   {
     id: 'saigon-deep-jade',
     name: 'Deep jade',
-    description: 'Jade-forward interaction accent with the same Saigon palette.',
+    description: 'Jade-forward interaction accent with the same Lattice palette.',
     build: jadeAppearance,
   },
   {
     id: 'saigon-golden-silk',
     name: 'Golden silk',
-    description: 'Vietnam luxury gold as the primary interaction accent.',
+    description: 'Luxury gold as the primary interaction accent.',
     build: goldAppearance,
   },
   {
@@ -435,6 +432,8 @@ export function moduleFamilyForBuiltin(moduleType: string): ModuleFamily {
     case 'host':
     case 'health':
       return 'host';
+    case 'lusi-aiops':
+      return 'lusi';
     case 'traces':
     case 'execution-chain':
     case 'topology':
@@ -456,7 +455,7 @@ export function moduleFamilyForBuiltin(moduleType: string): ModuleFamily {
 export function moduleFamilyForExtension(extensionId: string, product?: string): ModuleFamily {
   const haystack = `${extensionId} ${product ?? ''}`.toLowerCase();
   if (haystack.includes('lusi')) return 'lusi';
-  if (haystack.includes('beehive') || haystack.includes('compute')) return 'beehive';
+  if (haystack.includes('beehive') || haystack.includes('compute')) return 'hive';
   if (
     haystack.includes('signal') ||
     haystack.includes('market') ||
@@ -604,17 +603,11 @@ export function normalizeAppearance(input: unknown): AppearanceSettings {
       tabDividers: readBoolean(tabs['tabDividers'], base.tabs.tabDividers),
       outlineIntensity: clampNumber(tabs['outlineIntensity'], base.tabs.outlineIntensity, 0, 1),
       graphicalTitles: readBoolean(tabs['graphicalTitles'], base.tabs.graphicalTitles),
-      graphicalTitleScale: clampNumber(
-        tabs['graphicalTitleScale'],
-        base.tabs.graphicalTitleScale,
-        0.5,
-        1.2,
-      ),
-      graphicalTitleMaxWidthPx: clampNumber(
-        tabs['graphicalTitleMaxWidthPx'],
-        base.tabs.graphicalTitleMaxWidthPx,
-        40,
-        220,
+      graphicalTitleHeightPx: clampNumber(
+        tabs['graphicalTitleHeightPx'],
+        base.tabs.graphicalTitleHeightPx,
+        16,
+        24,
       ),
       graphicalTitleGapPx: clampNumber(
         tabs['graphicalTitleGapPx'],
@@ -716,8 +709,8 @@ export function appearanceCssVariables(settings: AppearanceSettings): Record<str
   vars['--nai-font-size-sm'] = `${Math.max(10, g.fontSizePx - 1)}px`;
   vars['--nai-font-size-xs'] = `${Math.max(9, g.fontSizePx - 2)}px`;
   vars['--nai-tab-height'] = `${g.tabHeightPx}px`;
-  vars['--nai-tab-artwork-scale'] = String(settings.tabs.graphicalTitleScale);
-  vars['--nai-tab-artwork-max-width'] = `${settings.tabs.graphicalTitleMaxWidthPx}px`;
+  vars['--nai-tab-artwork-height'] = `${settings.tabs.graphicalTitleHeightPx}px`;
+  vars['--nai-tab-artwork-width'] = 'calc(var(--nai-tab-artwork-height) * 5)';
   vars['--nai-tab-artwork-gap'] = `${settings.tabs.graphicalTitleGapPx}px`;
   vars['--nai-tab-radius'] = `${g.tabRadiusPx}px`;
   vars['--nai-group-radius'] = `${g.groupRadiusPx}px`;

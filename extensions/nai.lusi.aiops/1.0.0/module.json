@@ -1,0 +1,68 @@
+{
+  "schema": "nai.module.v1",
+  "id": "nai.lusi.aiops",
+  "name": "LUSI AIOps",
+  "description": "LUSI models/v1 lane readiness, engine facts and a bounded N-Pilot diagnose/plan/apply handoff from real host metrics. No provider probing, no cloud calls and no invented readiness.",
+  "version": "1.0.0",
+  "vendor": {
+    "id": "nanotrik",
+    "name": "NANOTRIK.AI"
+  },
+  "publisher": {
+    "vendorId": "nanotrik",
+    "keyId": "nai-lattice-release-2026-11",
+    "algorithm": "ed25519"
+  },
+  "product": "lusi-aiops",
+  "minLatticeVersion": "0.1.30",
+  "entry": "index.html",
+  "themeContract": "nai.theme.v1",
+  "branding": {
+    "tabArtwork": {
+      "default": "branding/tab-artwork.png"
+    }
+  },
+  "minSize": {
+    "width": 420,
+    "height": 320
+  },
+  "capabilities": [
+    "host.metrics.read",
+    "aiops.request"
+  ],
+  "fdc3": {
+    "contexts": {
+      "publishes": [],
+      "subscribes": []
+    },
+    "intents": {
+      "raises": [],
+      "handles": []
+    }
+  },
+  "dataSources": [
+    {
+      "id": "lattice.host-metrics",
+      "required": true,
+      "detail": "Sanitised GET /lattice/api/host-metrics sample including the LUSI models/v1 block"
+    },
+    {
+      "id": "nai.npilot.aiops",
+      "required": false,
+      "detail": "Host-injected N-Pilot AIOps bridge; absence leaves the bounded request copy-only"
+    }
+  ],
+  "lifecycle": {
+    "activation": "lazy"
+  },
+  "integrity": {
+    "algorithm": "sha256",
+    "files": {
+      "app.css": "606a6b89cb4cbdc2592cdeb82bd057b4985d03bace984119da6252454f0e6de0",
+      "app.js": "e69bddea7653f8c76e8bce2ea924548ecb17a45e65345551f6625f7ccb0d90bc",
+      "branding/tab-artwork.png": "91e4f452ece83530390566cac8783aefb19c61bea96d50c94cfe1a069bbf53a7",
+      "index.html": "fb4d344af2e9e0daf2bf0b8e8905930cdb9f99b5ff1069a42757d78cbf121e47",
+      "sdk.js": "7af300a6cfc74e76acfe5d519c91b0a89d690be91d548d0f3eb46a9c17ceb499"
+    }
+  }
+}

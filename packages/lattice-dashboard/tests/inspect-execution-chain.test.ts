@@ -36,6 +36,7 @@ const GRAPH: TraceGraph = {
   edges: [],
   events: [],
   diagnostics: [],
+  truncated: false,
   projection: {
     state: 'READY',
     appliedSequence: 10,
@@ -205,6 +206,161 @@ describe('InspectExecutionChain composition', () => {
     expect(result.traceId).toBe('trace-lusi-1');
     expect(result.nodeCount).toBe(1);
     expect(result.projectionState).toBe('READY');
+    expect(result.handle).toBe('trace:trace-lusi-1');
+    expect(result.url).toBe('/lattice/api/v2/traces/trace-lusi-1/graph');
+    expect(result.operationId).toBeNull();
+    expect(result.spanId).toBeNull();
+  });
+
+  it('retains operationId and spanId from the intent context', async () => {
+    const result = await openExecutionChainInvestigation(
+      {
+        type: 'nai.lattice.trace',
+        trace_id: 'trace-lusi-1',
+        operationId: 'op-9',
+        spanId: 'span-9',
+      } as Context,
+      { investigation: new InvestigationStore(), traces: traces() },
+    );
+    expect(result.operationId).toBe('op-9');
+    expect(result.spanId).toBe('span-9');
+    expect(result.handle).toBe('trace:trace-lusi-1');
+  });
+
+  it('reports a settled legacy point-event trace as unavailable, not as a graph', async () => {
+    const legacy: TraceGraph = {
+      ...GRAPH,
+      coverage: 'legacy',
+      coverageDetail: 'legacy correlation only',
+      nodes: [],
+      edges: [],
+    };
+    const result = await openExecutionChainInvestigation(
+      { type: 'nai.lattice.trace', trace_id: 'trace-lusi-1' } as Context,
+      {
+        investigation: new InvestigationStore(),
+        traces: traces({ graph: legacy }),
+      },
+    );
+    expect(result.status).toBe('unavailable');
+    expect(result.detail).toContain('legacy');
+    expect(result.nodeCount).toBe(0);
+  });
+
+  it('treats a READY bounded ledger scan legacy trace as settled, never absent', async () => {
+    const legacy: TraceGraph = {
+      ...GRAPH,
+      coverage: 'legacy',
+      nodes: [],
+      edges: [],
+      events: [
+        {
+          id: 'event-1',
+          seq: 1,
+          ts: 1_000,
+          level: 'info',
+          component: 'interop.fdc3',
+          message: 'interop.app.open',
+          spanId: null,
+        },
+      ],
+      relationshipSource: 'bounded_ledger_scan',
+    };
+    const fetchTrace = vi.fn(async () => ({
+      schema: 1,
+      window: null,
+      traces: [],
+      generatedAt: 1_000,
+    }));
+    const client = {
+      fetchGraph: vi.fn(async () => ({ status: 'ok' as const, graph: legacy })),
+      fetchTrace,
+    } as unknown as TracesClient;
+    const result = await openExecutionChainInvestigation(
+      { type: 'nai.lattice.trace', trace_id: 'trace-legacy-1' } as Context,
+      { investigation: new InvestigationStore(), traces: client },
+    );
+    expect(result.status).toBe('unavailable');
+    expect(result.detail).toContain('legacy');
+    expect(result.nodeCount).toBe(0);
+    expect(fetchTrace).not.toHaveBeenCalled();
+  });
+
+  it('keeps a bounded ledger scan readable while the projection is catching up', async () => {
+    const catchingUp: TraceGraph = {
+      ...GRAPH,
+      coverage: 'legacy',
+      nodes: [],
+      edges: [],
+      events: [
+        {
+          id: 'event-1',
+          seq: 1,
+          ts: 1_000,
+          level: 'info',
+          component: 'interop.fdc3',
+          message: 'interop.app.open',
+          spanId: null,
+        },
+      ],
+      projection: { ...GRAPH.projection!, state: 'CATCHING_UP' },
+      relationshipSource: 'bounded_ledger_scan',
+    };
+    const result = await openExecutionChainInvestigation(
+      { type: 'nai.lattice.trace', trace_id: 'trace-legacy-2' } as Context,
+      {
+        investigation: new InvestigationStore(),
+        traces: traces({ graph: catchingUp }),
+      },
+    );
+    expect(result.status).toBe('catching_up');
+    expect(result.projectionState).toBe('CATCHING_UP');
+  });
+
+  it('reports incomplete when point events exist but no spans were produced', async () => {
+    const partial: TraceGraph = {
+      ...GRAPH,
+      coverage: 'partial',
+      nodes: [],
+      edges: [],
+      events: [
+        {
+          id: 'event-1',
+          seq: 1,
+          ts: 1_000,
+          level: 'info',
+          component: 'interop.fdc3',
+          message: 'interop.app.open',
+          spanId: null,
+        },
+      ],
+      relationshipSource: 'durable_projection',
+    };
+    const result = await openExecutionChainInvestigation(
+      { type: 'nai.lattice.trace', trace_id: 'trace-partial-1' } as Context,
+      {
+        investigation: new InvestigationStore(),
+        traces: traces({ graph: partial }),
+      },
+    );
+    expect(result.status).toBe('incomplete');
+    expect(result.nodeCount).toBe(0);
+  });
+
+  it('does not mark an explicit bounded-scan graph as catching up', async () => {
+    const explicit: TraceGraph = {
+      ...GRAPH,
+      relationshipSource: 'bounded_ledger_scan',
+    };
+    const result = await openExecutionChainInvestigation(
+      { type: 'nai.lattice.trace', trace_id: 'trace-explicit-1' } as Context,
+      {
+        investigation: new InvestigationStore(),
+        traces: traces({ graph: explicit }),
+      },
+    );
+    expect(result.status).toBe('ready');
+    expect(result.relationshipSource).toBe('bounded_ledger_scan');
   });
 
   it('preserves catching_up, incomplete and absent distinctions', async () => {
@@ -235,10 +391,48 @@ describe('InspectExecutionChain composition', () => {
       { type: 'nai.lattice.trace', trace_id: 'trace-lusi-1' } as Context,
       {
         investigation: new InvestigationStore(),
-        traces: traces({ unavailable: true, traceFound: false }),
+        traces: traces({
+          graph: {
+            ...GRAPH,
+            nodes: [],
+            edges: [],
+            events: [],
+            coverage: 'explicit',
+            truncated: false,
+          },
+          traceFound: false,
+        }),
       },
     );
     expect(absent.status).toBe('absent');
+
+    const notProven = await openExecutionChainInvestigation(
+      { type: 'nai.lattice.trace', trace_id: 'trace-lusi-1' } as Context,
+      {
+        investigation: new InvestigationStore(),
+        traces: traces({ unavailable: true, traceFound: false }),
+      },
+    );
+    expect(notProven.status).toBe('unavailable');
+
+    const truncated = await openExecutionChainInvestigation(
+      { type: 'nai.lattice.trace', trace_id: 'trace-lusi-1' } as Context,
+      {
+        investigation: new InvestigationStore(),
+        traces: traces({
+          graph: {
+            ...GRAPH,
+            nodes: [],
+            edges: [],
+            events: [],
+            coverage: 'explicit',
+            truncated: true,
+          },
+          traceFound: false,
+        }),
+      },
+    );
+    expect(truncated.status).toBe('unavailable');
 
     const unavailable = await openExecutionChainInvestigation(
       { type: 'nai.lattice.trace', trace_id: 'trace-lusi-1' } as Context,

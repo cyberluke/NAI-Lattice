@@ -115,6 +115,11 @@ struct Checkpoint {
     by_time_bucket: BTreeMap<u64, DimRow>,
     // seq -> metadata (shared across all dimensions)
     events: BTreeMap<u64, EventMeta>,
+    /// Approximate resident bytes of the retained hot window (metadata +
+    /// dimension rows). Recomputed after recovery/pruning; used to enforce the
+    /// byte budget independently of the event cap.
+    #[serde(default)]
+    approx_bytes: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -409,7 +414,13 @@ pub(crate) fn extract_meta(ev: &CanonicalEvent) -> EventMeta {
         callee: json_str(payload.and_then(|value| value.get("callee")))
             .or_else(|| json_str(extras.and_then(|value| value.get("callee")))),
         message: json_str(payload.and_then(|value| value.get("message"))),
-        record,
+        // MEMORY BOUND (P0): do NOT retain the decoded payload in every
+        // EventMeta. At ~192k events the duplicate JSON copies alone reached
+        // ~1.2 GB of process memory. The ledger is authoritative and the
+        // read-side seq→offset reader can re-fetch one payload in O(1); the
+        // projection keeps only indexed metadata. `EventMeta.record` remains
+        // for backward-compatible journal decoding, but new metadata is compact.
+        record: None,
     }
 }
 
@@ -551,6 +562,199 @@ pub struct MultiDimIndex {
     since_snapshot: AtomicU64,
     journal: Option<Arc<DurableTemporalJournal>>,
     recovery_report: Option<RecoveryReport>,
+    /// Bound on the hot in-memory analytical window. The durable journal keeps
+    /// full history; this cap only prevents the queryable RAM index from growing
+    /// without limit on an always-on host. `usize::MAX` disables pruning (tests).
+    max_events: usize,
+    /// Approximate resident-byte budget for the hot window, enforced in addition
+    /// to `max_events`. `usize::MAX` disables the byte-only trigger.
+    max_bytes: usize,
+}
+
+/// Default hot-window bound for the in-memory multi-dimensional index. 4k
+/// events is the measured point that keeps an always-on host inside its idle
+/// memory/CPU budget while retaining a useful recent analytical window (~2-3h
+/// at typical NAI OS log rates). Full history remains durable in the journal;
+/// raise this with `NAI_LATTICE_MULTIDIM_MAX_EVENTS` on analytical workstations
+/// that accept a larger RAM footprint.
+pub const DEFAULT_MAX_INDEXED_EVENTS: usize = 4_096;
+
+/// Default approximate resident-byte budget for the hot window. The event cap
+/// is the primary bound; this catches unusually large messages/metadata before
+/// they can inflate RSS.
+pub const DEFAULT_MAX_INDEXED_BYTES: usize = 64 * 1024 * 1024;
+const MIN_INDEXED_EVENTS: usize = 256;
+const MAX_INDEXED_EVENTS: usize = 1_000_000;
+const MIN_INDEXED_BYTES: usize = 1024 * 1024;
+const MAX_INDEXED_BYTES: usize = 512 * 1024 * 1024;
+
+fn parse_max_indexed_events(raw: Option<&str>) -> usize {
+    raw.and_then(|value| value.trim().parse::<usize>().ok())
+        .filter(|value| (MIN_INDEXED_EVENTS..=MAX_INDEXED_EVENTS).contains(value))
+        .unwrap_or(DEFAULT_MAX_INDEXED_EVENTS)
+}
+
+fn parse_max_indexed_bytes(raw: Option<&str>) -> usize {
+    raw.and_then(|value| value.trim().parse::<usize>().ok())
+        .filter(|value| (MIN_INDEXED_BYTES..=MAX_INDEXED_BYTES).contains(value))
+        .unwrap_or(DEFAULT_MAX_INDEXED_BYTES)
+}
+
+fn configured_max_indexed_events() -> usize {
+    parse_max_indexed_events(std::env::var("NAI_LATTICE_MULTIDIM_MAX_EVENTS").ok().as_deref())
+}
+
+fn configured_max_indexed_bytes() -> usize {
+    parse_max_indexed_bytes(std::env::var("NAI_LATTICE_MULTIDIM_MAX_BYTES").ok().as_deref())
+}
+
+fn prune_dimension(map: &mut BTreeMap<String, DimRow>, cutoff: u64) {
+    map.retain(|_, row| {
+        row.retain(|_, seqs| {
+            seqs.retain(|seq| *seq >= cutoff);
+            !seqs.is_empty()
+        });
+        !row.is_empty()
+    });
+}
+
+fn prune_bucket_dimension(map: &mut BTreeMap<u64, DimRow>, cutoff: u64) {
+    map.retain(|_, row| {
+        row.retain(|_, seqs| {
+            seqs.retain(|seq| *seq >= cutoff);
+            !seqs.is_empty()
+        });
+        !row.is_empty()
+    });
+}
+
+fn estimate_meta_bytes(meta: &EventMeta) -> u64 {
+    let mut bytes = std::mem::size_of::<EventMeta>() as u64
+        + meta.namespace.len() as u64
+        + meta.event_type.len() as u64
+        + meta.producer_app.len() as u64;
+    for value in [
+        &meta.event_id,
+        &meta.entity_id,
+        &meta.correlation_id,
+        &meta.component,
+        &meta.level,
+        &meta.operation,
+        &meta.trace_id,
+        &meta.span_id,
+        &meta.request_id,
+        &meta.caller,
+        &meta.callee,
+        &meta.message,
+    ] {
+        if let Some(value) = value {
+            bytes = bytes.saturating_add(value.len() as u64);
+        }
+    }
+    if let Some(record) = &meta.record {
+        bytes = bytes.saturating_add(record.to_string().len() as u64);
+    }
+    bytes
+}
+
+fn estimate_dimension_bytes(map: &BTreeMap<String, DimRow>) -> u64 {
+    let mut bytes = 0u64;
+    for (key, row) in map {
+        bytes = bytes
+            .saturating_add(key.len() as u64)
+            .saturating_add(16);
+        for seqs in row.values() {
+            bytes = bytes
+                .saturating_add(16) // ts key + B-tree entry
+                .saturating_add(16) // Vec header
+                .saturating_add((seqs.capacity() as u64).saturating_mul(8));
+        }
+    }
+    bytes
+}
+
+fn estimate_checkpoint_bytes(cp: &Checkpoint) -> u64 {
+    let mut bytes = cp
+        .events
+        .values()
+        .map(estimate_meta_bytes)
+        .fold(0u64, |acc, value| acc.saturating_add(value));
+    for map in [
+        &cp.by_namespace,
+        &cp.by_entity,
+        &cp.by_event_type,
+        &cp.by_producer,
+        &cp.by_correlation,
+        &cp.by_component,
+        &cp.by_level,
+        &cp.by_operation,
+        &cp.by_trace,
+        &cp.by_span,
+        &cp.by_request,
+        &cp.by_caller,
+        &cp.by_callee,
+    ] {
+        bytes = bytes.saturating_add(estimate_dimension_bytes(map));
+    }
+    for row in cp.by_time_bucket.values() {
+        for seqs in row.values() {
+            bytes = bytes
+                .saturating_add(16)
+                .saturating_add(16)
+                .saturating_add((seqs.capacity() as u64).saturating_mul(8));
+        }
+    }
+    bytes
+}
+
+fn refresh_approx_bytes(cp: &mut Checkpoint) {
+    cp.approx_bytes = estimate_checkpoint_bytes(cp);
+}
+
+/// Trim the checkpoint to the newest `max_events` events and/or `max_bytes`
+/// approximate resident bytes. Called in batches so its O(dimension entries)
+/// walk is amortized, not per append.
+fn prune_if_needed(cp: &mut Checkpoint, max_events: usize, max_bytes: usize) {
+    refresh_approx_bytes(cp);
+    if (max_events == usize::MAX && max_bytes == usize::MAX) || cp.events.is_empty() {
+        return;
+    }
+    let mut effective_max = max_events;
+    if max_bytes != usize::MAX {
+        let average = (cp.approx_bytes / cp.events.len() as u64).max(1);
+        let byte_max = (max_bytes as u64 / average).max(1) as usize;
+        effective_max = effective_max.min(byte_max);
+    }
+    let batch = (effective_max / 4).max(64);
+    let under_event_budget = cp.events.len() <= effective_max.saturating_add(batch);
+    let under_byte_budget = max_bytes == usize::MAX || cp.approx_bytes <= max_bytes as u64;
+    if under_event_budget && under_byte_budget {
+        return;
+    }
+    let Some((cutoff, _)) = cp.events.iter().rev().nth(effective_max.saturating_sub(1)) else {
+        return;
+    };
+    let cutoff = *cutoff;
+    prune_to_seq_cutoff(cp, cutoff);
+}
+
+fn prune_to_seq_cutoff(cp: &mut Checkpoint, cutoff: u64) {
+    cp.events = cp.events.split_off(&cutoff);
+    prune_dimension(&mut cp.by_namespace, cutoff);
+    prune_dimension(&mut cp.by_entity, cutoff);
+    prune_dimension(&mut cp.by_event_type, cutoff);
+    prune_dimension(&mut cp.by_producer, cutoff);
+    prune_dimension(&mut cp.by_correlation, cutoff);
+    prune_dimension(&mut cp.by_component, cutoff);
+    prune_dimension(&mut cp.by_level, cutoff);
+    prune_dimension(&mut cp.by_operation, cutoff);
+    prune_dimension(&mut cp.by_trace, cutoff);
+    prune_dimension(&mut cp.by_span, cutoff);
+    prune_dimension(&mut cp.by_request, cutoff);
+    prune_dimension(&mut cp.by_caller, cutoff);
+    prune_dimension(&mut cp.by_callee, cutoff);
+    prune_bucket_dimension(&mut cp.by_time_bucket, cutoff);
+    refresh_approx_bytes(cp);
 }
 
 impl Default for MultiDimIndex {
@@ -570,7 +774,39 @@ impl MultiDimIndex {
             since_snapshot: AtomicU64::new(0),
             journal: None,
             recovery_report: None,
+            max_events: usize::MAX,
+            max_bytes: usize::MAX,
         }
+    }
+
+    /// Set the hot-window bound explicitly (tests / acceptance measurements).
+    pub fn with_max_events(mut self, max_events: usize) -> Self {
+        self.max_events = max_events.max(1);
+        self
+    }
+
+    /// Set the approximate resident-byte budget explicitly.
+    pub fn with_max_bytes(mut self, max_bytes: usize) -> Self {
+        self.max_bytes = max_bytes.max(1);
+        self
+    }
+
+    /// The configured hot-window bound (`usize::MAX` means unbounded).
+    pub fn max_events(&self) -> usize {
+        self.max_events
+    }
+
+    /// The configured approximate resident-byte budget.
+    pub fn max_bytes(&self) -> usize {
+        self.max_bytes
+    }
+
+    /// Approximate resident bytes of the retained hot window.
+    pub fn approx_bytes(&self) -> u64 {
+        self.inner
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .approx_bytes
     }
 
     /// Open a durable projection backed by a `HotStore`. Recovery streams the
@@ -579,21 +815,57 @@ impl MultiDimIndex {
     /// checkpoint supplies the authoritative cursor after replay.
     pub fn open_durable(store: Arc<dyn HotStore>, prefix: impl Into<String>) -> Self {
         let journal = Arc::new(DurableTemporalJournal::new(store, prefix));
-        let mut index = Self::new();
+        let max_events = configured_max_indexed_events();
+        let max_bytes = configured_max_indexed_bytes();
+        let mut index = Self::new()
+            .with_max_events(max_events)
+            .with_max_bytes(max_bytes);
+        let mut pending_report = None;
         {
             let mut cp = index.inner.write().unwrap_or_else(|e| e.into_inner());
-            if let Ok((checkpoint, report)) = journal.recover_stream(|page| {
-                for meta in page {
-                    apply_meta(&mut cp, meta);
+            let mut recovered = false;
+            // Preferred: load only the newest hot window. This avoids replaying
+            // the entire durable journal into RAM on every restart.
+            if max_events != usize::MAX && journal.latest_checkpoint().is_ok() {
+                if let Ok((checkpoint, report)) = journal.recover_tail(max_events, |page| {
+                    for meta in page {
+                        apply_meta(&mut cp, meta);
+                    }
+                    prune_if_needed(&mut cp, max_events, max_bytes);
+                    Ok(())
+                }) {
+                    if report.events > 0 || checkpoint.indexed_events == 0 {
+                        cp.applied_high_water =
+                            cp.applied_high_water.max(checkpoint.applied_sequence);
+                        cp.schema_version = PROJECTION_SCHEMA_VERSION;
+                        prune_if_needed(&mut cp, max_events, max_bytes);
+                        pending_report = Some(report);
+                        recovered = true;
+                    }
                 }
-                Ok(())
-            }) {
-                cp.applied_high_water = cp.applied_high_water.max(checkpoint.applied_sequence);
-                cp.schema_version = PROJECTION_SCHEMA_VERSION;
-                drop(cp);
-                index.recovery_report = Some(report);
+            }
+            if !recovered {
+                // A failed tail attempt may have applied a prefix before the
+                // error; reset so the full replay cannot duplicate dimension
+                // rows for the same sequence.
+                *cp = Checkpoint::default();
+                if let Ok((checkpoint, report)) = journal.recover_stream(|page| {
+                    for meta in page {
+                        apply_meta(&mut cp, meta);
+                    }
+                    // Bound memory DURING recovery, not after materializing the
+                    // whole journal. The durable journal still holds full history.
+                    prune_if_needed(&mut cp, max_events, max_bytes);
+                    Ok(())
+                }) {
+                    cp.applied_high_water = cp.applied_high_water.max(checkpoint.applied_sequence);
+                    cp.schema_version = PROJECTION_SCHEMA_VERSION;
+                    prune_if_needed(&mut cp, max_events, max_bytes);
+                    pending_report = Some(report);
+                }
             }
         }
+        index.recovery_report = pending_report;
         index.journal = Some(journal);
         index
     }
@@ -607,7 +879,11 @@ impl MultiDimIndex {
     /// Open an index with a DURABLE checkpoint: restore `applied_high_water` +
     /// key sets so a restart only replays the delta newer than the cursor.
     pub fn open_with_checkpoint(path: PathBuf) -> Self {
-        let m = Self::new();
+        let max_events = configured_max_indexed_events();
+        let max_bytes = configured_max_indexed_bytes();
+        let m = Self::new()
+            .with_max_events(max_events)
+            .with_max_bytes(max_bytes);
         // Only assign the durable path on SUCCESS — a fresh/empty index must not
         // be pointed at a checkpoint file until we first persist one, otherwise a
         // later crash could restore from a partial file over a live projection.
@@ -616,6 +892,7 @@ impl MultiDimIndex {
             if let Ok(cp) = serde_json::from_slice::<Checkpoint>(&bytes) {
                 let mut inner = m.inner.write().unwrap_or_else(|e| e.into_inner());
                 *inner = cp;
+                prune_if_needed(&mut inner, max_events, max_bytes);
                 drop(inner);
                 restored = true;
             }
@@ -632,6 +909,8 @@ impl MultiDimIndex {
             since_snapshot: AtomicU64::new(0),
             journal: None,
             recovery_report: None,
+            max_events,
+            max_bytes,
         };
         m
     }
@@ -700,6 +979,9 @@ impl MultiDimIndex {
         }
         cp.applied_high_water = last_seq;
         cp.schema_version = PROJECTION_SCHEMA_VERSION;
+        // Keep the queryable RAM window bounded; the journal below retains the
+        // authoritative compact history for recovery.
+        prune_if_needed(&mut cp, self.max_events, self.max_bytes);
         let n = self.since_snapshot.fetch_add(applied_count, Ordering::Relaxed) + applied_count;
         let journal = self.journal.clone();
         if n >= self.snapshot_every {
@@ -1130,6 +1412,60 @@ impl MultiDimIndex {
         m.insert("events", cp.events.len());
         m
     }
+
+    /// Prune derived HotStore journal rows older than the newest
+    /// `retain_events` sequences.
+    pub fn prune_journal_tail(&self, retain_events: usize) -> Result<usize, LedgerError> {
+        let Some(journal) = &self.journal else {
+            return Ok(0);
+        };
+        journal.prune_keeping_tail(retain_events)
+    }
+
+    /// Prune derived HotStore journal rows older than `retain_events` or
+    /// `before_ingest_ms` (prior-release historical rows).
+    pub fn prune_journal_tail_or_before(
+        &self,
+        retain_events: usize,
+        before_ingest_ms: Option<i64>,
+    ) -> Result<usize, LedgerError> {
+        let Some(journal) = &self.journal else {
+            return Ok(0);
+        };
+        journal.prune_keeping_tail_or_before(retain_events, before_ingest_ms)
+    }
+
+    /// Evict in-memory indexed events whose ingestion timestamp is strictly
+    /// older than `cutoff_ms` while preserving `applied_high_water` and
+    /// keeping `coverage` accurate.
+    pub fn prune_before_timestamp(&self, cutoff_ms: i64) -> usize {
+        if cutoff_ms <= 0 {
+            return 0;
+        }
+        let mut cp = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        let before = cp.events.len();
+        if before == 0 {
+            return 0;
+        }
+        let keep_from = cp
+            .events
+            .iter()
+            .find(|(_, meta)| meta.ingest_ts_ms >= cutoff_ms)
+            .map(|(seq, _)| *seq);
+        match keep_from {
+            Some(cutoff) => {
+                if cp.events.keys().next().copied() == Some(cutoff) {
+                    return 0;
+                }
+                prune_to_seq_cutoff(&mut cp, cutoff);
+            }
+            None => {
+                let cutoff = cp.applied_high_water.saturating_add(1);
+                prune_to_seq_cutoff(&mut cp, cutoff);
+            }
+        }
+        before.saturating_sub(cp.events.len())
+    }
 }
 
 /// Helper used by tests / bench to build a canonical event with the fields the
@@ -1201,6 +1537,83 @@ mod tests {
 
         let all = idx.query_time_range(1_700_000_000_000, 1_700_001_000_000, 10);
         assert_eq!(all.len(), 3, "time range spans all three");
+    }
+
+    #[test]
+    fn bounded_index_keeps_newest_window_and_prunes_dimensions() {
+        let events: Vec<_> = (1..=1_000u64)
+            .map(|seq| {
+                sample_event(
+                    seq,
+                    1_700_000_000_000 + seq as i64,
+                    "observability.log.v1",
+                    "log.record",
+                )
+            })
+            .collect();
+        let idx = MultiDimIndex::new().with_max_events(100);
+        idx.sync(|_| Ok(events)).expect("sync");
+        assert_eq!(idx.applied_sequence(), 1_000, "cursor still advances");
+        assert_eq!(idx.len(), 100, "hot window is bounded");
+        let (applied, coverage, retained) = idx.coverage();
+        assert_eq!(applied, 1_000);
+        assert_eq!(retained, 100);
+        let (first, last) = coverage.expect("retained coverage");
+        assert!(first >= 1_700_000_000_901, "old timestamps pruned");
+        assert_eq!(last, 1_700_000_001_000);
+        let hits = idx.query_namespace("observability.log.v1", None, None, 1_000);
+        assert_eq!(hits.len(), 100, "dimension rows pruned too");
+        assert!(
+            hits.iter().map(|meta| meta.seq).min().unwrap() >= 901,
+            "no dangling old dimension seqs"
+        );
+    }
+
+    #[test]
+    fn byte_budget_prunes_below_event_cap() {
+        let events: Vec<_> = (1..=500u64)
+            .map(|seq| {
+                sample_event(
+                    seq,
+                    1_700_000_000_000 + seq as i64,
+                    "observability.log.v1",
+                    "log.record",
+                )
+            })
+            .collect();
+        let idx = MultiDimIndex::new()
+            .with_max_events(1_000)
+            .with_max_bytes(16 * 1024);
+        idx.sync(|_| Ok(events)).expect("sync");
+        assert_eq!(idx.applied_sequence(), 500);
+        assert!(idx.len() < 500, "byte budget must prune before the event cap");
+        // The estimator may include one batch of slack; it must remain bounded
+        // relative to the configured budget, not grow with the source stream.
+        assert!(
+            idx.approx_bytes() <= 32 * 1024,
+            "approx bytes {} exceeded budget slack",
+            idx.approx_bytes()
+        );
+    }
+
+    #[test]
+    fn config_overrides_reject_invalid_and_unreasonable_values() {
+        assert_eq!(parse_max_indexed_events(Some("4096")), 4096);
+        assert_eq!(parse_max_indexed_events(Some("255")), DEFAULT_MAX_INDEXED_EVENTS);
+        assert_eq!(
+            parse_max_indexed_events(Some("1000001")),
+            DEFAULT_MAX_INDEXED_EVENTS
+        );
+        assert_eq!(
+            parse_max_indexed_events(Some("not-a-number")),
+            DEFAULT_MAX_INDEXED_EVENTS
+        );
+        assert_eq!(parse_max_indexed_bytes(Some("1048576")), 1_048_576);
+        assert_eq!(parse_max_indexed_bytes(Some("0")), DEFAULT_MAX_INDEXED_BYTES);
+        assert_eq!(
+            parse_max_indexed_bytes(Some("999999999")),
+            DEFAULT_MAX_INDEXED_BYTES
+        );
     }
 
     #[test]
@@ -1556,6 +1969,25 @@ fn index_beats_linear_scan() {
         assert!(truncated.truncated);
         assert!(truncated.buckets.is_empty());
         assert_eq!(truncated.total, 4, "totals stay exact when buckets truncate");
+    }
+
+    #[test]
+    fn prune_before_timestamp_evicts_old_release_events_and_updates_coverage() {
+        let events = vec![
+            sample_event(1, 1_000, "ns", "log.record"),
+            sample_event(2, 2_000, "ns", "log.record"),
+            sample_event(3, 5_000, "ns", "log.record"),
+            sample_event(4, 6_000, "ns", "log.record"),
+        ];
+        let (index, _) = ledgery(events);
+        assert_eq!(index.len(), 4);
+        let pruned = index.prune_before_timestamp(3_000);
+        assert_eq!(pruned, 2);
+        assert_eq!(index.len(), 2);
+        let (hwm, span, count) = index.coverage();
+        assert_eq!(hwm, 4);
+        assert_eq!(count, 2);
+        assert_eq!(span, Some((5_000, 6_000)));
     }
 }
 

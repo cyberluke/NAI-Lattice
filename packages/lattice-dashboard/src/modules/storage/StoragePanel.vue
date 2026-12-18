@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject } from 'vue';
+import { computed, inject, ref } from 'vue';
 import { APP_CONTEXT_KEY } from '../../app-context';
 import {
   STORAGE_CLASS_KEYS,
@@ -60,6 +60,159 @@ const overBudget = computed(() => {
   return used !== null && budget !== null && used > budget;
 });
 
+const volumeName = computed<string>(() => {
+  const root = storage.value?.root ?? '';
+  const match = /^([A-Za-z]:)/.exec(root);
+  return match?.[1] ?? 'volume';
+});
+
+const reserveCoverage = computed<number | null>(() => {
+  const free = storage.value?.freeBytes ?? null;
+  const reserve = storage.value?.reserveBytes ?? null;
+  if (free === null || reserve === null || reserve <= 0) return null;
+  return Math.max(0, Math.min(100, (free / reserve) * 100));
+});
+
+const volumePressure = computed<'ok' | 'warn' | 'bad' | 'unknown'>(() => {
+  const free = storage.value?.freeBytes ?? null;
+  const reserve = storage.value?.reserveBytes ?? null;
+  if (free === null || reserve === null || reserve <= 0) return 'unknown';
+  if (free < reserve) return 'bad';
+  if (free < reserve * 1.2) return 'warn';
+  return 'ok';
+});
+
+const maintenanceBusy = ref(false);
+const maintenanceError = ref<string | null>(null);
+const maintenanceNote = ref<string | null>(null);
+const maintenanceConfirm = ref(false);
+const maintenanceResult = ref<{
+  mode: string;
+  dryRun: boolean;
+  report: { items: number; bytesFreed: number; auditAppended: boolean };
+} | null>(null);
+
+async function runSafePrune(mode: 'preview' | 'safe'): Promise<void> {
+  if (maintenanceBusy.value) return;
+  if (mode === 'safe' && !maintenanceConfirm.value) {
+    maintenanceConfirm.value = true;
+    return;
+  }
+  maintenanceBusy.value = true;
+  maintenanceError.value = null;
+  maintenanceNote.value = null;
+  try {
+    const response = await fetch('/lattice/api/storage/prune', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode }),
+    });
+    const payload = (await response.json()) as {
+      ok?: boolean;
+      mode?: string;
+      dryRun?: boolean;
+      report?: { items: number; bytesFreed: number; auditAppended: boolean };
+      error?: string;
+      detail?: string;
+    };
+    if (!response.ok || payload.ok !== true || payload.report === undefined) {
+      throw new Error(payload.detail ?? payload.error ?? `HTTP ${response.status}`);
+    }
+    maintenanceResult.value = {
+      mode: payload.mode ?? mode,
+      dryRun: payload.dryRun ?? mode === 'preview',
+      report: payload.report,
+    };
+    maintenanceConfirm.value = false;
+    maintenanceNote.value =
+      mode === 'preview'
+        ? 'Preview only; nothing was deleted and no audit record was written.'
+        : 'Safe prune applied and recorded in the maintenance audit.';
+    context?.summary.refresh(true);
+  } catch (caught) {
+    maintenanceError.value = caught instanceof Error ? caught.message : String(caught);
+  } finally {
+    maintenanceBusy.value = false;
+  }
+}
+
+async function copyRuntimePruneCommand(): Promise<void> {
+  maintenanceError.value = null;
+  maintenanceNote.value = null;
+  try {
+    await navigator.clipboard.writeText(
+      'nai-lattice-cli maintenance prune --prune-runtimes --yes --stop',
+    );
+    maintenanceNote.value =
+      'Runtime prune command copied. It stops the host briefly and keeps the active and rollback versions.';
+  } catch (caught) {
+    maintenanceError.value = caught instanceof Error ? caught.message : String(caught);
+  }
+}
+
+const volumeTrack = computed(() => {
+  switch (volumePressure.value) {
+    case 'bad':
+      return 'critical';
+    case 'warn':
+      return 'elevated';
+    case 'ok':
+      return 'normal';
+    default:
+      return 'unknown';
+  }
+});
+
+/**
+ * The one sentence that explains the verdict. The budget is derived from free
+ * space and the reserve, so a nearly full volume clamps it to the floor; the
+ * user must be able to tell volume pressure from Lattice's own footprint.
+ */
+const explanation = computed<string>(() => {
+  const info = storage.value;
+  if (info === null) return 'The host did not expose a storage payload.';
+  const used = info.usedBytes;
+  const budget = info.budgetBytes;
+  const free = info.freeBytes;
+  const reserve = info.reserveBytes;
+  if (used !== null && budget !== null && free !== null && reserve !== null && free < reserve) {
+    return `${volumeName.value} has ${formatBytes(free)} free, below the ${formatBytes(
+      reserve,
+    )} reserve. The budget is clamped to the ${formatBytes(
+      budget,
+    )} floor, so the pressure is volume-level — Lattice is ${formatBytes(
+      used,
+    )} and is not what filled the disk.`;
+  }
+  if (used !== null && budget !== null) {
+    return `Lattice uses ${formatBytes(used)} of the ${formatBytes(
+      budget,
+    )} headroom budget (${formatPercent(usedPercent.value)}).`;
+  }
+  return 'The host did not expose enough measurements to explain the budget.';
+});
+
+const classTotals = computed<{ safe: number | null; protected: number | null }>(() => {
+  const classes = storage.value?.classes ?? null;
+  if (classes === null) return { safe: null, protected: null };
+  const safe = [classes.logs, classes.backups, classes.audit]
+    .filter((bytes): bytes is number => bytes !== null)
+    .reduce((sum, bytes) => sum + bytes, 0);
+  const protectedBytes = [
+    classes.ledger,
+    classes.cas,
+    classes.hot,
+    classes.search,
+    classes.vector,
+    classes.readModels,
+  ]
+    .filter((bytes): bytes is number => bytes !== null)
+    .reduce((sum, bytes) => sum + bytes, 0);
+  return { safe, protected: protectedBytes };
+});
+
+
+
 interface ClassRow {
   key: StorageClassKey;
   label: string;
@@ -84,6 +237,15 @@ const classRows = computed<ClassRow[]>(() => {
       shareWidth: sharePercent === null ? 0 : Math.max(0, Math.min(100, sharePercent)),
     };
   });
+});
+
+const topClass = computed<ClassRow | null>(() => {
+  let best: ClassRow | null = null;
+  for (const row of classRows.value) {
+    if (row.bytes === null) continue;
+    if (best === null || (best.bytes ?? 0) < row.bytes) best = row;
+  }
+  return best;
 });
 
 function daysLabel(value: number | null): string {
@@ -158,12 +320,105 @@ function refresh(): void {
           >
             <div class="budget-fill" :style="{ width: `${barWidth}%` }"></div>
           </div>
+          <div v-if="reserveCoverage !== null" class="headroom">
+            <div class="headroom-head">
+              <span>volume headroom</span>
+              <span class="nai-numbers">
+                {{ bytesOrDash(storage.freeBytes) }} free / {{ bytesOrDash(storage.reserveBytes) }} reserve
+              </span>
+            </div>
+            <div
+              class="budget-track"
+              :class="`budget-track--${volumeTrack}`"
+              role="meter"
+              aria-label="Free space against the volume reserve"
+              aria-valuemin="0"
+              :aria-valuemax="storage.reserveBytes ?? undefined"
+              :aria-valuenow="storage.freeBytes ?? undefined"
+            >
+              <div class="budget-fill" :style="{ width: `${reserveCoverage}%` }"></div>
+            </div>
+          </div>
+          <p class="storage-explain">{{ explanation }}</p>
+          <p v-if="topClass" class="storage-note">
+            Largest class: {{ topClass.label }} · {{ bytesOrDash(topClass.bytes) }}
+            ({{ formatPercent(topClass.sharePercent) }}). Safe-prune classes total
+            {{ bytesOrDash(classTotals.safe) }}; ledger, CAS, hot, search, vector and read models
+            ({{ bytesOrDash(classTotals.protected) }}) are protected.
+          </p>
           <dl class="stat-grid">
             <div><dt>free</dt><dd class="nai-numbers">{{ bytesOrDash(storage.freeBytes) }}</dd></div>
             <div><dt>reserve</dt><dd class="nai-numbers">{{ bytesOrDash(storage.reserveBytes) }}</dd></div>
             <div class="path-field"><dt>root</dt><dd><NaiTickerText class="path-ticker" :value="storage.root" kind="path" copy /></dd></div>
             <div class="path-field"><dt>base</dt><dd><NaiTickerText class="path-ticker" :value="storage.base" kind="path" copy /></dd></div>
           </dl>
+        </section>
+
+        <section class="block">
+          <div class="block-head">
+            <h2>maintenance</h2>
+            <span class="panel-meta">safe classes only</span>
+          </div>
+          <p class="storage-explain">
+            Safe prune removes expired logs, backups and audit records only. Ledger, CAS, hot,
+            search, vector, read models and the maintenance lease are protected and never touched.
+            Superseded runtimes require the explicit maintenance CLI with a host stop.
+          </p>
+          <div class="maintenance-actions">
+            <button type="button" :disabled="maintenanceBusy" @click="runSafePrune('preview')">
+              PREVIEW SAFE PRUNE
+            </button>
+            <button
+              v-if="!maintenanceConfirm"
+              type="button"
+              :disabled="maintenanceBusy"
+              @click="runSafePrune('safe')"
+            >
+              RUN SAFE PRUNE
+            </button>
+            <button
+              v-else
+              type="button"
+              class="tone--warn"
+              :disabled="maintenanceBusy"
+              @click="runSafePrune('safe')"
+            >
+              CONFIRM SAFE PRUNE
+            </button>
+            <button
+              v-if="maintenanceConfirm"
+              type="button"
+              :disabled="maintenanceBusy"
+              @click="maintenanceConfirm = false"
+            >
+              CANCEL
+            </button>
+            <button type="button" :disabled="maintenanceBusy" @click="copyRuntimePruneCommand">
+              COPY RUNTIME PRUNE COMMAND
+            </button>
+          </div>
+          <p v-if="maintenanceError !== null" class="tone--bad" role="alert">
+            {{ maintenanceError }}
+          </p>
+          <p v-if="maintenanceNote !== null" class="tone--ok" role="status">
+            {{ maintenanceNote }}
+          </p>
+          <dl v-if="maintenanceResult !== null" class="stat-grid">
+            <div><dt>mode</dt><dd>{{ maintenanceResult.dryRun ? 'preview' : 'applied' }}</dd></div>
+            <div><dt>items</dt><dd class="nai-numbers">{{ maintenanceResult.report.items }}</dd></div>
+            <div>
+              <dt>freed</dt>
+              <dd class="nai-numbers">{{ bytesOrDash(maintenanceResult.report.bytesFreed) }}</dd>
+            </div>
+            <div>
+              <dt>audit</dt>
+              <dd>{{ maintenanceResult.report.auditAppended ? 'recorded' : 'not written' }}</dd>
+            </div>
+          </dl>
+          <p v-if="maintenanceResult !== null && maintenanceResult.report.items === 0" class="honest-gap">
+            The shared safe policy found nothing eligible. A zero-item run is a real result; it does
+            not mean the protected ledger or hot store were pruned.
+          </p>
         </section>
 
         <section class="block">
@@ -211,7 +466,9 @@ function refresh(): void {
 
         <section class="block">
           <h2>last prune</h2>
-          <p v-if="storage.lastPrune === null" class="honest-gap">No prune audit record exists.</p>
+          <p v-if="storage.lastPrune === null" class="honest-gap">
+            No prune audit record exists — the host has no measured last-prune evidence yet.
+          </p>
           <dl v-else class="stat-grid">
             <div><dt>ran</dt><dd class="nai-numbers">{{ formatDateTime(storage.lastPrune.runUnixMs) }}</dd></div>
             <div><dt>freed</dt><dd class="nai-numbers">{{ bytesOrDash(storage.lastPrune.bytesFreed) }}</dd></div>
@@ -440,6 +697,55 @@ button:disabled {
 
 .budget-track--unknown .budget-fill {
   background: var(--nai-dim);
+}
+
+.headroom {
+  margin-top: var(--nai-space-4);
+}
+
+.headroom-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--nai-space-3);
+  margin-bottom: var(--nai-space-2);
+  color: var(--nai-dim);
+  font-size: 9px;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+
+.headroom-head span:last-child {
+  color: var(--nai-fg-soft);
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.storage-explain {
+  margin: var(--nai-space-4) 0 0;
+  padding-left: var(--nai-space-3);
+  border-left: 2px solid var(--nai-line-strong);
+  color: var(--nai-fg-soft);
+  font-size: 10px;
+  line-height: 1.55;
+}
+
+.storage-note {
+  margin: var(--nai-space-2) 0 0;
+  color: var(--nai-dim);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.maintenance-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--nai-space-2);
+  margin-top: var(--nai-space-3);
+}
+
+.maintenance-actions button {
+  min-height: 24px;
 }
 
 .stat-grid {

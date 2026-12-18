@@ -249,9 +249,10 @@ impl DurableGraphProjection {
             .write()
             .unwrap_or_else(|error| error.into_inner());
         inner.state = state.to_string();
-        if error.is_some() {
-            inner.last_error = error;
-        }
+        // A healthy transition without an error must clear the previous one.
+        // Keeping it sticky made a recovered disk-full incident look live
+        // forever in `checkpoint_json`, long after SurrealKV reported recovery.
+        inner.last_error = error;
     }
 
     pub fn checkpoint_json(&self) -> serde_json::Value {

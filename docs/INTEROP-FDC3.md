@@ -129,18 +129,46 @@ unbuilt) adds the same-origin endpoints the gateway needs:
 | Endpoint | Purpose |
 |---|---|
 | `GET /lattice/api/interop/directory` | server-side fetch, validation and bounded cache of the FINOS App Directory; the dashboard keeps `connect-src 'self'` |
-| `GET /lattice/api/interop/policy` | approved origins, provider identity and version |
+| `GET /lattice/api/interop/policy` | approved origins, the same-origin preview route, provider identity and version |
+| `GET /lattice/api/interop/preview?appId=...` | script-free same-origin preview document for exactly one validated directory record; its own CSP frames only that record's exact origin |
 | `POST /lattice/api/interop/evidence` | bounded interop evidence into `observability.log.v1` |
 
-`lattice_assets.rs` now emits `frame-src 'self' https://fdc3.finos.org` — one
-explicit origin, not blanket `https:`. These are source edits; the production
-host still serves the old policy until the CTO authorizes a build/deploy.
+`lattice_assets.rs` emits `frame-src 'self'` by default. Only when the runtime
+capability policy authorizes remote applications does it add exactly
+`https://fdc3.finos.org`; never blanket `https:`. Display-only records do not
+widen this directive: the dashboard frames the same-origin preview document, and
+that document's own CSP frames exactly one directory origin. The policy endpoint
+is the authority for the effective origins.
+
+### Capability policy (0.1.13)
+
+The ordinary host compiles FINOS remote support in but keeps it disabled by an
+explicit, fail-closed policy:
+
+- default profile `restricted` (no policy) → `remoteApplicationsEnabled=false`,
+  `frame-src 'self'`, preview 403;
+- `standalone` and `nai-os` profiles are independent and must match the policy
+  `profile`;
+- remote enablement requires `securityBoundary.qualified=true`, a boundary
+  reference, and a non-empty, unexpired operator/CTO authorization;
+- `NAI_LATTICE_REMOTE_APPS` is veto-only; `1` cannot enable by itself;
+- policy path: `NAI_LATTICE_CAPABILITY_POLICY` or
+  `%LOCALAPPDATA%\NAI\Lattice\capability-policy.json`;
+- schema: `nai.lattice.capability-policy.v1` (see
+  `dist/0.1.13/policy/`).
+
+The `nai-os` profile stays unqualified until NAI OS completes its native
+security-boundary acceptance.
 
 Verification: `tests/fdc3-web-gateway.test.ts` covers handshake, identity
 rejection, user channels, bidirectional contexts, `ViewChart` resolution with a
 result context, and stale-instance rejection/revocation with fake frames.
 `tests/interop-evidence.test.ts` covers redaction, batching, retry order, queue
-bounds and fetch-disabled behavior. Neither is a real WebView2 handshake or an
+bounds and fetch-disabled behavior. For the display-only path,
+`lattice_interop::tests` covers the exact-origin preview CSP and rejection of
+unknown, non-web, insecure, credentialed and private records;
+`tests/interop-directory.test.ts` covers the `previewUrl` policy field and the
+persisted `previewPath` validation. Neither is a real WebView2 handshake or an
 official conformance run; see `qa/fdc3/conformance-plan.md`.
 
 ## 2b. Workspace application lifecycle (Dockview)
@@ -290,16 +318,41 @@ Findings:
 - returns `source: 'live' | 'cached'` and warnings; on failure it serves the
   last snapshot only as `cached`, or throws when no snapshot exists.
 
+**Display-only preview without widening the shell CSP.** The host policy
+advertises `previewUrl` (`/lattice/api/interop/preview`). The dashboard persists
+that path with a display-only remote descriptor and frames
+`/lattice/api/interop/preview?appId=<directory-app-id>` instead of the remote
+URL. The host:
+
+- looks the app id up in the last validated FINOS directory snapshot; the remote
+  URL comes from the directory record, never from the request;
+- re-validates the record's HTTPS URL and rejects credentials, loopback,
+  private, link-local, `.local`, non-web and unknown records;
+- serves a script-free document whose CSP is
+  `default-src 'none'; frame-src <exact origin>; frame-ancestors 'self'` and
+  whose only content is one sandboxed iframe;
+- never proxies the remote content: the browser loads it directly from its own
+  origin. The preview gets no FDC3 messaging, no NAI SDK and no relay;
+- keeps the sandbox to `allow-scripts allow-same-origin allow-forms`, so
+  popups, top-navigation and downloads remain blocked. An app that needs those
+  flows will not complete them in display-only mode.
+
+The route is not an open frame proxy: a request can name a directory `appId`,
+not a URL. An origin outside the directory cannot be framed through it.
+
 **Production CSP and directory (source resolved, activation pending).** The
 gateway needs a same-origin directory and a frame capability. Both are
 implemented in host source:
 
 - `GET /lattice/api/interop/directory` performs the FINOS fetch server-side with
-  validation and a bounded cache, so the dashboard keeps `connect-src 'self'`;
-- `GET /lattice/api/interop/policy` is the authority for approved origins,
-  provider identity and version;
-- `lattice_assets.rs` emits `frame-src 'self' https://fdc3.finos.org` for the
-  approved Workbench and conformance origin, not blanket `https:`.
+  validation and a bounded cache, so the dashboard keeps `connect-src 'self'`.
+  A conditional `304 Not Modified` is classified before the body is read and
+  refreshes the cached timestamp; it is not treated as an empty JSON payload;
+- `GET /lattice/api/interop/policy` is the authority for approved origins, the
+  `previewUrl` sandbox route, provider identity and version;
+- `lattice_assets.rs` emits `frame-src 'self'` by default; an authorized
+  capability policy adds exactly `https://fdc3.finos.org`, never blanket
+  `https:`. See “Capability policy (0.1.13)” above.
 
 This removes the earlier hard blocker **in source**. The production host binary
 still serves the old policy until a build/deploy is authorized; nothing in this
@@ -316,10 +369,17 @@ delta changed a running process. The iframe remains
 - directory discovery with explicit `REFRESH` and live/cached provenance;
 - a confirmation dialog showing the exact origin, the third-party warning and
   the Sail-injection warning; the confirm button is focused and Escape cancels;
-- `PREVIEW` opens a persisted Dockview `remote-app` panel;
+- `PREVIEW` opens a persisted Dockview `remote-app` panel. When the host policy
+  provides `previewUrl`, the panel frames the host's script-free preview
+  document for that directory `appId`; otherwise it falls back to the direct
+  remote frame, which only works when the origin is already in `frame-src`;
 - `VIA AGENT` calls the external Desktop Agent's `open(appId)` only; it does
   not inject anything into the app;
-- external user channel list/join/leave when the agent supports it.
+- external user channel list/join/leave when the agent supports it;
+- a missing external agent is a normal state: the panel shows `NOT CONNECTED`,
+  explains that the built-in Lattice gateway remains active for host-approved
+  apps, and offers `DETECT AGAIN`. A standard FDC3 `AgentNotFound` discovery
+  result is not surfaced as an error.
 
 The remote frame policy is enforced at directory normalization, at persisted
 descriptor validation (HTTPS, credentials, private hosts, origin consistency)

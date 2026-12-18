@@ -5,13 +5,18 @@ import {
   DEFAULT_WATCHLIST,
   DemoMarketProvider,
   HttpMarketProvider,
+  SignalMarketProvider,
   createMarketProvider,
   loadMarketProviderConfig,
   saveMarketProviderConfig,
   validateProviderBaseUrl,
   type MarketProviderConfig,
 } from '../src/markets/provider';
-import { MarketsStore, MARKET_WATCHLIST_STORAGE_KEY } from '../src/markets/store';
+import {
+  MarketsStore,
+  MARKET_WATCHLIST_STORAGE_KEY,
+  MARKET_SELECTED_STORAGE_KEY,
+} from '../src/markets/store';
 
 const FIXED_MS = Date.UTC(2026, 10, 26);
 
@@ -67,6 +72,19 @@ describe('market providers', () => {
     expect(news.items).toHaveLength(3);
     expect(news.items[0]?.title).toContain('Demo');
     expect(news.items[0]?.meta.provenance).toBe('demo');
+  });
+
+  it('keeps every candle range and the watchlist quote on one last price', async () => {
+    const provider = new DemoMarketProvider({ now: () => FIXED_MS });
+    const quotes = await provider.quotes(['AAPL']);
+    const price = quotes.quotes[0]?.price;
+    expect(price).toBeTypeOf('number');
+    for (const range of ['1M', '3M', '6M', '1Y'] as const) {
+      const result = await provider.candles('AAPL', range);
+      expect(result.candles.at(-1)?.c).toBe(price);
+    }
+    const profile = await provider.profile('AAPL');
+    expect(profile.profile?.marketCap).toBe(Math.round((price ?? 0) * 1_000_000_000));
   });
 
   it('validates provider base URLs and config persistence', () => {
@@ -212,6 +230,43 @@ describe('MarketsStore linked instrument context', () => {
     expect(store.selectedName.value).toBe('NVIDIA');
   });
 
+  it('seeds an empty hub from the restored selection and respects an existing context', () => {
+    const journal = new InteropJournal();
+    const hub = new LatticeInteropHub({
+      journal,
+      now: () => new Date(FIXED_MS),
+      traceIdFactory: () => 'seed-trace',
+    });
+    const store = new MarketsStore({
+      storage: new MemoryStorage(),
+      provider: new DemoMarketProvider({ now: () => FIXED_MS }),
+    });
+    store.attach(hub);
+    expect(hub.getCurrentContext('fdc3.instrument')).toMatchObject({
+      type: 'fdc3.instrument',
+      id: { ticker: store.selected.value },
+    });
+
+    const existingHub = new LatticeInteropHub({
+      journal,
+      now: () => new Date(FIXED_MS),
+      traceIdFactory: () => 'existing-trace',
+    });
+    existingHub.broadcast(
+      { type: 'fdc3.instrument', id: { ticker: 'TSLA' }, name: 'Tesla' },
+      { origin: 'shell', source: { appId: 'external.test' } },
+    );
+    const existingStore = new MarketsStore({
+      storage: new MemoryStorage(),
+      provider: new DemoMarketProvider({ now: () => FIXED_MS }),
+    });
+    existingStore.attach(existingHub);
+    expect(existingStore.selected.value).toBe('TSLA');
+    expect(existingHub.getCurrentContext('fdc3.instrument')).toMatchObject({
+      id: { ticker: 'TSLA' },
+    });
+  });
+
   it('persists the watchlist and rejects invalid provider configuration without silent fallback', async () => {
     const storage = new MemoryStorage();
     const store = new MarketsStore({
@@ -236,5 +291,75 @@ describe('MarketsStore linked instrument context', () => {
 
     const demo: MarketProviderConfig = { mode: 'demo' };
     expect(store.setProviderConfig(demo)).toEqual({ ok: true });
+  });
+
+  it('persists selected instrument across store re-instantiation', () => {
+    const storage = new MemoryStorage();
+    const store1 = new MarketsStore({
+      storage,
+      provider: new DemoMarketProvider({ now: () => FIXED_MS }),
+    });
+    expect(store1.selected.value).toBe(DEFAULT_WATCHLIST[0]);
+
+    // User selects NVDA
+    expect(store1.select('NVDA')).toBe(true);
+    expect(store1.selected.value).toBe('NVDA');
+    expect(storage.getItem(MARKET_SELECTED_STORAGE_KEY)).toBe('NVDA');
+
+    // Reopen window / re-instantiate store
+    const store2 = new MarketsStore({
+      storage,
+      provider: new DemoMarketProvider({ now: () => FIXED_MS }),
+    });
+    expect(store2.selected.value).toBe('NVDA');
+    expect(store2.instrumentContext()).toMatchObject({
+      id: { ticker: 'NVDA' },
+    });
+  });
+
+  it('includes AI companies in default watchlist and rich profiles', async () => {
+    expect(DEFAULT_WATCHLIST).toContain('OPENAI');
+    expect(DEFAULT_WATCHLIST).toContain('PERPLEXITY');
+    expect(DEFAULT_WATCHLIST).toContain('GOOGL');
+    expect(DEFAULT_WATCHLIST).toContain('PLTR');
+    expect(DEFAULT_WATCHLIST).toContain('NVDA');
+
+    const provider = new DemoMarketProvider({ now: () => FIXED_MS });
+    const openai = await provider.profile('OPENAI');
+    expect(openai.profile?.name).toBe('OpenAI (Private)');
+    expect(openai.profile?.sector).toBe('Artificial Intelligence');
+    expect(openai.profile?.exchange).toBe('PRIVATE');
+
+    const perplexity = await provider.profile('PERPLEXITY');
+    expect(perplexity.profile?.name).toBe('Perplexity AI (Private)');
+    expect(perplexity.profile?.sector).toBe('Artificial Intelligence');
+    expect(perplexity.profile?.exchange).toBe('PRIVATE');
+
+    const google = await provider.profile('GOOGL');
+    expect(google.profile?.name).toContain('Alphabet');
+    expect(google.profile?.sector).toBe('Technology');
+
+    const quotes = await provider.quotes(['OPENAI', 'PERPLEXITY', 'GOOGL', 'NVDA']);
+    expect(quotes.quotes.length).toBe(4);
+    for (const q of quotes.quotes) {
+      expect(q.price).toBeGreaterThan(0);
+    }
+  });
+
+  it('creates and runs SignalMarketProvider with graceful demo fallback', async () => {
+    const signalProvider = createMarketProvider({ mode: 'signal' }, { now: () => FIXED_MS });
+    expect(signalProvider).toBeInstanceOf(SignalMarketProvider);
+    expect(signalProvider.id).toBe('signal');
+
+    const quotes = await signalProvider.quotes(['NVDA', 'OPENAI']);
+    expect(quotes.quotes.length).toBe(2);
+    expect(quotes.quotes[0]?.symbol).toBe('NVDA');
+    expect(quotes.quotes[1]?.symbol).toBe('OPENAI');
+
+    const profile = await signalProvider.profile('OPENAI');
+    expect(profile.profile?.name).toBe('OpenAI (Private)');
+
+    const status = await signalProvider.status();
+    expect(status.provider).toBe('NAI SIGNAL');
   });
 });

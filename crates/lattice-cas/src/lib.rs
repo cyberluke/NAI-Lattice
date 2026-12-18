@@ -20,6 +20,10 @@ use std::path::PathBuf;
 pub use crate::manifest::ManifestStore;
 pub use crate::object::ObjectStore;
 pub use crate::report::{cas_report, CasReport, CorruptIndexEntry, CAS_REPORT_SCHEMA};
+pub use nai_lattice_guard::{
+    is_nlse_blob, nlse_logical_len, nlse_open, nlse_seal, CasSealer, GuardError, NlseCipher,
+    NLSE_MAGIC,
+};
 
 /// Error raised by the CAS.
 #[derive(Debug, thiserror::Error)]
@@ -34,6 +38,8 @@ pub enum CasError {
     NotFound(String),
     #[error("range out of bounds: start {start}, end {end}, size {size}")]
     RangeOutOfBounds { start: u64, end: u64, size: u64 },
+    #[error("sealed cas guard: {0}")]
+    Sealed(#[from] nai_lattice_guard::GuardError),
 }
 
 /// A fully opened artifact: its manifest plus access to the owned bytes.

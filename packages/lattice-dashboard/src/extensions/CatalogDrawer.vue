@@ -10,6 +10,7 @@
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { APP_CONTEXT_KEY } from '../app-context';
 import type { CatalogModule, ExtensionModuleDescriptor } from './catalog';
+import { compareSemver } from './manifest';
 import ModuleConfigForm from './ModuleConfigForm.vue';
 import { LATTICE_VERSION } from '../version';
 import { appearanceController } from '../theme/appearance';
@@ -86,10 +87,59 @@ function matches(module: CatalogModule): boolean {
 
 const builtins = computed(() => catalog.builtins.value.filter(matches));
 const extensions = computed(() => catalog.extensions.value.filter(matches));
-const installedCount = computed(() => catalog.extensions.value.length);
-const loadableCount = computed(
-  () => catalog.extensions.value.filter((module) => module.loadable).length,
+const installedCount = computed(
+  () => new Set(catalog.extensions.value.map((module) => module.id)).size,
 );
+const loadableCount = computed(() => {
+  const ids = new Set<string>();
+  for (const module of catalog.extensions.value) {
+    if (module.loadable) ids.add(module.id);
+  }
+  return ids.size;
+});
+
+const catalogView = ref<'latest' | 'archive'>('latest');
+
+/**
+ * The catalog is a versioned store, not a version list. Show one row per
+ * module by default (newest loadable, then newest) and keep every older
+ * package in the archive tab for rollback/audit.
+ */
+const latestExtensions = computed(() => {
+  const byId = new Map<string, ExtensionModuleDescriptor>();
+  for (const module of extensions.value) {
+    const current = byId.get(module.id);
+    if (current === undefined) {
+      byId.set(module.id, module);
+      continue;
+    }
+    const betterLoadable = module.loadable && !current.loadable;
+    const newer = compareSemver(module.version, current.version) > 0;
+    if (betterLoadable || (module.loadable === current.loadable && newer)) {
+      byId.set(module.id, module);
+    }
+  }
+  return [...byId.values()];
+});
+
+const latestKeys = computed(() => new Set(latestExtensions.value.map((module) => module.key)));
+const archivedExtensions = computed(() =>
+  extensions.value
+    .filter((module) => !latestKeys.value.has(module.key))
+    .slice()
+    .sort((left, right) =>
+      left.id === right.id
+        ? compareSemver(right.version, left.version)
+        : left.id.localeCompare(right.id),
+    ),
+);
+const visibleExtensions = computed(() =>
+  catalogView.value === 'latest' ? latestExtensions.value : archivedExtensions.value,
+);
+
+watch(query, () => {
+  catalogView.value = 'latest';
+});
 
 const stateLabel = computed(() => {
   switch (catalog.catalogState.value) {
@@ -181,14 +231,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
         <section class="catalog-drawer" role="dialog" aria-modal="true" aria-label="Module catalog">
       <header class="catalog-header">
         <div class="catalog-title">
-          <span class="catalog-kicker">SAIGON WORKSPACE COMPOSITION</span>
+          <span class="catalog-kicker">WORKSPACE COMPOSITION</span>
           <strong>MODULE CATALOG</strong>
           <span>{{ loadableCount }}/{{ installedCount }} installed extensions loadable · Lattice {{ LATTICE_VERSION }}</span>
         </div>
         <div class="catalog-header-actions">
           <span class="catalog-state" :class="`catalog-state--${stateLabel === 'READY' ? 'ok' : 'muted'}`">{{ stateLabel }}</span>
-          <button type="button" @click="catalog.refresh()">REFRESH</button>
-          <button type="button" aria-label="Close module catalog" @click="close">CLOSE</button>
+          <button type="button" class="catalog-ctl catalog-ctl--secondary" @click="catalog.refresh()">REFRESH</button>
+          <button type="button" class="catalog-ctl catalog-ctl--ghost" aria-label="Close module catalog" @click="close">CLOSE</button>
         </div>
       </header>
 
@@ -247,7 +297,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
               </div>
             </div>
             <div class="catalog-row-actions">
-              <button type="button" @click="addModule(module)">OPEN</button>
+              <button type="button" class="catalog-ctl catalog-ctl--primary" @click="addModule(module)">OPEN</button>
               <span class="catalog-managed">DRAG OR OPEN</span>
             </div>
           </article>
@@ -255,11 +305,36 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
 
         <section class="catalog-section">
           <h3>INSTALLED EXTENSIONS</h3>
-          <p v-if="extensions.length === 0" class="catalog-empty">
-            {{ catalog.rootState.value === 'missing' ? 'No packages installed.' : 'No installed package matches the search.' }}
+          <div class="catalog-view-tabs" role="tablist" aria-label="Extension version view">
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="catalogView === 'latest'"
+              @click="catalogView = 'latest'"
+            >
+              LATEST <span>{{ latestExtensions.length }}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="catalogView === 'archive'"
+              :disabled="archivedExtensions.length === 0"
+              @click="catalogView = 'archive'"
+            >
+              ARCHIVE <span>{{ archivedExtensions.length }}</span>
+            </button>
+          </div>
+          <p v-if="visibleExtensions.length === 0" class="catalog-empty">
+            {{
+              catalogView === 'archive'
+                ? 'No older package versions are retained for this search.'
+                : catalog.rootState.value === 'missing'
+                  ? 'No packages installed.'
+                  : 'No installed package matches the search.'
+            }}
           </p>
           <article
-            v-for="module in extensions"
+            v-for="module in visibleExtensions"
             :key="module.key"
             class="catalog-row"
             :class="{ 'catalog-row--blocked': !module.loadable }"
@@ -339,20 +414,21 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
               </p>
             </div>
             <div class="catalog-row-actions">
-              <button type="button" :disabled="!module.loadable" @click="addModule(module)">ADD TO WORKSPACE</button>
-              <button type="button" :disabled="!module.loadable" @click="addModule(module)">DUPLICATE</button>
+              <button type="button" class="catalog-ctl catalog-ctl--primary" :disabled="!module.loadable" @click="addModule(module)">ADD TO WORKSPACE</button>
+              <button type="button" class="catalog-ctl catalog-ctl--secondary" :disabled="!module.loadable" @click="addModule(module)">DUPLICATE</button>
               <button
                 v-if="module.loadable && !module.active"
                 type="button"
+                class="catalog-ctl catalog-ctl--secondary"
                 :title="`Make ${module.id} ${module.version} the active version for new panels and FDC3 intents`"
                 @click="setActive(module)"
               >
                 SET ACTIVE
               </button>
-              <button v-if="module.manifest?.config" type="button" @click="toggleConfig(module)">
+              <button v-if="module.manifest?.config" type="button" class="catalog-ctl catalog-ctl--secondary" @click="toggleConfig(module)">
                 {{ configuring === module.key ? 'HIDE CONFIG' : 'CONFIGURE' }}
               </button>
-              <button type="button" @click="toggleEnabled(module)">
+              <button type="button" class="catalog-ctl catalog-ctl--ghost" @click="toggleEnabled(module)">
                 {{ module.enabled ? 'DISABLE' : 'ENABLE' }}
               </button>
               <span class="catalog-managed" title="Package files are owned by the installer">
@@ -389,14 +465,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
   flex-direction: column;
   width: min(780px, 92vw);
   height: 100%;
-  border-left: 1px solid color-mix(in srgb, var(--nai-module-beehive) 46%, var(--nai-line-strong));
-  border-top: 2px solid var(--nai-module-beehive);
+  border-left: 1px solid color-mix(in srgb, var(--nai-module-hive) 46%, var(--nai-line-strong));
+  border-top: 2px solid var(--nai-module-hive);
   background: var(--nai-panel);
   box-shadow: var(--nai-shadow);
 }
 
 .catalog-kicker {
-  color: var(--nai-module-beehive);
+  color: var(--nai-module-hive);
   font-family: var(--nai-font-mono);
   font-size: 8px;
   letter-spacing: 1.1px;
@@ -419,7 +495,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
 }
 
 .catalog-title strong {
-  color: var(--nai-module-beehive);
+  color: var(--nai-module-hive);
   font-family: var(--nai-font-ui);
   font-size: var(--nai-font-size-sm);
   letter-spacing: 0.8px;
@@ -466,8 +542,49 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
   color: var(--nai-accent);
 }
 
+.catalog-header-actions .catalog-ctl--secondary {
+  border-color: var(--nai-line-strong);
+  color: var(--nai-fg);
+}
+
+.catalog-header-actions button.catalog-ctl--secondary:hover,
+.catalog-row-actions .catalog-ctl--secondary:hover:not(:disabled) {
+  border-color: var(--catalog-accent, var(--nai-accent));
+  color: var(--catalog-accent, var(--nai-accent));
+}
+
+.catalog-header-actions .catalog-ctl--ghost {
+  border-color: transparent;
+  color: var(--nai-muted);
+}
+
+.catalog-header-actions button.catalog-ctl--ghost:hover,
+.catalog-row-actions .catalog-ctl--ghost:hover:not(:disabled) {
+  border-color: var(--nai-line-strong);
+  color: var(--nai-fg);
+}
+
+/* The row action is the primary intent; a drawer close must never compete. */
+.catalog-row-actions .catalog-ctl--primary {
+  border-color: var(--catalog-accent, var(--nai-accent));
+  background: var(--catalog-accent, var(--nai-accent));
+  color: var(--nai-bg);
+  font-weight: 700;
+  letter-spacing: 0.6px;
+  box-shadow: 0 0 0 1px
+    color-mix(in srgb, var(--catalog-accent, var(--nai-accent)) 45%, transparent);
+}
+
+.catalog-row-actions .catalog-ctl--primary:hover:not(:disabled) {
+  border-color: var(--catalog-accent, var(--nai-accent));
+  background: var(--catalog-accent, var(--nai-accent));
+  color: var(--nai-bg);
+  filter: brightness(1.12);
+}
+
 .catalog-row-actions button:disabled {
   opacity: 0.35;
+  filter: none;
 }
 
 .catalog-toolbar {
@@ -554,6 +671,48 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
   margin: 0;
   color: var(--nai-muted);
   font-size: var(--nai-font-size-xs);
+}
+
+.catalog-view-tabs {
+  display: inline-flex;
+  gap: 2px;
+  margin-bottom: var(--nai-space-3);
+  border: 1px solid var(--nai-line);
+  border-radius: var(--nai-tab-radius, 2px);
+  overflow: hidden;
+}
+
+.catalog-view-tabs button {
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-right: 1px solid var(--nai-line);
+  background: transparent;
+  color: var(--nai-muted);
+  font-family: var(--nai-font-mono);
+  font-size: 9px;
+  letter-spacing: 0.5px;
+  cursor: pointer;
+}
+
+.catalog-view-tabs button:last-child {
+  border-right: 0;
+}
+
+.catalog-view-tabs button:hover:not(:disabled) {
+  color: var(--nai-fg);
+  background: var(--nai-hover);
+}
+
+.catalog-view-tabs button[aria-selected='true'] {
+  background: var(--catalog-accent, var(--nai-accent));
+  color: var(--nai-bg);
+  font-weight: 700;
+}
+
+.catalog-view-tabs button:disabled {
+  opacity: 0.35;
+  cursor: default;
 }
 
 .catalog-row {

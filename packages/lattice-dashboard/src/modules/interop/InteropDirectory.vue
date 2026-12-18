@@ -11,6 +11,7 @@ import {
 import { currentDashboardOrigin, validateRemoteAppUrl } from '../../interop/remote-url';
 import {
   EMPTY_INTEROP_POLICY,
+  hostPreviewAvailable,
   isOriginApproved,
   isOriginFrameable,
   InteropPolicyClient,
@@ -35,6 +36,7 @@ const policy = ref<InteropHostPolicy>(EMPTY_INTEROP_POLICY);
 const confirmButton = ref<HTMLButtonElement | null>(null);
 const channelError = ref<string | null>(null);
 const channelsLoading = ref(false);
+const detectingAgent = ref(false);
 
 const directory =
   appContext.finosDirectory ??
@@ -53,14 +55,16 @@ const sourceLabel = computed(() => {
   if (snapshot.value === null) return 'NO SNAPSHOT';
   return snapshot.value.source === 'live' ? 'LIVE DIRECTORY' : 'CACHED DIRECTORY';
 });
-const sourceTime = computed(() => {
-  if (snapshot.value === null) return '';
+function formatStamp(value: string | null): string {
+  if (value === null) return 'unknown';
   try {
-    return new Date(snapshot.value.fetchedAt).toLocaleString();
+    return new Date(value).toLocaleString();
   } catch {
-    return snapshot.value.fetchedAt;
+    return value;
   }
-});
+}
+const sourceTime = computed(() => formatStamp(snapshot.value?.revalidatedAt ?? null));
+const contentTime = computed(() => formatStamp(snapshot.value?.contentUpdatedAt ?? null));
 const channelModeLabel = computed(() => {
   if (channelMode.value === 'app') return 'app channel nai.lattice';
   if (channelMode.value === 'default') return 'default agent channel';
@@ -71,6 +75,60 @@ const policyLabel = computed(() =>
   policy.value.available ? 'HOST POLICY LIVE' : 'HOST POLICY EMPTY',
 );
 const policyReason = computed(() => (policy.value.available ? null : policy.value.reason));
+const remoteAppsEnabled = computed(
+  () => policy.value.available && policy.value.remoteApplicationsEnabled,
+);
+const localGatewayReady = computed(() => appContext.fdc3Gateway !== undefined);
+const externalReason = computed(() => appContext.interop.reason.value);
+const reasonLabel = computed(() => {
+  switch (externalReason.value) {
+    case 'not-found':
+      return 'not installed';
+    case 'discovery-timeout':
+      return 'discovery timed out';
+    case 'incompatible-protocol':
+      return 'incompatible protocol';
+    case 'permission-denied':
+      return 'permission denied';
+    case 'connection-failure':
+      return 'connection failed';
+    case 'listener-failure':
+      return 'listener registration failed';
+    case 'disconnected':
+      return 'disconnected';
+    default:
+      return null;
+  }
+});
+const externalStatusLabel = computed(() => {
+  if (status.value === 'ready') return agentName.value ?? 'CONNECTED';
+  if (status.value === 'initializing') return 'DETECTING';
+  switch (externalReason.value) {
+    case 'discovery-timeout':
+      return 'TIMEOUT';
+    case 'incompatible-protocol':
+      return 'INCOMPATIBLE';
+    case 'permission-denied':
+      return 'PERMISSION DENIED';
+    case 'connection-failure':
+      return 'CONNECTION FAILED';
+    case 'listener-failure':
+      return 'BIND FAILED';
+    case 'disconnected':
+      return 'DISCONNECTED';
+    case 'not-found':
+      return 'NOT CONNECTED';
+    default:
+      return status.value === 'error' ? 'ERROR' : 'NOT CONNECTED';
+  }
+});
+const externalAgentHint = computed(() => {
+  const suffix = reasonLabel.value !== null ? ` (${reasonLabel.value})` : '';
+  if (!adapterReady.value) {
+    return `No external Desktop Agent is connected${suffix}. The built-in Lattice gateway remains the Desktop Agent for host-approved FDC3 apps.`;
+  }
+  return `External agent connected. ${channelModeLabel.value} · local channel nai.lattice`;
+});
 
 function isApproved(app: FinosRemoteApp): boolean {
   return isOriginApproved(policy.value, app.origin);
@@ -80,10 +138,29 @@ function isFrameable(app: FinosRemoteApp): boolean {
   return isOriginFrameable(policy.value, app.origin);
 }
 
+/** Any valid directory record is previewable when the host serves the shim. */
+function isPreviewable(app: FinosRemoteApp): boolean {
+  if (!app.available) return false;
+  return isFrameable(app) || hostPreviewAvailable(policy.value);
+}
+
 function profileLabel(app: FinosRemoteApp): string {
+  if (!remoteAppsEnabled.value) return 'REMOTE DISABLED';
   if (isApproved(app)) return 'FDC3 APPROVED';
-  if (isFrameable(app)) return 'DISPLAY ONLY';
+  if (isPreviewable(app)) return 'DISPLAY ONLY';
   return 'HOST BLOCKED';
+}
+
+function previewTitle(app: FinosRemoteApp): string {
+  if (!remoteAppsEnabled.value) {
+    return 'Remote application embedding is disabled by the local capability policy; local dashboard, telemetry and historical investigations remain available';
+  }
+  if (!app.available) return app.unavailableReason ?? 'not launchable';
+  if (isFrameable(app)) return `Display-only preview of ${app.title}`;
+  if (hostPreviewAvailable(policy.value)) {
+    return `Display-only preview of ${app.title} through the host sandbox`;
+  }
+  return 'This origin is not in the host frame-src allowlist and the host preview is unavailable';
 }
 
 async function load(force = false): Promise<void> {
@@ -134,7 +211,7 @@ async function leaveChannel(): Promise<void> {
 }
 
 function requestPreview(app: FinosRemoteApp): void {
-  if (!app.available || !isFrameable(app)) return;
+  if (!isPreviewable(app)) return;
   pending.value = app;
   pendingMode.value = 'preview';
   launchError.value = null;
@@ -143,6 +220,10 @@ function requestPreview(app: FinosRemoteApp): void {
 }
 
 function requestFdc3(app: FinosRemoteApp): void {
+  if (!remoteAppsEnabled.value) {
+    launchError.value = 'remote application embedding is disabled by the local capability policy';
+    return;
+  }
   if (!app.available || !isApproved(app) || appContext.fdc3Gateway === undefined) return;
   pending.value = app;
   pendingMode.value = 'fdc3';
@@ -158,6 +239,11 @@ function cancelPreview(): void {
 async function confirmPreview(): Promise<void> {
   const app = pending.value;
   if (app === null) return;
+  if (!remoteAppsEnabled.value) {
+    launchError.value = 'remote application embedding is disabled by the local capability policy';
+    pending.value = null;
+    return;
+  }
   const checked = validateRemoteAppUrl(app.url, {
     dashboardOrigin: currentDashboardOrigin(),
   });
@@ -188,6 +274,9 @@ async function confirmPreview(): Promise<void> {
       );
       launchInfo.value = `opened ${app.title} as an approved FDC3 application`;
     } else {
+      const previewPath = hostPreviewAvailable(policy.value)
+        ? (policy.value.previewUrl ?? undefined)
+        : undefined;
       await appContext.interopHub.openApp(
         'nai.lattice.remote-app',
         {
@@ -196,13 +285,17 @@ async function confirmPreview(): Promise<void> {
           title: app.title,
           url: checked.url.toString(),
           origin: checked.origin,
+          ...(previewPath !== undefined ? { previewPath } : {}),
         },
         {
           broadcast: false,
           source: { appId: 'nai.lattice.interop-directory' },
         },
       );
-      launchInfo.value = `opened ${app.title} in a display-only sandbox`;
+      launchInfo.value =
+        previewPath !== undefined
+          ? `opened ${app.title} in the host sandbox preview`
+          : `opened ${app.title} in a display-only sandbox`;
     }
   } catch (error) {
     launchError.value = error instanceof Error ? error.message : 'remote app could not be opened';
@@ -212,6 +305,10 @@ async function confirmPreview(): Promise<void> {
 }
 
 async function launchViaAgent(app: FinosRemoteApp): Promise<void> {
+  if (!remoteAppsEnabled.value) {
+    launchError.value = 'remote application embedding is disabled by the local capability policy';
+    return;
+  }
   launchError.value = null;
   launchInfo.value = null;
   const opened = await appContext.interop.openApp(app.appId);
@@ -225,8 +322,19 @@ async function launchViaAgent(app: FinosRemoteApp): Promise<void> {
 
 function apiLabel(app: FinosRemoteApp): string {
   return app.sailInjectApi === null
-    ? 'STANDARD · UNVERIFIED'
+    ? 'STANDARD getAgent()'
     : `SAIL INJECT ${app.sailInjectApi}`;
+}
+
+async function detectAgent(): Promise<void> {
+  if (detectingAgent.value || adapterReady.value) return;
+  detectingAgent.value = true;
+  try {
+    await appContext.interop.connect();
+    if (adapterReady.value) await refreshChannels();
+  } finally {
+    detectingAgent.value = false;
+  }
 }
 
 function intentLabel(app: FinosRemoteApp): string {
@@ -275,19 +383,29 @@ onMounted(() => {
     </header>
 
     <p v-if="snapshot" class="meta-line">
-      {{ snapshot.total }} application{{ snapshot.total === 1 ? '' : 's' }} · fetched
+      {{ snapshot.total }} application{{ snapshot.total === 1 ? '' : 's' }} · content
+      <span class="mono">{{ contentTime }}</span> · revalidated
       <span class="mono">{{ sourceTime }}</span>
     </p>
     <p v-if="loadError" class="alert" role="alert">{{ loadError }}</p>
     <p v-if="launchError" class="alert alert--bad" role="alert">{{ launchError }}</p>
     <p v-if="launchInfo" class="alert alert--ok" role="status">{{ launchInfo }}</p>
 
-    <div class="warning-strip" role="note">
+    <div v-if="!remoteAppsEnabled" class="warning-strip warning-strip--disabled" role="note">
+      <strong>REMOTE EMBEDDING DISABLED</strong>
+      The local capability policy disables remote FINOS application embedding at the host policy,
+      CSP and preview-route boundaries. Local dashboard modules, hardware telemetry, toolbar
+      communication, signed extensions, durable storage and historical investigations remain
+      available. FINOS source and the directory remain intact; this restriction is explicit,
+      temporary and reversible after native IPC qualification.
+    </div>
+    <div v-else class="warning-strip" role="note">
       <strong>HOST POLICY</strong>
-      <code>connect-src 'self'</code> and the host directory endpoint are used for discovery; only
-      origins in the host <code>frame-src</code> allowlist may render. A display-only preview gets
-      no FDC3 messaging. An FDC3-approved app uses its own standard <code>getAgent()</code> through
-      the official WCP/DACP gateway; it gets no NAI SDK and no native capability.
+      Discovery and the directory cache are same-origin. An approved FDC3 app renders directly
+      under the host <code>frame-src</code> allowlist and uses its own standard
+      <code>getAgent()</code> through the official WCP/DACP gateway. Every other valid directory
+      record renders only through the host's sandboxed preview document, with no FDC3 messaging
+      and no NAI SDK. Neither profile receives a native capability.
     </div>
     <p v-if="policyReason" class="alert" role="alert">{{ policyReason }}</p>
 
@@ -335,8 +453,9 @@ onMounted(() => {
               <span
                 class="profile-chip"
                 :class="{
-                  'profile-chip--approved': isApproved(app),
-                  'profile-chip--blocked': !isFrameable(app),
+                  'profile-chip--approved': remoteAppsEnabled && isApproved(app),
+                  'profile-chip--blocked': remoteAppsEnabled && !isPreviewable(app),
+                  'profile-chip--disabled': !remoteAppsEnabled,
                 }"
               >
                 {{ profileLabel(app) }}
@@ -351,12 +470,8 @@ onMounted(() => {
               <button
                 class="btn btn--small"
                 data-fdc3-action="preview"
-                :disabled="!app.available || !isFrameable(app)"
-                :title="
-                  isFrameable(app)
-                    ? `Display-only preview of ${app.title}`
-                    : 'This origin is not in the host frame-src allowlist'
-                "
+                :disabled="!isPreviewable(app)"
+                :title="previewTitle(app)"
                 @click="requestPreview(app)"
               >
                 PREVIEW
@@ -364,11 +479,13 @@ onMounted(() => {
               <button
                 class="btn btn--small"
                 data-fdc3-action="open-fdc3"
-                :disabled="!app.available || !isApproved(app) || appContext.fdc3Gateway === undefined"
+                :disabled="!remoteAppsEnabled || !app.available || !isApproved(app) || appContext.fdc3Gateway === undefined"
                 :title="
-                  isApproved(app)
-                    ? 'Open as an approved FDC3 application using WCP/DACP'
-                    : 'This origin is not in the host approved FDC3 origin list'
+                  !remoteAppsEnabled
+                    ? 'Remote application embedding is disabled by the local capability policy'
+                    : isApproved(app)
+                      ? 'Open as an approved FDC3 application using WCP/DACP'
+                      : 'This origin is not in the host approved FDC3 origin list'
                 "
                 @click="requestFdc3(app)"
               >
@@ -376,11 +493,13 @@ onMounted(() => {
               </button>
               <button
                 class="btn btn--small btn--quiet"
-                :disabled="!app.available || !adapterReady"
+                :disabled="!remoteAppsEnabled || !app.available || !adapterReady"
                 :title="
-                  adapterReady
-                    ? 'Open through the external Desktop Agent app directory'
-                    : 'No external Desktop Agent is connected'
+                  !remoteAppsEnabled
+                    ? 'Remote application embedding is disabled by the local capability policy'
+                    : adapterReady
+                      ? 'Open through the external Desktop Agent app directory'
+                    : 'No external Desktop Agent is connected; use OPEN FDC3 for a host-approved app'
                 "
                 @click="launchViaAgent(app)"
               >
@@ -396,20 +515,29 @@ onMounted(() => {
       <span v-for="warning in snapshot.warnings" :key="warning">{{ warning }}</span>
     </p>
 
-    <section class="agent-panel" aria-label="External desktop agent">
+    <section class="agent-panel" aria-label="Desktop agents">
       <header class="agent-head">
         <div>
           <span class="eyebrow">EXTERNAL DESKTOP AGENT</span>
-          <h3>{{ agentName ?? 'None connected' }}</h3>
+          <h3>{{ agentName ?? 'No external agent' }}</h3>
         </div>
-        <span :class="statusClass">{{ status }}</span>
+        <span :class="statusClass">{{ externalStatusLabel }}</span>
       </header>
-      <p v-if="!adapterReady" class="subtle">
-        No external Desktop Agent handshake is active. The local <code>nai.lattice</code> app
-        channel remains available for built-in modules. Sail/OpenFin/HERE interop is unavailable
-        until such an agent is present.
-      </p>
-      <template v-else>
+      <p class="subtle">{{ externalAgentHint }}</p>
+      <div class="agent-local">
+        <span class="eyebrow">BUILT-IN LATTICE GATEWAY</span>
+        <span class="local-state" :class="{ 'local-state--ready': localGatewayReady }">
+          {{ localGatewayReady ? 'READY · host-approved apps only' : 'ABSENT' }}
+        </span>
+        <button
+          class="btn btn--small btn--quiet"
+          :disabled="detectingAgent || adapterReady"
+          @click="detectAgent"
+        >
+          {{ detectingAgent ? 'DETECTING…' : adapterReady ? 'CONNECTED' : 'DETECT AGAIN' }}
+        </button>
+      </div>
+      <template v-if="adapterReady">
         <p class="meta-line">
           {{ channelModeLabel }} · local channel <code>nai.lattice</code>
         </p>
@@ -469,9 +597,13 @@ onMounted(() => {
             apps. It receives no NAI SDK, no native capability and no access to the dashboard.
           </p>
           <p v-else>
-            This opens a display-only remote page in a sandboxed frame. It receives no FDC3
-            messaging, no native capability and no access to the dashboard. Only continue if you
-            trust this origin.
+            This opens a display-only remote page in a sandboxed frame.
+            <template v-if="hostPreviewAvailable(policy)">
+              The host serves a script-free preview document that frames only this record's exact
+              origin; the application itself is loaded directly from its own origin.
+            </template>
+            It receives no FDC3 messaging, no native capability and no access to the dashboard.
+            Only continue if you trust this origin.
           </p>
           <p v-if="pending.sailInjectApi !== null" class="dialog-note">
             The directory declares a Sail-injected FDC3 {{ pending.sailInjectApi }} API. That
@@ -583,6 +715,11 @@ onMounted(() => {
   opacity: 0.62;
 }
 
+.profile-chip--disabled {
+  border-color: var(--nai-warn);
+  color: var(--nai-warn);
+}
+
 .meta-line {
   color: var(--nai-dim);
   font-size: var(--nai-font-size-sm);
@@ -626,6 +763,15 @@ onMounted(() => {
   font-family: var(--nai-font-mono);
   font-size: var(--nai-font-size-xs);
   letter-spacing: 0.6px;
+}
+
+.warning-strip--disabled {
+  border-left-color: var(--nai-bad);
+  color: var(--nai-text);
+}
+
+.warning-strip--disabled strong {
+  color: var(--nai-bad);
 }
 
 .table-wrap {
@@ -835,6 +981,29 @@ onMounted(() => {
 .agent-status--unavailable {
   border-color: var(--nai-warn);
   color: var(--nai-warn);
+}
+
+.agent-local {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--nai-space-3);
+  margin-top: var(--nai-space-3);
+  padding-top: var(--nai-space-3);
+  border-top: 1px solid var(--nai-line);
+}
+
+.local-state {
+  padding: 1px var(--nai-space-2);
+  border: 1px solid var(--nai-warn);
+  color: var(--nai-warn);
+  font-family: var(--nai-font-mono);
+  font-size: var(--nai-font-size-xs);
+}
+
+.local-state--ready {
+  border-color: var(--nai-ok);
+  color: var(--nai-ok);
 }
 
 .channel-row {

@@ -23,6 +23,7 @@ import { InteropEvidencePublisher } from './interop/evidence-publisher';
 import { toAppProvidableMetadata } from './interop/metadata';
 import { currentDashboardOrigin } from './interop/remote-url';
 import { MarketsStore } from './markets/store';
+import { ModuleTickerPublisher } from './modules/tickerPublisher';
 import { QueryClient } from './query/client';
 import { TracesClient } from './query/traces';
 import { SignalClient } from './signal/client';
@@ -44,8 +45,19 @@ import {
 } from './interop/inspect-execution-chain';
 import { getNpilotBridge, installNpilotAgentApi } from './npilot/bridge';
 import { buildNpilotContextSnapshot } from './npilot/snapshot';
-import { isRemoteAppDescriptor, MODULE_TYPES, type ModuleType } from './workspace/schema';
-import { loadWorkspacePreset, type WorkspacePreset } from './workspace/presets';
+import { MODULE_TYPES, remoteAppDescriptorFromContext, type ModuleType } from './workspace/schema';
+import {
+  WORKSPACE_PRESET_KEY,
+  isWorkspacePreset,
+  loadWorkspacePreset,
+  type WorkspacePreset,
+} from './workspace/presets';
+import {
+  getBootHostWorkspaceState,
+  pushHostWorkspaceState,
+} from './workspace/host-state';
+import { LayoutLibrary, defaultGlobalStorage } from './workspace/library';
+import { appearanceController } from './theme/appearance';
 import { LATTICE_VERSION } from './version';
 
 const props = defineProps<{ context?: LatticeAppContext }>();
@@ -131,6 +143,7 @@ let stopCatalogWatch: (() => void) | null = null;
 let moduleSdk: NaiLatticeSdkV1 | null = null;
 let uninstallTickerDiagnostics: (() => void) | null = null;
 let uninstallNpilotApi: (() => void) | null = null;
+let moduleTickerPublisher: ModuleTickerPublisher | null = null;
 const builtinAppCleanups: Array<() => void> = [];
 const extensionAppOpeners = new Map<string, () => void>();
 
@@ -336,13 +349,8 @@ function openRemoteAppFromContext(incoming: Context | null | undefined): void {
   if (incoming.type !== LATTICE_CONTEXTS.remoteApp) {
     throw new Error('remote app context is invalid');
   }
-  const descriptor = {
-    appId: incoming['appId'],
-    title: incoming['title'],
-    url: incoming['url'],
-    origin: incoming['origin'],
-  };
-  if (!isRemoteAppDescriptor(descriptor)) {
+  const descriptor = remoteAppDescriptorFromContext(incoming);
+  if (descriptor === null) {
     throw new Error('remote app descriptor failed validation');
   }
   target.openRemoteApp(descriptor);
@@ -393,6 +401,10 @@ onMounted(() => {
   uninstallTickerDiagnostics = installTickerDiagnostics();
   if (typeof window !== 'undefined') window.addEventListener('keydown', onTickerKeydown);
   registerInteropApps();
+  if (context.markets !== undefined) {
+    moduleTickerPublisher = new ModuleTickerPublisher({ markets: context.markets });
+    moduleTickerPublisher.start();
+  }
   if (getNpilotBridge() !== null) {
     const markets = context.markets;
     uninstallNpilotApi = installNpilotAgentApi(
@@ -438,10 +450,41 @@ onMounted(() => {
   context.feed.start();
   context.summary.start();
   void context.interop.connect();
+  void hydrateSettingsFromHost();
 });
+
+async function hydrateSettingsFromHost(): Promise<void> {
+  const hostState = await getBootHostWorkspaceState();
+  if (hostState === null) return;
+  if (hostState.appearance !== undefined) {
+    appearanceController.hydrateFromHost(hostState.appearance);
+  } else if (appearanceController.hasLocalSaved()) {
+    void pushHostWorkspaceState({ appearance: appearanceController.state.value });
+  }
+  if (hostState.extensionProfile !== undefined) {
+    context.extensions?.hydrateProfileFromHost(hostState.extensionProfile);
+  } else if (context.extensions?.hasLocalProfile()) {
+    void pushHostWorkspaceState({ extensionProfile: context.extensions.exportProfile() });
+  }
+  const library = new LayoutLibrary(defaultGlobalStorage());
+  if (hostState.library !== undefined) {
+    library.hydrateFromHost(hostState.library);
+  } else if (library.list().length > 0) {
+    void pushHostWorkspaceState({ library: library.exportDocument() });
+  }
+  const hasLocalPreset =
+    typeof localStorage !== 'undefined' && localStorage.getItem(WORKSPACE_PRESET_KEY) !== null;
+  if (!hasLocalPreset && isWorkspacePreset(hostState.preset) && hostState.preset !== workspacePreset.value) {
+    dock.value?.switchPreset(hostState.preset);
+  }
+}
 
 onBeforeUnmount(() => {
   if (typeof window !== 'undefined') window.removeEventListener('keydown', onTickerKeydown);
+  if (moduleTickerPublisher !== null) {
+    moduleTickerPublisher.stop();
+    moduleTickerPublisher = null;
+  }
   if (moduleSdk !== null) {
     uninstallModuleSdk(undefined, moduleSdk);
     moduleSdk = null;
@@ -503,7 +546,7 @@ onBeforeUnmount(() => {
       @appearance="appearanceOpen = true"
       @preset="switchWorkspacePreset"
     />
-    <GlobalToolbar v-if="!embed" />
+    <GlobalToolbar v-if="!embed && workspacePreset !== 'markets'" />
     <main class="lattice-workspace" aria-label="NAI Lattice workspace">
       <WorkspaceDock
         ref="dock"

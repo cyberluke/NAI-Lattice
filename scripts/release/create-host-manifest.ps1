@@ -29,6 +29,8 @@ param(
     [int]$ProtocolMin = 1,
     [int]$ProtocolMax = 1,
     [int]$StorageSchema = 1,
+    [ValidateSet('', 'enabled', 'disabled', 'runtime-policy')]
+    [string]$RemoteApps = '',
     [string]$Target = 'x86_64-pc-windows-msvc'
 )
 
@@ -98,6 +100,18 @@ $manifest = [ordered]@{
     signer_subject         = [string]$signature.SignerCertificate.Subject
     signer_thumbprint      = [string]$signature.SignerCertificate.Thumbprint
 }
+if ($RemoteApps) {
+    # Manifest-bound runtime policy consumed by the NAI OS supervisor and host
+    # updater. runtime-policy means: compile the FINOS capability in, but
+    # enable remote embedding only through a validated capability policy.
+    $manifest['remote_apps'] = $RemoteApps
+}
+# The capability policy is explicit and fail-closed for every ordinary build.
+# A product may carry its own policy path/profile; the host never enables
+# remote embedding from the manifest value alone.
+$manifest['capability_policy'] = 'nai.lattice.capability-policy.v1'
+$manifest['capability_default_profile'] = 'restricted'
+$manifest['capability_profiles'] = @('standalone', 'nai-os')
 
 $outDir = Split-Path -Parent $outPath
 if ($outDir -and -not (Test-Path -LiteralPath $outDir)) {
@@ -106,3 +120,4 @@ if ($outDir -and -not (Test-Path -LiteralPath $outDir)) {
 $manifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $outPath -Encoding utf8
 Write-Host "host-manifest -> $outPath"
 $manifest | ConvertTo-Json -Depth 5
+

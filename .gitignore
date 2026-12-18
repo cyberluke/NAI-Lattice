@@ -45,6 +45,19 @@ packages/mcp-nai-lattice/state/
 /docs/internal/
 /scripts/internal/
 
+# Public docs boundary: docs/ carries public architecture, NAI-OS, lifecycle,
+# maintenance and contract material. Internal notes live in docs/internal/.
+# QA evidence, logs and local runtime state are never published.
+/qa/evidence/
+/.qa/
+*.log
+*.log.*
+*.trace
+TestResults/
+*.trx
+__pycache__/
+*.pyc
+
 # Local agent state and generated smoke artifacts (not for public push)
 /.kilo/
 /tools/webview2-smoke/out/

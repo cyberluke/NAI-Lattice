@@ -5,31 +5,56 @@
 
 // ---------------------------------------------------------------- writer ----
 export class Writer {
-  out: number[] = [];
-  len(): number { return this.out.length; }
-  finish(): Uint8Array { return Uint8Array.from(this.out); }
+  buf = new Uint8Array(256);
+  pos = 0;
+  private ensure(extra: number): void {
+    const need = this.pos + extra;
+    if (need <= this.buf.length) return;
+    let cap = this.buf.length * 2;
+    while (cap < need) cap *= 2;
+    const next = new Uint8Array(cap);
+    next.set(this.buf.subarray(0, this.pos), 0);
+    this.buf = next;
+  }
+  len(): number { return this.pos; }
+  finish(): Uint8Array { return this.buf.slice(0, this.pos); }
   tag(field: number, wire: number): this { return this.varint((field << 3) | wire); }
   varint(value: number): this {
+    this.ensure(10);
     let v = value >>> 0;
-    while (v >= 0x80) { this.out.push((v & 0x7f) | 0x80); v >>>= 7; }
-    this.out.push(v);
+    while (v >= 0x80) { this.buf[this.pos++] = (v & 0x7f) | 0x80; v >>>= 7; }
+    this.buf[this.pos++] = v;
     return this;
   }
   u32(value: number): this { this.varint(value >>> 0); return this; }
   i64(value: number): this {
     // up to 2^53 works in JS via BigInt-free two's-complement varint.
+    this.ensure(10);
     let v = BigInt(value);
     const neg = v < 0n;
     if (neg) v = (1n << 64n) + v;
     for (let i = 0n; i < 10n; i++) {
-      if (v < 0x80n) { this.out.push(Number(v)); break; }
-      this.out.push(Number((v & 0x7fn) | 0x80n)); v >>= 7n;
+      if (v < 0x80n) { this.buf[this.pos++] = Number(v); break; }
+      this.buf[this.pos++] = Number((v & 0x7fn) | 0x80n); v >>= 7n;
     }
     return this;
   }
   f64(_value: number): this { throw new Error('f64 encode unsupported'); }
-  str(s: string): this { const b = encoder.encode(s); this.varint(b.length); for (const c of b) this.out.push(c); return this; }
-  putBytes(b: Uint8Array): this { this.varint(b.length); for (const c of b) this.out.push(c); return this; }
+  str(s: string): this {
+    const b = encoder.encode(s);
+    this.varint(b.length);
+    this.ensure(b.length);
+    this.buf.set(b, this.pos);
+    this.pos += b.length;
+    return this;
+  }
+  putBytes(b: Uint8Array): this {
+    this.varint(b.length);
+    this.ensure(b.length);
+    this.buf.set(b, this.pos);
+    this.pos += b.length;
+    return this;
+  }
   // repeated string (packed). We write unpacked strings (matches prost default for string).
 }
 

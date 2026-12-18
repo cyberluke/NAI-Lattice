@@ -85,6 +85,7 @@ const GRAPH: TraceGraph = {
     },
   ],
   diagnostics: [],
+  truncated: false,
 };
 
 function makeContext(options: {
@@ -163,3 +164,4 @@ describe('Execution Chain module', () => {
     fallback.unmount();
   });
 });
+

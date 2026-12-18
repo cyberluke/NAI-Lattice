@@ -4,7 +4,15 @@ import {
   normalizeDirectoryPayload,
   remoteAppInitials,
 } from '../src/interop/directory';
+import {
+  hostPreviewAvailable,
+  INTEROP_DIRECTORY_PATH,
+  INTEROP_POLICY_SCHEMA,
+  INTEROP_PREVIEW_PATH,
+  normalizeInteropPolicy,
+} from '../src/interop/fdc3-web/policy';
 import { validateRemoteAppUrl } from '../src/interop/remote-url';
+import { remoteAppDescriptorFromContext } from '../src/workspace/schema';
 
 const FIXED = new Date('2026-11-26T00:00:00.000Z');
 const DASHBOARD = 'https://lattice.local';
@@ -166,6 +174,92 @@ describe('remote app URL policy', () => {
   });
 });
 
+describe('remote app descriptor from an interop context', () => {
+  const context = {
+    appId: 'trading-view-chart',
+    title: 'TradingView Chart',
+    url: 'https://apps.connectifi-interop.com/sail/tradingviewChart.html',
+    origin: 'https://apps.connectifi-interop.com',
+  };
+
+  it('carries the host preview path into the persisted descriptor', () => {
+    const descriptor = remoteAppDescriptorFromContext({
+      ...context,
+      previewPath: INTEROP_PREVIEW_PATH,
+    });
+    expect(descriptor).not.toBeNull();
+    expect(descriptor?.previewPath).toBe(INTEROP_PREVIEW_PATH);
+  });
+
+  it('rejects a foreign preview path instead of persisting it', () => {
+    expect(
+      remoteAppDescriptorFromContext({
+        ...context,
+        previewPath: 'https://evil.example/preview',
+      }),
+    ).toBeNull();
+  });
+});
+
+describe('host interop policy preview route', () => {
+  const base = {
+    schema: INTEROP_POLICY_SCHEMA,
+    provider: 'NAI Lattice',
+    providerVersion: 'test',
+    fdc3Version: '3.0.0',
+    directoryUrl: INTEROP_DIRECTORY_PATH,
+    approvedOrigins: ['https://fdc3.finos.org'],
+    remoteApplicationsEnabled: true,
+    frameOrigins: ['https://fdc3.finos.org'],
+  };
+
+  it('accepts the host sandboxed preview document', () => {
+    const policy = normalizeInteropPolicy({ ...base, previewUrl: INTEROP_PREVIEW_PATH });
+    expect(policy).not.toBeNull();
+    expect(policy?.previewUrl).toBe(INTEROP_PREVIEW_PATH);
+    expect(policy !== null && hostPreviewAvailable(policy)).toBe(true);
+  });
+
+  it('stays compatible with a host that predates the preview route', () => {
+    const policy = normalizeInteropPolicy(base);
+    expect(policy).not.toBeNull();
+    expect(policy?.previewUrl).toBeNull();
+    expect(policy !== null && hostPreviewAvailable(policy)).toBe(false);
+  });
+
+  it('rejects a malformed or foreign preview route instead of downgrading silently', () => {
+    expect(
+      normalizeInteropPolicy({ ...base, previewUrl: 'https://evil.example/preview' }),
+    ).toBeNull();
+    expect(
+      normalizeInteropPolicy({ ...base, previewUrl: '/lattice/api/interop/preview?x=1' }),
+    ).toBeNull();
+  });
+
+  it('accepts an explicit host-level remote application disable policy', () => {
+    const policy = normalizeInteropPolicy({
+      ...base,
+      previewUrl: null,
+      approvedOrigins: [],
+      frameOrigins: [],
+      remoteApplicationsEnabled: false,
+    });
+    expect(policy).not.toBeNull();
+    expect(policy?.remoteApplicationsEnabled).toBe(false);
+    expect(policy !== null && hostPreviewAvailable(policy)).toBe(false);
+  });
+
+  it('rejects a contradictory disabled policy that still lists origins', () => {
+    expect(
+      normalizeInteropPolicy({
+        ...base,
+        previewUrl: null,
+        remoteApplicationsEnabled: false,
+      }),
+    ).toBeNull();
+  });
+});
+
 describe('FinosDirectoryClient cache and provenance', () => {
   function response(body: unknown): Response {
     return {
@@ -222,3 +316,4 @@ describe('FinosDirectoryClient cache and provenance', () => {
     await expect(client.load()).rejects.toThrow('no network');
   });
 });
+

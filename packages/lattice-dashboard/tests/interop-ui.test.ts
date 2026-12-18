@@ -9,6 +9,7 @@ import type { FinosDirectoryClient, FinosDirectorySnapshot } from '../src/intero
 import {
   INTEROP_DIRECTORY_PATH,
   INTEROP_POLICY_SCHEMA,
+  INTEROP_PREVIEW_PATH,
   type InteropHostPolicy,
   type InteropPolicyClient,
 } from '../src/interop/fdc3-web/policy';
@@ -64,6 +65,8 @@ const SNAPSHOT: FinosDirectorySnapshot = {
     },
   ],
   fetchedAt: '2026-11-26T00:00:00.000Z',
+  revalidatedAt: '2026-11-26T00:00:00.000Z',
+  contentUpdatedAt: '2026-11-25T12:00:00.000Z',
   source: 'live',
   warnings: [],
   total: 1,
@@ -75,13 +78,18 @@ const POLICY: InteropHostPolicy = {
   providerVersion: 'test',
   fdc3Version: '3.0.0',
   directoryUrl: INTEROP_DIRECTORY_PATH,
-  approvedOrigins: [REMOTE.origin],
-  frameOrigins: [REMOTE.origin],
+  previewUrl: INTEROP_PREVIEW_PATH,
+  approvedOrigins: ['https://fdc3.finos.org'],
+  remoteApplicationsEnabled: true,
+  frameOrigins: ['https://fdc3.finos.org'],
   available: true,
   reason: null,
 };
 
-function makeContext(directory: FinosDirectoryClient): LatticeAppContext {
+function makeContext(
+  directory: FinosDirectoryClient,
+  policy: InteropHostPolicy = POLICY,
+): LatticeAppContext {
   const interopHub = new LatticeInteropHub();
   const interop = new Fdc3Adapter({ agent: null });
   return {
@@ -89,8 +97,8 @@ function makeContext(directory: FinosDirectoryClient): LatticeAppContext {
     interopHub,
     finosDirectory: directory,
     interopPolicy: {
-      load: vi.fn(async () => POLICY),
-      cachedPolicy: () => POLICY,
+      load: vi.fn(async () => policy),
+      cachedPolicy: () => policy,
     } as unknown as InteropPolicyClient,
   } as unknown as LatticeAppContext;
 }
@@ -123,6 +131,7 @@ describe('Interop directory UI', () => {
     expect(wrapper.text()).toContain('SAIL INJECT 2.0');
     expect(wrapper.text()).toContain('HOST POLICY');
     expect(wrapper.text()).toContain('no FDC3 messaging');
+    expect(wrapper.text()).toContain('DISPLAY ONLY');
 
     const preview = wrapper
       .findAll('button')
@@ -144,8 +153,35 @@ describe('Interop directory UI', () => {
       appId: REMOTE.appId,
       url: REMOTE.url,
       origin: REMOTE.origin,
+      previewPath: INTEROP_PREVIEW_PATH,
     });
-    expect(wrapper.text()).toContain('opened TradingView Chart in a display-only sandbox');
+    expect(wrapper.text()).toContain('opened TradingView Chart in the host sandbox preview');
+    wrapper.unmount();
+  });
+
+  it('disables remote embedding when the host capability policy is disabled', async () => {
+    const disabled: InteropHostPolicy = {
+      ...POLICY,
+      remoteApplicationsEnabled: false,
+      previewUrl: null,
+      approvedOrigins: [],
+      frameOrigins: [],
+    };
+    const context = makeContext(fakeDirectory(), disabled);
+    context.interopHub.setDirectoryProvider(() => [REMOTE_HOST]);
+    const wrapper = mount(InteropDirectory, {
+      global: {
+        provide: { [APP_CONTEXT_KEY]: context },
+        stubs: { teleport: true },
+      },
+    });
+    await flushPromises();
+    expect(wrapper.text()).toContain('REMOTE DISABLED');
+    expect(wrapper.text()).toContain('REMOTE EMBEDDING DISABLED');
+    const preview = wrapper.find('[data-fdc3-action="preview"]');
+    expect(preview.attributes('disabled')).toBeDefined();
+    const openFdc3 = wrapper.find('[data-fdc3-action="open-fdc3"]');
+    expect(openFdc3.attributes('disabled')).toBeDefined();
     wrapper.unmount();
   });
 
@@ -201,6 +237,23 @@ describe('Remote app panel sandbox', () => {
     wrapper.unmount();
   });
 
+  it('uses the same-origin host preview document for an unapproved origin', () => {
+    const preview = { ...REMOTE, previewPath: INTEROP_PREVIEW_PATH };
+    const wrapper = mount(RemoteAppPanel, {
+      props: { remote: preview },
+      global: { provide: { [APP_CONTEXT_KEY]: makeContext(fakeDirectory()) } },
+    });
+    const iframe = wrapper.find('iframe');
+    expect(iframe.exists()).toBe(true);
+    const expected = new URL(INTEROP_PREVIEW_PATH, window.location.origin);
+    expected.searchParams.set('appId', preview.appId);
+    expect(iframe.attributes('src')).toBe(expected.toString());
+    expect(iframe.attributes('data-remote-preview')).toBe('host');
+    expect(wrapper.text()).toContain('HOST SANDBOX PREVIEW');
+    expect(wrapper.text()).toContain('script-free preview document');
+    wrapper.unmount();
+  });
+
   it('refuses an invalid descriptor and renders no frame', () => {
     const wrapper = mount(RemoteAppPanel, {
       props: { remote: { ...REMOTE, url: 'http://example.com/app', origin: 'http://example.com' } },
@@ -211,3 +264,4 @@ describe('Remote app panel sandbox', () => {
     wrapper.unmount();
   });
 });
+

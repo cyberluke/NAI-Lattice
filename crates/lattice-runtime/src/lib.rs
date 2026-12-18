@@ -7,13 +7,14 @@
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use nai_lattice_aaf::AafResolver;
 use nai_lattice_cas::object::ObjectStore;
 use nai_lattice_core::{CanonicalEvent, Durability, EventId, GlobalId};
 use nai_lattice_hotstore::{HotKey, HotValue, HotStore};
-use nai_lattice_ledger::Ledger;
+use nai_lattice_ledger::{EventScanFilter, Ledger};
 use nai_lattice_storage::{
     apply_prune_items, safe_prune_plan, storage_status, Paths as StoragePaths, PruneItem,
     StorageConfig,
@@ -73,8 +74,19 @@ const RUNTIME_SERVED_CAPABILITIES: &[&str] = &[
     "observability.log.v1",
     "artifact.put",
     "artifact.open",
+    "artifact.open_range",
     "artifact.verify",
+    "artifact.delete",
     "entity.get",
+    // Ordered transactional LSM hotstore (`hot.v1` backed by `FjallTxStore`).
+    "hot.v1",
+    "hot.get",
+    "hot.get_many",
+    "hot.scan_prefix",
+    "hot.scan_range",
+    "hot.write_batch",
+    "hot.delete_prefix",
+    "hot.compact",
     // Multi-dimensional datalake index (materialized CQRS projection): first-class
     // queries by namespace/entity/type/producer/correlation/time-range. Read-side
     // only; the authoritative payload stays in the ledger (fetch via read_range).
@@ -109,7 +121,12 @@ const RUNTIME_SERVED_CAPABILITIES: &[&str] = &[
 /// `runtime.describe.features`. Host-owned feature names are merged in via
 /// [`LatticeRuntime::register_host_features`]. Only implemented capabilities
 /// belong here: no `compression`, no `activation` (NAIOS-001 is not implemented).
-pub const RUNTIME_OWNED_FEATURES: &[&str] = &["lifecycle_api", "maintenance_api", "storage_api"];
+pub const RUNTIME_OWNED_FEATURES: &[&str] = &[
+    "lifecycle_api",
+    "maintenance_api",
+    "storage_api",
+    "hot_v1",
+];
 
 /// Lease owner recorded by a host-owned maintenance window. `prune_safe`
 /// refuses only a live lease owned by someone else; the host never takes over
@@ -182,6 +199,7 @@ pub struct LatticeRuntime {
     pub ledger: Arc<Ledger>,
     pub cas: Arc<ObjectStore>,
     pub hot: Arc<dyn HotStore>,
+    pub fjall: Arc<nai_lattice_hotstore_fjall::FjallTxStore>,
     pub aaf: Arc<AafResolver>,
     pub instance_id: String,
     /// Semantic HNSW vector store (Qdrant-equivalent recall).
@@ -197,6 +215,9 @@ pub struct LatticeRuntime {
     /// fresh by a background worker, not on the read hot path. `Arc` so the
     /// worker task and the read path share one instance without cloning.
     pub read_model: std::sync::Arc<nai_lattice_ledger::read_model::LedgerReadModel>,
+    /// Observable counters proving the CQRS split on the live read path.
+    pub read_model_hits: AtomicU64,
+    pub ledger_scan_reads: AtomicU64,
     /// Multi-dimensional datalake index (materialized CQRS projection) — first-class
     /// queries by namespace/entity/type/producer/correlation/time-range without
     /// scanning the whole ledger. Read-side only, own lock (bulkhead), kept fresh
@@ -221,6 +242,9 @@ pub struct LatticeRuntime {
     /// Host-owned feature names merged into `runtime.describe.features`. Sorted
     /// on read so discovery output is deterministic.
     host_features: Mutex<BTreeSet<String>>,
+    /// Event-driven wake for the background projection worker so idle runtimes
+    /// sleep without spinning 4x/sec while new appends project immediately.
+    append_notify: std::sync::Arc<tokio::sync::Notify>,
     /// Internal async executor owned by the runtime. Async work runs on this
     /// runtime from a dedicated thread so callers never see a runtime conflict.
     rt: tokio::runtime::Runtime,
@@ -253,6 +277,12 @@ impl LatticeRuntime {
         let hot: Arc<dyn HotStore> =
             Arc::new(nai_lattice_hotstore_surrealkv::SurrealKvHotStore::open(sk_opts)?);
 
+        // Fjall ordered transactional LSM hotstore (`hot.v1`).
+        let fjall_opts = nai_lattice_hotstore_fjall::FjallTxOptions::new(local.join("fjall"))
+            .with_cache_size_bytes(64 * 1024 * 1024)
+            .with_worker_threads(2);
+        let fjall = Arc::new(nai_lattice_hotstore_fjall::FjallTxStore::open(fjall_opts)?);
+
         // AAF resolver over the owned CAS.
         let aaf = Arc::new(AafResolver::new(cas.clone()));
 
@@ -278,12 +308,23 @@ impl LatticeRuntime {
             .build()
             .map_err(|e| RuntimeError::Backend(format!("rt: {e}")))?;
 
+        // A pre-fix ledger can leave one oversized active segment because
+        // rotation had no production caller. Seal it once at startup so both
+        // recovery and read-side work stay within the configured bound. This is
+        // a normal footer+rename rotation, not a destructive repair.
+        match rt.block_on(ledger.rotate_if_needed()) {
+            Ok(true) => info!("sealed an oversized active ledger segment at startup"),
+            Ok(false) => {}
+            Err(error) => warn!(%error, "ledger rotation check failed during startup"),
+        }
+
         info!(instance = %instance_id, "Lattice runtime opened");
         let this = Self {
             config,
             ledger,
             cas,
             hot: hot.clone(),
+            fjall,
             aaf,
             instance_id,
             vector_store,
@@ -293,6 +334,8 @@ impl LatticeRuntime {
                 local.join("read-model.json"),
                 crate::READ_MODEL_TAIL_CAPACITY,
             )),
+            read_model_hits: AtomicU64::new(0),
+            ledger_scan_reads: AtomicU64::new(0),
             multi_dim_index: std::sync::Arc::new(
                 nai_lattice_ledger::multi_dim::MultiDimIndex::open_durable(
                     hot.clone(),
@@ -305,12 +348,15 @@ impl LatticeRuntime {
                     "projection/graph/v1",
                 ),
             ),
-            memory_graph: std::sync::Arc::new(crate::memory::MemoryGraphProjection::new()),
+            memory_graph: std::sync::Arc::new(crate::memory::MemoryGraphProjection::open_with_snapshot(
+                local.join("memory-graph.json"),
+            )),
             lifecycle,
             maintenance,
             opened_at,
             dashboard_version: OnceLock::new(),
             host_features: Mutex::new(BTreeSet::new()),
+            append_notify: std::sync::Arc::new(tokio::sync::Notify::new()),
             rt,
         };
         this.start_projection_worker();
@@ -332,10 +378,9 @@ impl LatticeRuntime {
         let multi_dim_index = self.multi_dim_index.clone();
         let graph_projection = self.graph_projection.clone();
         let memory_graph = self.memory_graph.clone();
+        let append_notify = self.append_notify.clone();
         self.rt.spawn(async move {
-            let mut interval = tokio::time::interval(std::time::Duration::from_millis(250));
             loop {
-                interval.tick().await;
                 let hwm = ledger.last_sequence().await;
                 {
                     let mut synced_any = false;
@@ -465,6 +510,10 @@ impl LatticeRuntime {
                                 }
                             };
                             if batch.is_empty() {
+                                // The memory namespace is exhausted at this
+                                // ledger high-water mark; advance past unrelated
+                                // traffic so the next tick does not rescan.
+                                memory_graph.advance(hwm);
                                 break;
                             }
                             for ev in &batch {
@@ -480,6 +529,7 @@ impl LatticeRuntime {
                                 after = ev.runtime_sequence;
                             }
                             if batch.len() < 1000 {
+                                memory_graph.advance(hwm);
                                 break;
                             }
                         }
@@ -489,6 +539,20 @@ impl LatticeRuntime {
                         // cadence; the read model already persists on its own schedule.
                         let _ = multi_dim_index.checkpoint();
                     }
+                }
+                let latest_hwm = ledger.last_sequence().await;
+                let caught_up = read_model.applied_sequence() >= latest_hwm
+                    && multi_dim_index.applied_sequence() >= latest_hwm
+                    && graph_projection.applied_sequence() >= latest_hwm
+                    && memory_graph.applied_sequence() >= latest_hwm;
+                let idle_sleep = if caught_up {
+                    std::time::Duration::from_secs(5)
+                } else {
+                    std::time::Duration::from_millis(250)
+                };
+                tokio::select! {
+                    _ = append_notify.notified() => {}
+                    _ = tokio::time::sleep(idle_sleep) => {}
                 }
             }
         });
@@ -517,8 +581,50 @@ impl LatticeRuntime {
     }
 
     /// Health snapshot (spec §8 `runtime.health`). Synchronous.
+    /// Read-path split counters: in-memory CQRS hits vs authoritative ledger
+    /// scans. Production diagnostics and regression evidence (a live tail must
+    /// stay on `read_model_hits` in steady state).
+    pub fn read_path_stats(&self) -> serde_json::Value {
+        serde_json::json!({
+            "readModelHits": self.read_model_hits.load(Ordering::Relaxed),
+            "ledgerScanReads": self.ledger_scan_reads.load(Ordering::Relaxed),
+            "readModelApplied": self.read_model.applied_sequence(),
+            "readModelCapacity": self.read_model.capacity(),
+        })
+    }
+
     pub fn health(&self) -> serde_json::Value {
         self.on_rt(|| async { self.health_async().await })
+    }
+
+    /// Run a full-range HotStore compaction + tombstone reclamation.
+    pub fn compact_hotstore(&self) -> Result<(), RuntimeError> {
+        self.hot.compact_all().map_err(RuntimeError::HotStore)
+    }
+
+    /// Prune derived `DurableTemporalJournal` rows older than the newest
+    /// `retain_events` sequences (preserving checkpoints and canonical ledger).
+    pub fn prune_temporal_journal(&self, retain_events: usize) -> Result<usize, RuntimeError> {
+        self.multi_dim_index
+            .prune_journal_tail(retain_events)
+            .map_err(RuntimeError::Ledger)
+    }
+
+    /// Prune prior-release / expired historical entries from the derived
+    /// operational stores (`read_model`, `multi_dim_index`, and `v1/hot`
+    /// `DurableTemporalJournal`) without mutating canonical `v1/ledger`.
+    pub fn prune_historical_before(
+        &self,
+        cutoff_ms: i64,
+        retain_events: usize,
+    ) -> Result<(usize, usize, usize), RuntimeError> {
+        let rm_pruned = self.read_model.prune_before_timestamp(cutoff_ms);
+        let idx_pruned = self.multi_dim_index.prune_before_timestamp(cutoff_ms);
+        let journal_pruned = self
+            .multi_dim_index
+            .prune_journal_tail_or_before(retain_events, Some(cutoff_ms))
+            .map_err(RuntimeError::Ledger)?;
+        Ok((rm_pruned, idx_pruned, journal_pruned))
     }
 
     /// The controller this runtime drives. Prefer
@@ -840,8 +946,18 @@ impl LatticeRuntime {
             "event.append_batch" => self.on_event_append_batch(&args, producer, idempotency_key).await,
             "artifact.put" => self.on_artifact_put(&args).await,
             "artifact.open" => self.on_artifact_open(&args).await,
+            "artifact.open_range" => self.on_artifact_open_range(&args).await,
             "artifact.verify" => self.on_artifact_verify(&args).await,
+            "artifact.delete" => self.on_artifact_delete(&args).await,
             "entity.get" => self.on_entity_get(&args).await,
+            // Ordered transactional LSM hotstore (`hot.v1` backed by `FjallTxStore`).
+            "hot.get" => self.on_hot_get(&args),
+            "hot.get_many" => self.on_hot_get_many(&args),
+            "hot.scan_prefix" => self.on_hot_scan_prefix(&args),
+            "hot.scan_range" => self.on_hot_scan_range(&args),
+            "hot.write_batch" => self.on_hot_write_batch(&args),
+            "hot.delete_prefix" => self.on_hot_delete_prefix(&args),
+            "hot.compact" => self.on_hot_compact(),
             // Multi-dim datalake index queries (CQRS materialized projection).
             "index.query" => Self::on_index_query(&self.multi_dim_index, &args),
             "query.vector" => Self::on_query_vector(&self.vector_store, &args),
@@ -944,9 +1060,40 @@ impl LatticeRuntime {
             })?;
 
         let mut indexed = 0usize;
+        let mut text_docs: Vec<(String, String, String, String)> = Vec::with_capacity(items.len());
         for item in items {
-            Self::apply_semantic_index(store, search, item)?;
+            let id = item
+                .get("id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| RuntimeError::BadArgs {
+                    method: "semantic.index_batch".into(),
+                    detail: "missing id".into(),
+                })?
+                .to_string();
+            if let Some(vector) = item.get("vector").and_then(|v| v.as_array()) {
+                let v: Vec<f32> = vector
+                    .iter()
+                    .map(|x| x.as_f64().unwrap_or(0.0) as f32)
+                    .collect();
+                store.upsert(&id, &v)?;
+            }
+            if let Some(title) = item.get("title").and_then(|v| v.as_str()) {
+                let body = item.get("body").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let namespace = item
+                    .get("namespace")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("default")
+                    .to_string();
+                text_docs.push((id, title.to_string(), body, namespace));
+            }
             indexed += 1;
+        }
+        if !text_docs.is_empty() {
+            let refs: Vec<(&str, &str, &str, &str)> = text_docs
+                .iter()
+                .map(|(id, title, body, ns)| (id.as_str(), title.as_str(), body.as_str(), ns.as_str()))
+                .collect();
+            search.put_batch(&refs)?;
         }
         Ok(serde_json::to_vec(&serde_json::json!({ "indexed": indexed })).unwrap())
     }
@@ -976,8 +1123,8 @@ impl LatticeRuntime {
             if store.remove(id)? {
                 removed += 1;
             }
-            let _ = search.delete(id);
         }
+        let _ = search.delete_batch(&ids);
         Ok(serde_json::to_vec(
             &serde_json::json!({ "removed": removed, "requested": ids.len() }),
         )
@@ -1081,6 +1228,7 @@ impl LatticeRuntime {
             None
         };
         let event_id = self.ledger.append(event, durability).await?;
+        self.append_notify.notify_one();
         if is_memory {
             if let Some(bytes) = payload_bytes {
                 if let Ok(payload) = serde_json::from_slice::<serde_json::Value>(&bytes) {
@@ -1172,6 +1320,9 @@ impl LatticeRuntime {
                 "duplicated": false,
                 "order": ids.len(),
             }));
+        }
+        if !ids.is_empty() {
+            self.append_notify.notify_one();
         }
         Ok(serde_json::to_vec(&serde_json::json!({ "appended": ids })).unwrap())
     }
@@ -1678,16 +1829,15 @@ impl LatticeRuntime {
         // skip + explicit-after, independent of the read model. The read model
         // stays the bulkheaded fast path for callers that explicitly opt into the
         // hot-queue projection (projection rebuilds / collection, not log tail).
+        let hwm = self.ledger.last_sequence().await;
         let bounded_after = if tail {
             let n = requested_limit.unwrap_or(200);
-            let hwm = self.ledger.last_sequence().await;
             Some(hwm.saturating_sub(n))
         } else if explicit_after.is_none() {
             if namespace.as_deref() == Some(crate::memory::MEMORY_NAMESPACE) {
                 Some(0)
             } else {
                 let n = requested_limit.unwrap_or(200);
-                let hwm = self.ledger.last_sequence().await;
                 Some(hwm.saturating_sub(n))
             }
         } else {
@@ -1701,6 +1851,21 @@ impl LatticeRuntime {
             entity_id,
             correlation_id,
         };
+        let requested = requested_limit.unwrap_or(200) as usize;
+        // CQRS fast path: when the read model is EXACTLY caught up, the live
+        // tail/cursor is served from its in-memory hot queue (zero disk I/O).
+        // A lagging model falls through to the incremental ledger scan, which
+        // now reads only the delta instead of recovering the whole segment.
+        if let Some(events) = self.read_model_range_with_tail(hwm, &filter, requested, tail) {
+            let out: Vec<serde_json::Value> =
+                events.iter().map(canonical_event_json).collect();
+            return Ok(serde_json::to_vec(&serde_json::json!({
+                "events": out,
+                "next_after": out.last().and_then(|e| e["runtime_sequence"].as_u64()),
+            }))
+            .unwrap());
+        }
+        self.ledger_scan_reads.fetch_add(1, Ordering::Relaxed);
         let mut events = self.ledger.scan_events(&filter)?;
         if tail {
             let skip = events.len().saturating_sub(requested_limit.unwrap_or(200) as usize);
@@ -1724,8 +1889,6 @@ impl LatticeRuntime {
                 })
             })
             .collect();
-        let high = out.len();
-        let _ = high;
         Ok(serde_json::to_vec(&serde_json::json!({
             "events": out,
             "next_after": out.last().and_then(|e| e["runtime_sequence"].as_u64()),
@@ -1733,22 +1896,99 @@ impl LatticeRuntime {
         .unwrap())
     }
 
+    /// Serve a live tail/cursor read from the bounded in-memory read model when
+    /// it is exactly caught up (`applied == ledger hwm`). Returns `None` when
+    /// the caller must use the ledger: model lagging, cursor older than the
+    /// retained window, or a sparse filter that needs a wider historical scan.
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn read_model_range(
+        &self,
+        hwm: u64,
+        filter: &EventScanFilter,
+        limit: usize,
+    ) -> Option<Vec<CanonicalEvent>> {
+        self.read_model_range_with_tail(hwm, filter, limit, false)
+    }
+
+    fn read_model_range_with_tail(
+        &self,
+        hwm: u64,
+        filter: &EventScanFilter,
+        limit: usize,
+        is_tail: bool,
+    ) -> Option<Vec<CanonicalEvent>> {
+        if limit == 0 {
+            return None;
+        }
+        let applied = self.read_model.applied_sequence();
+        if applied == 0 || applied != hwm {
+            return None;
+        }
+        let capacity = self.read_model.capacity();
+        if limit > capacity {
+            return None;
+        }
+        let floor = self.read_model.floor_sequence();
+        let mut events = if is_tail && floor > 0 {
+            // Once release/retention pruning has trimmed the live hot queue, a
+            // live `tail: true` query stays anchored at the active release
+            // window (even if fewer than `limit` new events have arrived yet)
+            // instead of falling back to disk and pulling old-release entries
+            // back into the dashboard/summary.
+            self.read_model.tail(capacity)
+        } else {
+            let oldest = self.read_model.oldest_sequence()?;
+            match filter.after {
+                Some(after) => {
+                    // The cursor must be inside the retained window (or exactly one
+                    // before its oldest event). `since` is then complete up to hwm.
+                    if after.saturating_add(1) < oldest {
+                        return None;
+                    }
+                    self.read_model.since(after, capacity)
+                }
+                None => self.read_model.tail(capacity),
+            }
+        };
+        events.retain(|event| event_matches(event, filter));
+        if filter.after.is_some() {
+            events.truncate(limit);
+        } else if events.len() > limit {
+            let skip = events.len() - limit;
+            events.drain(..skip);
+        }
+        // When the model is exactly caught up, this IS the authoritative recent
+        // window. A sparse namespace legitimately yields fewer than `limit`
+        // matches; do not fall back to the ledger just to backfill history (that
+        // turned every dashboard summary into a 2000-frame segment read). Older
+        // history is requested explicitly with a cursor/time range.
+        self.read_model_hits.fetch_add(1, Ordering::Relaxed);
+        Some(events)
+    }
+
     async fn on_artifact_put(&self, args: &serde_json::Value) -> Result<Vec<u8>, RuntimeError> {
-        let data_b64 = args
-            .get("data")
-            .and_then(|d| d.as_str())
-            .ok_or_else(|| RuntimeError::BadArgs {
-                method: "artifact.put".into(),
-                detail: "missing data".into(),
-            })?;
-        let data = base64_decode(data_b64)
-            .map_err(|e| RuntimeError::BadArgs { method: "artifact.put".into(), detail: e })?;
+        let data = if let Some(utf8) = args.get("utf8").and_then(|d| d.as_str()) {
+            utf8.as_bytes().to_vec()
+        } else {
+            let data_b64 = args
+                .get("data")
+                .and_then(|d| d.as_str())
+                .ok_or_else(|| RuntimeError::BadArgs {
+                    method: "artifact.put".into(),
+                    detail: "missing data or utf8".into(),
+                })?;
+            base64_decode(data_b64)
+                .map_err(|e| RuntimeError::BadArgs { method: "artifact.put".into(), detail: e })?
+        };
         let media_type = args.get("media_type").and_then(|m| m.as_str()).unwrap_or("application/octet-stream");
         let logical_type = args.get("logical_type").and_then(|m| m.as_str()).unwrap_or("blob");
-        let hash = self.cas.put(&data, media_type, logical_type, "naf:artifact.put")?;
+        let (hash, deduplicated) =
+            self.cas
+                .put_with_status(&data, media_type, logical_type, "naf:artifact.put")?;
         Ok(serde_json::to_vec(&serde_json::json!({
             "artifact_uri": format!("artifact://blake3/{}", hash.as_hex()),
-            "deduplicated": false,
+            "deduplicated": deduplicated,
+            "size": data.len(),
         }))
         .unwrap())
     }
@@ -1763,12 +2003,56 @@ impl LatticeRuntime {
                 method: "artifact.open".into(),
                 detail: "not an artifact://blake3 URI".into(),
             })?;
-        let opened = self.cas.open(hash)?;
-        let data = std::fs::read(&opened.owned_path)?;
+        let _opened = self.cas.open(hash)?;
+        let data = self.cas.read(hash)?;
+        let as_utf8 = args.get("encoding").and_then(|e| e.as_str()) == Some("utf8");
+        if as_utf8 {
+            if let Ok(text) = String::from_utf8(data.clone()) {
+                return Ok(serde_json::to_vec(&serde_json::json!({
+                    "artifact_uri": uri,
+                    "utf8": text,
+                    "size": data.len(),
+                }))
+                .unwrap());
+            }
+        }
         Ok(serde_json::to_vec(&serde_json::json!({
             "artifact_uri": uri,
             "data": base64_encode(&data),
             "size": data.len(),
+        }))
+        .unwrap())
+    }
+
+    async fn on_artifact_open_range(&self, args: &serde_json::Value) -> Result<Vec<u8>, RuntimeError> {
+        let uri = args.get("artifact_uri").and_then(|u| u.as_str()).ok_or_else(|| {
+            RuntimeError::BadArgs {
+                method: "artifact.open_range".into(),
+                detail: "missing artifact_uri".into(),
+            }
+        })?;
+        let hash = uri
+            .strip_prefix("artifact://blake3/")
+            .ok_or_else(|| RuntimeError::BadArgs {
+                method: "artifact.open_range".into(),
+                detail: "not an artifact://blake3 URI".into(),
+            })?;
+        let data = self.cas.read(hash)?;
+        let total = data.len();
+        let offset = (args.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize).min(total);
+        let max_len = args
+            .get("len")
+            .and_then(|v| v.as_u64())
+            .map(|n| n as usize)
+            .unwrap_or(total.saturating_sub(offset));
+        let end = offset.saturating_add(max_len).min(total);
+        let slice = &data[offset..end];
+        Ok(serde_json::to_vec(&serde_json::json!({
+            "artifact_uri": uri,
+            "data": base64_encode(slice),
+            "offset": offset,
+            "len": slice.len(),
+            "total_size": total,
         }))
         .unwrap())
     }
@@ -1785,6 +2069,35 @@ impl LatticeRuntime {
         Ok(serde_json::to_vec(&serde_json::json!({ "verified": ok })).unwrap())
     }
 
+    async fn on_artifact_delete(&self, args: &serde_json::Value) -> Result<Vec<u8>, RuntimeError> {
+        let uris: Vec<String> = if let Some(arr) = args.get("artifact_uris").and_then(|v| v.as_array()) {
+            arr.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()
+        } else if let Some(single) = args.get("artifact_uri").and_then(|v| v.as_str()) {
+            vec![single.to_string()]
+        } else {
+            return Err(RuntimeError::BadArgs {
+                method: "artifact.delete".into(),
+                detail: "missing artifact_uri or artifact_uris".into(),
+            });
+        };
+        let mut deleted = 0usize;
+        let mut reclaimed_bytes = 0u64;
+        for uri in &uris {
+            let hash = uri.strip_prefix("artifact://blake3/").unwrap_or(uri.as_str());
+            let bytes = self.cas.delete(hash)?;
+            if bytes > 0 {
+                deleted += 1;
+                reclaimed_bytes += bytes;
+            }
+        }
+        Ok(serde_json::to_vec(&serde_json::json!({
+            "ok": true,
+            "deleted": deleted,
+            "reclaimed_bytes": reclaimed_bytes,
+        }))
+        .unwrap())
+    }
+
     async fn on_entity_get(&self, args: &serde_json::Value) -> Result<Vec<u8>, RuntimeError> {
         let uri = args.get("uri").and_then(|u| u.as_str()).ok_or_else(|| {
             RuntimeError::BadArgs { method: "entity.get".into(), detail: "missing uri".into() }
@@ -1798,6 +2111,292 @@ impl LatticeRuntime {
             .unwrap()),
             None => Ok(serde_json::to_vec(&serde_json::json!({ "uri": uri, "state": null })).unwrap()),
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // `hot.v1` — Ordered transactional LSM hotstore (`FjallTxStore`)
+    // -------------------------------------------------------------------------
+
+    fn decode_hot_bytes(raw: &str, b64: bool, method: &str) -> Result<Vec<u8>, RuntimeError> {
+        if b64 {
+            base64_decode(raw).map_err(|e| RuntimeError::BadArgs {
+                method: method.into(),
+                detail: e,
+            })
+        } else {
+            Ok(raw.as_bytes().to_vec())
+        }
+    }
+
+    fn encode_hot_bytes(bytes: Vec<u8>, b64: bool) -> serde_json::Value {
+        if b64 {
+            serde_json::Value::String(base64_encode(&bytes))
+        } else {
+            match String::from_utf8(bytes) {
+                Ok(s) => serde_json::Value::String(s),
+                Err(err) => serde_json::Value::String(base64_encode(err.as_bytes())),
+            }
+        }
+    }
+
+    fn on_hot_get(&self, args: &serde_json::Value) -> Result<Vec<u8>, RuntimeError> {
+        let b64 = args.get("encoding").and_then(|v| v.as_str()) == Some("b64");
+        let key_str = args.get("key").and_then(|v| v.as_str()).ok_or_else(|| {
+            RuntimeError::BadArgs {
+                method: "hot.get".into(),
+                detail: "missing key".into(),
+            }
+        })?;
+        let key = Self::decode_hot_bytes(key_str, b64, "hot.get")?;
+        match self.fjall.get(&key)? {
+            Some(val) => Ok(serde_json::to_vec(&serde_json::json!({
+                "found": true,
+                "value": Self::encode_hot_bytes(val, b64),
+            }))
+            .unwrap()),
+            None => Ok(serde_json::to_vec(&serde_json::json!({
+                "found": false,
+                "value": serde_json::Value::Null,
+            }))
+            .unwrap()),
+        }
+    }
+
+    fn on_hot_get_many(&self, args: &serde_json::Value) -> Result<Vec<u8>, RuntimeError> {
+        let b64 = args.get("encoding").and_then(|v| v.as_str()) == Some("b64");
+        let arr = args
+            .get("keys")
+            .and_then(|v| v.as_array())
+            .ok_or_else(|| RuntimeError::BadArgs {
+                method: "hot.get_many".into(),
+                detail: "missing keys".into(),
+            })?;
+        let mut keys = Vec::with_capacity(arr.len());
+        for item in arr {
+            let s = item.as_str().ok_or_else(|| RuntimeError::BadArgs {
+                method: "hot.get_many".into(),
+                detail: "key must be string".into(),
+            })?;
+            keys.push(Self::decode_hot_bytes(s, b64, "hot.get_many")?);
+        }
+        let raw_vals = self.fjall.get_many(&keys)?;
+        let values: Vec<serde_json::Value> = raw_vals
+            .into_iter()
+            .map(|opt| match opt {
+                Some(v) => Self::encode_hot_bytes(v, b64),
+                None => serde_json::Value::Null,
+            })
+            .collect();
+        Ok(serde_json::to_vec(&serde_json::json!({ "values": values })).unwrap())
+    }
+
+    fn on_hot_scan_prefix(&self, args: &serde_json::Value) -> Result<Vec<u8>, RuntimeError> {
+        let b64 = args.get("encoding").and_then(|v| v.as_str()) == Some("b64");
+        let prefix_str = args
+            .get("prefix")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| RuntimeError::BadArgs {
+                method: "hot.scan_prefix".into(),
+                detail: "missing prefix".into(),
+            })?;
+        let prefix = Self::decode_hot_bytes(prefix_str, b64, "hot.scan_prefix")?;
+        let limit = args
+            .get("limit")
+            .and_then(|v| v.as_u64())
+            .map(|n| (n as usize).clamp(1, 50_000));
+        let reverse = args.get("reverse").and_then(|v| v.as_bool()).unwrap_or(false);
+        let keys_only = args.get("keys_only").and_then(|v| v.as_bool()).unwrap_or(false);
+        let rows = if reverse {
+            self.fjall.scan_prefix_rev(&prefix, limit)?
+        } else {
+            self.fjall.scan_prefix(&prefix, limit)?
+        };
+        let items: Vec<serde_json::Value> = rows
+            .into_iter()
+            .map(|(k, v)| {
+                let k_val = Self::encode_hot_bytes(k, b64);
+                if keys_only {
+                    serde_json::json!({ "k": k_val })
+                } else {
+                    serde_json::json!({ "k": k_val, "v": Self::encode_hot_bytes(v, b64) })
+                }
+            })
+            .collect();
+        Ok(serde_json::to_vec(&serde_json::json!({ "items": items })).unwrap())
+    }
+
+    fn on_hot_scan_range(&self, args: &serde_json::Value) -> Result<Vec<u8>, RuntimeError> {
+        let b64 = args.get("encoding").and_then(|v| v.as_str()) == Some("b64");
+        let start_str = args
+            .get("start")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| RuntimeError::BadArgs {
+                method: "hot.scan_range".into(),
+                detail: "missing start".into(),
+            })?;
+        let start = Self::decode_hot_bytes(start_str, b64, "hot.scan_range")?;
+        let end = match args.get("end").and_then(|v| v.as_str()) {
+            Some(s) if !s.is_empty() => Some(Self::decode_hot_bytes(s, b64, "hot.scan_range")?),
+            _ => None,
+        };
+        let limit = (args.get("limit").and_then(|v| v.as_u64()).unwrap_or(1_000) as usize)
+            .clamp(1, 50_000);
+        let reverse = args.get("reverse").and_then(|v| v.as_bool()).unwrap_or(false);
+        let keys_only = args.get("keys_only").and_then(|v| v.as_bool()).unwrap_or(false);
+        let rows = if reverse {
+            self.fjall.scan_range_rev(&start, end.as_deref(), limit)?
+        } else {
+            self.fjall.scan_range(&start, end.as_deref(), limit)?
+        };
+        let items: Vec<serde_json::Value> = rows
+            .into_iter()
+            .map(|(k, v)| {
+                let k_val = Self::encode_hot_bytes(k, b64);
+                if keys_only {
+                    serde_json::json!({ "k": k_val })
+                } else {
+                    serde_json::json!({ "k": k_val, "v": Self::encode_hot_bytes(v, b64) })
+                }
+            })
+            .collect();
+        Ok(serde_json::to_vec(&serde_json::json!({ "items": items })).unwrap())
+    }
+
+    fn on_hot_write_batch(&self, args: &serde_json::Value) -> Result<Vec<u8>, RuntimeError> {
+        let b64 = args.get("encoding").and_then(|v| v.as_str()) == Some("b64");
+        let durable_sync = args.get("sync").and_then(|v| v.as_bool()).unwrap_or(false);
+        let ops = args
+            .get("ops")
+            .and_then(|v| v.as_array())
+            .ok_or_else(|| RuntimeError::BadArgs {
+                method: "hot.write_batch".into(),
+                detail: "missing ops".into(),
+            })?;
+
+        struct DecodedOp {
+            put: bool,
+            key: Vec<u8>,
+            val: Vec<u8>,
+            if_absent: bool,
+            expect: Option<Option<Vec<u8>>>,
+        }
+
+        let mut decoded = Vec::with_capacity(ops.len());
+        for item in ops {
+            let op_kind = item.get("op").and_then(|v| v.as_str()).unwrap_or("put");
+            let put = match op_kind {
+                "put" => true,
+                "del" | "delete" => false,
+                other => {
+                    return Err(RuntimeError::BadArgs {
+                        method: "hot.write_batch".into(),
+                        detail: format!("unknown op {other}"),
+                    })
+                }
+            };
+            let k_str = item.get("k").and_then(|v| v.as_str()).ok_or_else(|| {
+                RuntimeError::BadArgs {
+                    method: "hot.write_batch".into(),
+                    detail: "missing k".into(),
+                }
+            })?;
+            let key = Self::decode_hot_bytes(k_str, b64, "hot.write_batch")?;
+            let val = if put {
+                let v_str = item.get("v").and_then(|v| v.as_str()).unwrap_or("");
+                Self::decode_hot_bytes(v_str, b64, "hot.write_batch")?
+            } else {
+                Vec::new()
+            };
+            let if_absent = item.get("if_absent").and_then(|v| v.as_bool()).unwrap_or(false);
+            let expect = match item.get("expect") {
+                None => None,
+                Some(serde_json::Value::Null) => Some(None),
+                Some(serde_json::Value::String(s)) => {
+                    Some(Some(Self::decode_hot_bytes(s, b64, "hot.write_batch")?))
+                }
+                _ => {
+                    return Err(RuntimeError::BadArgs {
+                        method: "hot.write_batch".into(),
+                        detail: "expect must be string or null".into(),
+                    })
+                }
+            };
+            decoded.push(DecodedOp {
+                put,
+                key,
+                val,
+                if_absent,
+                expect,
+            });
+        }
+
+        let (applied, skipped) = self.fjall.write_tx(durable_sync, |tx| {
+            let mut applied = 0usize;
+            let mut skipped = 0usize;
+            for op in &decoded {
+                if op.if_absent && tx.contains_key(&op.key)? {
+                    skipped += 1;
+                    continue;
+                }
+                if let Some(expected) = &op.expect {
+                    let current = tx.get(&op.key)?;
+                    if &current != expected {
+                        skipped += 1;
+                        continue;
+                    }
+                }
+                if op.put {
+                    tx.insert(&op.key, &op.val);
+                } else {
+                    tx.remove(&op.key);
+                }
+                applied += 1;
+            }
+            Ok((applied, skipped))
+        })?;
+
+        Ok(serde_json::to_vec(&serde_json::json!({
+            "ok": true,
+            "applied": applied,
+            "skipped": skipped,
+        }))
+        .unwrap())
+    }
+
+    fn on_hot_delete_prefix(&self, args: &serde_json::Value) -> Result<Vec<u8>, RuntimeError> {
+        let b64 = args.get("encoding").and_then(|v| v.as_str()) == Some("b64");
+        let durable_sync = args.get("sync").and_then(|v| v.as_bool()).unwrap_or(false);
+        let prefix_str = args
+            .get("prefix")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| RuntimeError::BadArgs {
+                method: "hot.delete_prefix".into(),
+                detail: "missing prefix".into(),
+            })?;
+        let prefix = Self::decode_hot_bytes(prefix_str, b64, "hot.delete_prefix")?;
+        let deleted = self.fjall.write_tx(durable_sync, |tx| {
+            let existing = tx.scan_prefix(&prefix, None)?;
+            let count = existing.len();
+            for (k, _) in existing {
+                tx.remove(&k);
+            }
+            Ok(count)
+        })?;
+        Ok(serde_json::to_vec(&serde_json::json!({
+            "ok": true,
+            "deleted": deleted,
+        }))
+        .unwrap())
+    }
+
+    fn on_hot_compact(&self) -> Result<Vec<u8>, RuntimeError> {
+        self.fjall.compact_all()?;
+        let disk_bytes = self.fjall.disk_space().unwrap_or(0);
+        Ok(serde_json::to_vec(&serde_json::json!({
+            "ok": true,
+            "disk_bytes": disk_bytes,
+        }))
+        .unwrap())
     }
 
     /// `index.query { dim, value, time_from_ms?, time_to_ms?, limit }` — first-class
@@ -1960,6 +2559,48 @@ fn required_u64(
             method: method.to_string(),
             detail: format!("missing or zero {key}"),
         })
+}
+
+/// Apply the exact-match filters of an `EventScanFilter` to a canonical event.
+fn event_matches(event: &CanonicalEvent, filter: &EventScanFilter) -> bool {
+    if let Some(namespace) = &filter.namespace {
+        if event.namespace != *namespace {
+            return false;
+        }
+    }
+    if let Some(event_type) = &filter.event_type {
+        if event.event_type != *event_type {
+            return false;
+        }
+    }
+    if let Some(entity_id) = &filter.entity_id {
+        if event.entity_id.as_ref().map(|id| id.uri.as_str()) != Some(entity_id.as_str()) {
+            return false;
+        }
+    }
+    if let Some(correlation_id) = &filter.correlation_id {
+        if event.correlation_id.as_deref() != Some(correlation_id.as_str()) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Wire-shape a canonical event exactly like the ledger scan path.
+fn canonical_event_json(event: &CanonicalEvent) -> serde_json::Value {
+    serde_json::json!({
+        "runtime_sequence": event.runtime_sequence,
+        "event_id": event.event_id.to_string(),
+        "timestamp_utc_ms": event.timestamp_utc_ms,
+        "namespace": event.namespace,
+        "entity_id": event.entity_id.as_ref().map(|id| id.uri.clone()),
+        "event_type": event.event_type,
+        "correlation_id": event.correlation_id.clone().unwrap_or_default(),
+        "causation_id": event.causation_id.clone().unwrap_or_default(),
+        "producer_app": event.producer_app,
+        "payload": serde_json::from_slice::<serde_json::Value>(&event.payload_bytes)
+            .unwrap_or(serde_json::Value::Null),
+    })
 }
 
 /// Build a `CanonicalEvent` from NAF JSON event args.
@@ -2134,7 +2775,7 @@ mod tests {
         assert!(describe["root"].is_string());
         assert_eq!(
             describe["features"],
-            serde_json::json!(["lifecycle_api", "maintenance_api", "storage_api"])
+            serde_json::json!(["hot_v1", "lifecycle_api", "maintenance_api", "storage_api"])
         );
 
         rt.set_dashboard_version("0.1.0");
@@ -2145,6 +2786,7 @@ mod tests {
         assert_eq!(
             describe["features"],
             serde_json::json!([
+                "hot_v1",
                 "lifecycle_api",
                 "maintenance_api",
                 "search_api",
@@ -2560,6 +3202,245 @@ let batch = serde_json::json!({
 
         // 4) Durable cursor advanced past both appended events.
         assert!(rt.multi_dim_index.applied_sequence() >= 2, "index cursor did not advance");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// CQRS equivalence: the in-memory fast path and the authoritative ledger
+    /// must return the same events for the same cursor/filter. This covers a
+    /// populated namespace and an empty namespace (no accidental fallback).
+    #[test]
+    fn cqrs_fast_path_and_ledger_are_equivalent_for_same_cursor() {
+        let root = temp_root("cqrs-equivalence");
+        let rt = LatticeRuntime::open(RuntimeConfig {
+            root: root.clone(),
+            ledger_segment_bytes: 128 * 1024 * 1024,
+        })
+        .expect("open runtime");
+        let batch = serde_json::json!({
+            "namespace": "observability.log.v1",
+            "events": [
+                {"event_type": "log.record", "payload": {"message": "e1"}},
+                {"event_type": "log.record", "payload": {"message": "e2"}},
+                {"event_type": "log.record", "payload": {"message": "e3"}},
+                {"event_type": "log.record", "payload": {"message": "e4"}},
+                {"event_type": "log.record", "payload": {"message": "e5"}}
+            ]
+        });
+        rt.dispatch(
+            "event.append_batch",
+            &serde_json::to_vec(&batch).unwrap(),
+            "cqrs-test",
+            None,
+        )
+        .expect("append batch");
+        let hwm = rt.rt.block_on(rt.ledger.last_sequence());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while rt.read_model.applied_sequence() < hwm {
+            assert!(std::time::Instant::now() < deadline, "read model catch-up timeout");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+
+        let filter = EventScanFilter {
+            after: Some(hwm.saturating_sub(4)),
+            limit: Some(10),
+            namespace: Some("observability.log.v1".to_string()),
+            ..Default::default()
+        };
+        let fast = rt
+            .read_model_range(hwm, &filter, 10)
+            .expect("fast path must be available");
+        let ledger = rt.ledger.scan_events(&filter).expect("ledger scan");
+        let fast_seq: Vec<u64> = fast.iter().map(|event| event.runtime_sequence).collect();
+        let ledger_seq: Vec<u64> = ledger.iter().map(|event| event.runtime_sequence).collect();
+        assert_eq!(fast_seq, ledger_seq, "same cursor must yield same order/content");
+        assert_eq!(fast_seq.len(), 4);
+
+        let empty_filter = EventScanFilter {
+            after: Some(hwm.saturating_sub(4)),
+            limit: Some(10),
+            namespace: Some("namespace.with.no.events".to_string()),
+            ..Default::default()
+        };
+        let empty_fast = rt
+            .read_model_range(hwm, &empty_filter, 10)
+            .expect("empty namespace still served from the fresh model");
+        let empty_ledger = rt.ledger.scan_events(&empty_filter).expect("ledger scan");
+        assert!(empty_fast.is_empty());
+        assert!(empty_ledger.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// P0 regression: once the read model is exactly caught up, live tail and
+    /// cursor reads must be served from memory (read_model_hits), not a ledger
+    /// scan. The wire shape stays identical.
+    #[test]
+    fn live_tail_and_cursor_use_read_model_when_caught_up() {
+        let root = temp_root("readmodel-live");
+        // Do not mutate the process-global NAI_LATTICE_ROOT here: Rust tests run
+        // in parallel and a sibling test may be opening its own runtime.
+        let rt = LatticeRuntime::open(RuntimeConfig {
+            root: root.clone(),
+            ledger_segment_bytes: 128 * 1024 * 1024,
+        })
+        .expect("open runtime");
+        let batch = serde_json::json!({
+            "namespace": "observability.log.v1",
+            "events": [
+                {"event_type": "log.record", "payload": {"level": "info", "message": "alpha"}},
+                {"event_type": "log.record", "payload": {"level": "info", "message": "bravo"}},
+                {"event_type": "log.record", "payload": {"level": "warn", "message": "charlie"}}
+            ]
+        });
+        rt.dispatch(
+            "event.append_batch",
+            &serde_json::to_vec(&batch).unwrap(),
+            "read-model-test",
+            None,
+        )
+        .expect("append batch");
+
+        let hwm = rt.health()["ledger_high_water_mark"]
+            .as_u64()
+            .expect("hwm");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while rt.read_model.applied_sequence() < hwm {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "read model did not catch up to hwm {hwm}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+
+        let before = rt
+            .read_path_stats()["readModelHits"]
+            .as_u64()
+            .unwrap_or(0);
+        let tail = dispatch_json(
+            &rt,
+            "event.read_range",
+            serde_json::json!({"tail": true, "limit": 2}),
+        );
+        let events = tail["events"].as_array().expect("tail events");
+        assert_eq!(events.len(), 2, "bounded tail length");
+        assert_eq!(events[0]["payload"]["message"], "bravo");
+        assert_eq!(events[1]["payload"]["message"], "charlie");
+        let after_tail = rt
+            .read_path_stats()["readModelHits"]
+            .as_u64()
+            .unwrap_or(0);
+        assert!(
+            after_tail > before,
+            "tail must hit the read model (before={before}, after={after_tail})"
+        );
+
+        let cursor = dispatch_json(
+            &rt,
+            "event.read_range",
+            serde_json::json!({"after": hwm.saturating_sub(3), "limit": 10}),
+        );
+        let cursor_events = cursor["events"].as_array().expect("cursor events");
+        assert_eq!(cursor_events.len(), 3, "cursor window");
+        assert_eq!(cursor_events[0]["payload"]["message"], "alpha");
+        assert_eq!(cursor_events[2]["payload"]["message"], "charlie");
+        let after_cursor = rt
+            .read_path_stats()["readModelHits"]
+            .as_u64()
+            .unwrap_or(0);
+        assert!(after_cursor > after_tail, "cursor read must hit the read model");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn hot_v1_and_cas_open_range_roundtrip() {
+        let (_dir, root) = isolated_root();
+        let rt = LatticeRuntime::open(RuntimeConfig {
+            root: root.clone(),
+            ledger_segment_bytes: 64 * 1024 * 1024,
+        })
+        .expect("open runtime");
+
+        let w = dispatch_json(
+            &rt,
+            "hot.write_batch",
+            serde_json::json!({
+                "ops": [
+                    { "op": "put", "k": "kilo/ses/001", "v": "{\"id\":\"001\"}", "if_absent": true },
+                    { "op": "put", "k": "kilo/ses/001", "v": "{\"id\":\"overwrite\"}", "if_absent": true },
+                    { "op": "put", "k": "kilo/ses/002", "v": "{\"id\":\"002\"}" },
+                    { "op": "put", "k": "kilo/ses/003", "v": "{\"id\":\"003\"}" },
+                ],
+                "sync": true
+            }),
+        );
+        assert_eq!(w["ok"], true);
+        assert_eq!(w["applied"], 3);
+        assert_eq!(w["skipped"], 1);
+
+        let g1 = dispatch_json(&rt, "hot.get", serde_json::json!({ "key": "kilo/ses/001" }));
+        assert_eq!(g1["found"], true);
+        assert_eq!(g1["value"], "{\"id\":\"001\"}");
+
+        let gm = dispatch_json(
+            &rt,
+            "hot.get_many",
+            serde_json::json!({ "keys": ["kilo/ses/001", "kilo/ses/missing", "kilo/ses/003"] }),
+        );
+        assert_eq!(
+            gm["values"],
+            serde_json::json!(["{\"id\":\"001\"}", null, "{\"id\":\"003\"}"])
+        );
+
+        let scan_rev = dispatch_json(
+            &rt,
+            "hot.scan_prefix",
+            serde_json::json!({ "prefix": "kilo/ses/", "reverse": true, "limit": 2 }),
+        );
+        let items = scan_rev["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["k"], "kilo/ses/003");
+        assert_eq!(items[1]["k"], "kilo/ses/002");
+
+        let range = dispatch_json(
+            &rt,
+            "hot.scan_range",
+            serde_json::json!({ "start": "kilo/ses/001", "end": "kilo/ses/003", "keys_only": true }),
+        );
+        let ritems = range["items"].as_array().unwrap();
+        assert_eq!(ritems.len(), 2);
+        assert_eq!(ritems[0]["k"], "kilo/ses/001");
+        assert_eq!(ritems[1]["k"], "kilo/ses/002");
+
+        let del = dispatch_json(
+            &rt,
+            "hot.delete_prefix",
+            serde_json::json!({ "prefix": "kilo/ses/", "sync": true }),
+        );
+        assert_eq!(del["deleted"], 3);
+
+        let put1 = dispatch_json(
+            &rt,
+            "artifact.put",
+            serde_json::json!({ "utf8": "hello lattice cas payload" }),
+        );
+        assert_eq!(put1["deduplicated"], false);
+        let uri = put1["artifact_uri"].as_str().unwrap().to_string();
+
+        let put2 = dispatch_json(
+            &rt,
+            "artifact.put",
+            serde_json::json!({ "utf8": "hello lattice cas payload" }),
+        );
+        assert_eq!(put2["deduplicated"], true);
+        assert_eq!(put2["artifact_uri"], uri);
+
+        let slice = dispatch_json(
+            &rt,
+            "artifact.open_range",
+            serde_json::json!({ "artifact_uri": uri, "offset": 6, "len": 7 }),
+        );
+        assert_eq!(slice["total_size"], 25);
+        assert_eq!(slice["len"], 7);
+
         let _ = std::fs::remove_dir_all(&root);
     }
 }

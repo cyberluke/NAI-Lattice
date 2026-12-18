@@ -1,0 +1,328 @@
+/*
+ * Markets terminal density.
+ *
+ * Bloomberg-grade market surfaces are read as data, not as a landing page.
+ * The observability copy, explanatory subtitles, empty footers and oversized
+ * headers are removed inside the Markets preset only; the same components keep
+ * their normal presentation in Saigon. Selectors sit above the scoped
+ * component styles on purpose, and every rule is scoped to the workspace root.
+ *
+ * Tab height intentionally follows the user's appearance contract (42px
+ * default). The previous 30px Markets squeeze stole the room the tab header
+ * needs and forced a painted horizontal scrollbar lane.
+ */
+
+[data-nai-preset='markets'] .dv-content-container :is(.chart-panel, .markets-panel, .company-panel, .news-panel, .research-panel) {
+  gap: 6px;
+  padding: 8px 10px;
+}
+
+[data-nai-preset='markets'] .dv-content-container :is(.chart-panel, .markets-panel, .company-panel, .news-panel, .research-panel) .panel-head {
+  gap: 8px;
+  padding-bottom: 5px;
+}
+
+[data-nai-preset='markets'] .dv-content-container :is(.chart-panel, .markets-panel, .company-panel, .news-panel, .research-panel) .panel-head h2 {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.25;
+}
+
+[data-nai-preset='markets'] .dv-content-container :is(.chart-panel, .markets-panel, .company-panel, .news-panel, .research-panel) .eyebrow,
+[data-nai-preset='markets'] .dv-content-container :is(.chart-panel, .markets-panel, .company-panel, .news-panel, .research-panel) .subtle {
+  display: none;
+}
+
+/* Keep the provenance word (DEMO/live/cached), drop the repeated provider and
+   timestamp; the panel header already carries the as-of context. */
+[data-nai-preset='markets'] .dv-content-container .prov-detail {
+  display: none;
+}
+
+[data-nai-preset='markets'] .dv-content-container :is(.chart-panel, .markets-panel, .company-panel, .news-panel) .panel-footer {
+  padding-top: 4px;
+  font-size: 8px;
+  gap: 4px 8px;
+}
+
+[data-nai-preset='markets'] .dv-content-container :is(.chart-panel, .markets-panel, .company-panel, .news-panel) .panel-footer > span:first-child {
+  display: none;
+}
+
+/* Chart: one compact instrument row; the chart gets the reclaimed height. */
+[data-nai-preset='markets'] .dv-content-container .chart-panel .panel-head {
+  align-items: center;
+  flex-wrap: nowrap;
+  padding-bottom: 4px;
+}
+
+[data-nai-preset='markets'] .dv-content-container .chart-panel .instrument {
+  display: flex;
+  align-items: baseline;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  min-width: 0;
+}
+
+[data-nai-preset='markets'] .dv-content-container .chart-panel .instrument h2 {
+  display: flex;
+  gap: 6px;
+  font-size: 16px;
+  margin: 0;
+}
+
+[data-nai-preset='markets'] .dv-content-container .chart-panel .instrument-name {
+  font-size: 11px;
+}
+
+[data-nai-preset='markets'] .dv-content-container .chart-panel .price-line {
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+}
+
+[data-nai-preset='markets'] .dv-content-container .chart-panel .price {
+  font-size: 18px;
+}
+
+[data-nai-preset='markets'] .dv-content-container .chart-panel .price-change {
+  font-size: 10px;
+}
+
+[data-nai-preset='markets'] .dv-content-container .chart-panel .chart-body {
+  margin-top: 4px;
+}
+
+[data-nai-preset='markets'] .dv-content-container .chart-panel .chart-footer {
+  display: none;
+}
+
+/* Watchlist: a quote table, not a provider form. */
+[data-nai-preset='markets'] .dv-content-container .markets-panel .panel-head {
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-end;
+  min-height: 18px;
+  padding-bottom: 3px;
+}
+
+[data-nai-preset='markets'] .dv-content-container .markets-panel .panel-head > div:first-child {
+  display: none;
+}
+
+[data-nai-preset='markets'] .dv-content-container .markets-panel .head-meta {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+
+[data-nai-preset='markets'] .dv-content-container .markets-panel .provider-row {
+  gap: 4px;
+}
+
+[data-nai-preset='markets'] .dv-content-container .markets-panel .field span {
+  font-size: 8px;
+}
+
+[data-nai-preset='markets'] .dv-content-container .markets-panel select,
+[data-nai-preset='markets'] .dv-content-container .markets-panel input {
+  height: 22px;
+  font-size: 10px;
+}
+
+[data-nai-preset='markets'] .dv-content-container .markets-panel .quote-table th {
+  padding: 3px 5px;
+  font-size: 8px;
+}
+
+[data-nai-preset='markets'] .dv-content-container .markets-panel .quote-table td {
+  padding: 3px 5px;
+  font-size: 11px;
+}
+
+[data-nai-preset='markets'] .dv-content-container .markets-panel .panel-footer {
+  display: none;
+}
+
+/* Company: facts first, synthetic prose last (hidden in terminal mode). */
+[data-nai-preset='markets'] .dv-content-container .company-panel .panel-head {
+  align-items: flex-start;
+  flex-wrap: wrap;
+  padding-bottom: 3px;
+}
+
+[data-nai-preset='markets'] .dv-content-container .company-panel .panel-head > div:first-child {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+}
+
+[data-nai-preset='markets'] .dv-content-container .company-panel .panel-head h2 {
+  font-size: 14px;
+}
+
+[data-nai-preset='markets'] .dv-content-container .company-panel .company-name {
+  margin: 0;
+}
+
+[data-nai-preset='markets'] .dv-content-container .company-panel .head-actions {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+
+[data-nai-preset='markets'] .dv-content-container .company-panel .profile-grid {
+  gap: 3px 8px;
+  padding: 6px 8px;
+  grid-template-columns: 78px minmax(0, 1fr);
+}
+
+[data-nai-preset='markets'] .dv-content-container .company-panel .profile-grid dt {
+  font-size: 8px;
+}
+
+[data-nai-preset='markets'] .dv-content-container .company-panel .profile-grid dd {
+  font-size: 10.5px;
+}
+
+[data-nai-preset='markets'] .dv-content-container .company-panel .company-name {
+  font-size: 11px;
+}
+
+[data-nai-preset='markets'] .dv-content-container .company-panel .description {
+  display: flex;
+  gap: 3px;
+  padding: 6px 8px;
+}
+
+[data-nai-preset='markets'] .dv-content-container .company-panel .description p {
+  display: -webkit-box;
+  overflow: hidden;
+  font-size: 10px;
+  line-height: 1.4;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+[data-nai-preset='markets'] .dv-content-container .company-panel .panel-footer {
+  display: none;
+}
+
+[data-nai-preset='markets'] .dv-content-container .company-panel .dossier-button {
+  height: 22px;
+  font-size: 8px;
+}
+
+/* News: more headlines per screen. */
+[data-nai-preset='markets'] .dv-content-container .news-panel .panel-head {
+  align-items: center;
+}
+
+[data-nai-preset='markets'] .dv-content-container .news-panel .head-meta {
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+[data-nai-preset='markets'] .dv-content-container .news-panel .news-item {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--nai-line);
+  border-left: 3px solid transparent;
+  cursor: pointer;
+  user-select: text;
+  -webkit-user-select: text;
+  transition: all 120ms ease;
+}
+
+[data-nai-preset='markets'] .dv-content-container .news-panel .news-item:hover {
+  background: var(--nai-panel-2, #182026);
+}
+
+[data-nai-preset='markets'] .dv-content-container .news-panel .news-item--selected {
+  border-left: 3px solid var(--nai-accent);
+  background: color-mix(in srgb, var(--nai-accent) 8%, var(--nai-panel));
+}
+
+[data-nai-preset='markets'] .dv-content-container .news-panel .news-title,
+[data-nai-preset='markets'] .dv-content-container .news-panel .news-summary {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+[data-nai-preset='markets'] .dv-content-container .news-panel .news-title {
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+
+[data-nai-preset='markets'] .dv-content-container .news-panel .news-summary {
+  display: -webkit-box;
+  overflow: hidden;
+  font-size: 10px;
+  line-height: 1.4;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+[data-nai-preset='markets'] .dv-content-container .news-panel .news-tags {
+  gap: 4px;
+  margin-top: 2px;
+}
+
+[data-nai-preset='markets'] .dv-content-container .news-panel .panel-footer {
+  display: none;
+}
+
+/* Research: the permission-scoped controls stay, the essay goes. */
+[data-nai-preset='markets'] .dv-content-container .research-panel .bridge-note,
+[data-nai-preset='markets'] .dv-content-container .research-panel .panel-footer {
+  display: none;
+}
+
+[data-nai-preset='markets'] .dv-content-container .research-panel .context-grid {
+  gap: 3px;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+}
+
+[data-nai-preset='markets'] .dv-content-container .research-panel .context-cell {
+  padding: 4px 6px;
+}
+
+[data-nai-preset='markets'] .dv-content-container .research-panel .label {
+  font-size: 8px;
+}
+
+[data-nai-preset='markets'] .dv-content-container .research-panel .context-cell strong,
+[data-nai-preset='markets'] .dv-content-container .research-panel .context-cell code,
+[data-nai-preset='markets'] .dv-content-container .research-panel .muted {
+  font-size: 10px;
+}
+
+[data-nai-preset='markets'] .dv-content-container .research-panel .request-block,
+[data-nai-preset='markets'] .dv-content-container .research-panel .intent-block,
+[data-nai-preset='markets'] .dv-content-container .research-panel .request-preview {
+  gap: 4px;
+  padding: 6px;
+}
+
+[data-nai-preset='markets'] .dv-content-container .research-panel .question {
+  padding: 5px;
+  font-size: 11px;
+}
+
+[data-nai-preset='markets'] .dv-content-container .research-panel .intent-grid {
+  gap: 3px;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+}
+
+[data-nai-preset='markets'] .dv-content-container .research-panel .intent-grid .btn {
+  height: auto;
+  padding: 3px 6px;
+}
+
+[data-nai-preset='markets'] .dv-content-container .research-panel .btn {
+  height: 20px;
+}

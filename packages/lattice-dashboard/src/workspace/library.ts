@@ -5,6 +5,7 @@
  * workspace schema before Dockview sees it.
  */
 import type { SerializedDockview } from 'dockview-core';
+import { pushHostWorkspaceState } from './host-state';
 import { WORKSPACE_VERSION, validateLayout } from './schema';
 
 export const LAYOUT_LIBRARY_KEY = 'nai.lattice.layouts.v1';
@@ -108,6 +109,15 @@ export function encodeLayoutLibrary(document: LayoutLibraryDocument): string {
   return JSON.stringify(document);
 }
 
+export function defaultGlobalStorage(): StorageLike | null {
+  try {
+    if (typeof window === 'undefined' || window.localStorage === undefined) return null;
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
 export class LayoutLibrary {
   private readonly storage: StorageLike | null;
   private readonly now: () => string;
@@ -156,13 +166,44 @@ export class LayoutLibrary {
     return this.document.layouts;
   }
 
-  private persist(): void {
-    if (this.storage === null) return;
-    try {
-      this.storage.setItem(LAYOUT_LIBRARY_KEY, encodeLayoutLibrary(this.document));
-    } catch {
-      // Storage may be full; the named layout remains usable this session.
+  private persist(notifyHost = true): void {
+    if (this.storage !== null) {
+      try {
+        this.storage.setItem(LAYOUT_LIBRARY_KEY, encodeLayoutLibrary(this.document));
+      } catch {
+        // Storage may be full; the named layout remains usable this session.
+      }
     }
+    if (notifyHost && this.storage === defaultGlobalStorage()) {
+      void pushHostWorkspaceState({ library: this.document });
+    }
+  }
+
+  hydrateFromHost(raw: unknown): boolean {
+    if (raw === null || raw === undefined) return false;
+    const encoded = typeof raw === 'string' ? raw : JSON.stringify(raw);
+    const decoded = decodeLayoutLibrary(encoded);
+    if (decoded.reason !== 'ok' || decoded.document.layouts.length === 0) return false;
+    const existingIds = new Set(this.document.layouts.map((entry) => entry.id));
+    const merged = [...this.document.layouts];
+    let added = false;
+    for (const entry of decoded.document.layouts) {
+      if (!existingIds.has(entry.id)) {
+        merged.push(entry);
+        added = true;
+      }
+    }
+    if (!added) return false;
+    this.document = {
+      version: 1,
+      layouts: merged.slice(0, MAX_NAMED_LAYOUTS),
+    };
+    this.persist(false);
+    return true;
+  }
+
+  exportDocument(): LayoutLibraryDocument {
+    return this.document;
   }
 
   save(name: string, layout: SerializedDockview): NamedLayout | null {

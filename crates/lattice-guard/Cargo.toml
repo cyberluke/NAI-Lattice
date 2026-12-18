@@ -1,0 +1,22 @@
+[package]
+name = "nai-lattice-guard"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+description = "Win11 TPM 2.0 + DPAPI hardware-bound licensing, NLSE v1 AEAD CAS/segment sealing, and .naia C-ABI plugin guard for NAI Lattice."
+
+[dependencies]
+base64.workspace = true
+blake3.workspace = true
+ring = "0.17"
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

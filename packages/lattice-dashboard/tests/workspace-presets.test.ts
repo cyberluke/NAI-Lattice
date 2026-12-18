@@ -10,6 +10,7 @@ import {
 } from '../src/workspace/schema';
 import { WorkspaceStore, type StorageLike } from '../src/workspace/store';
 import {
+  LEGACY_WORKSPACE_PRESET_KEY,
   MARKETS_WORKSPACE_CORRUPT_KEY,
   MARKETS_WORKSPACE_STORAGE_KEY,
   WORKSPACE_PRESET_KEY,
@@ -131,6 +132,12 @@ describe('workspace presets', () => {
     expect(workspaceStorageKey('saigon')).not.toBe(MARKETS_WORKSPACE_STORAGE_KEY);
 
     storage.setItem(WORKSPACE_PRESET_KEY, 'unknown');
+    expect(loadWorkspacePreset(storage)).toBe('saigon');
+  });
+
+  it('starts in Lattice even when the legacy v1 preset was Markets', () => {
+    const storage = new MemoryStorage();
+    storage.setItem(LEGACY_WORKSPACE_PRESET_KEY, 'markets');
     expect(loadWorkspacePreset(storage)).toBe('saigon');
   });
 

@@ -206,9 +206,16 @@ mod tests {
             out.contains("connect-src 'self'"),
             "the directory endpoint must stay same-origin: {out}"
         );
+        // Default runtime policy is fail-closed: only the same-origin shell is
+        // frameable. An authorized capability policy adds the fixed FINOS
+        // origin; that switch is covered by lattice_interop tests.
         assert!(
-            out.contains("frame-src 'self' https://fdc3.finos.org"),
-            "the approved FDC3 frame origin must be explicit: {out}"
+            out.contains("frame-src 'self'"),
+            "the default dashboard must be frame-src 'self': {out}"
+        );
+        assert!(
+            !out.contains("frame-src 'self' https://fdc3.finos.org"),
+            "remote FDC3 embedding must be off without an authorized policy: {out}"
         );
         assert!(
             !out.contains("frame-src https:"),

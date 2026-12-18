@@ -60,6 +60,114 @@ describe('host metrics shaping', () => {
     expect(memoryUsedPercent(metrics.memory)).toBeCloseTo(39.86, 1);
   });
 
+  it('parses the live LUSI models/v1 consumer without exposing a token', () => {
+    const metrics = parseHostMetrics({
+      ...FULL_PAYLOAD,
+      lusi: {
+        state: 'live',
+        protocol: 'models/v1',
+        product: 'lusi',
+        version: '0.4.0',
+        port: 27130,
+        apiVersion: '1',
+        instanceId: 'd98d287bb89f45f684536b944a649a4f',
+        pid: 4648,
+        contractHash: 'a'.repeat(64),
+        baseUrl: 'http://127.0.0.1:27130',
+        modelsUrl: 'http://127.0.0.1:27130/v1/models',
+        apis: [
+          {
+            method: 'GET',
+            path: '/v1/models',
+            description: 'Model catalog and liveness probe used by Lattice',
+            source: 'lattice.host-metrics',
+          },
+          {
+            method: 'POST',
+            path: '/v1/audio/diarizations',
+            description: 'Speaker diarization',
+            source: 'lusi.models.json',
+          },
+        ],
+        ollamaCompat: {
+          available: true,
+          baseUrl: 'http://127.0.0.1:11434',
+          model: 'lusi-aion:latest',
+        },
+        startedAt: '2026-11-26T23:39:16Z',
+        source: 'lusi.models/v1',
+        discoveryPath: 'C:\\Users\\test\\AppData\\Local\\LUSI\\ModelsGateway\\models.json',
+        sampledAt: 1_764_000_000_000,
+        reason: null,
+        token: 'must-not-surface',
+        capabilities: {
+          chat: {
+            available: true,
+            provider: 'aion-instruct-preview',
+            model: 'muffinformer_large',
+            device: 'NPU',
+          },
+          tts: {
+            available: false,
+            backend: 'supertonic',
+            model: 'supertonic-3',
+            device: 'CPU',
+            detail: 'TTS_RUNTIME_MISSING',
+          },
+        },
+        npuModels: [
+          {
+            lane: 'chat',
+            available: true,
+            model: 'muffinformer_large',
+            device: 'NPU',
+            provider: 'aion-instruct-preview',
+          },
+        ],
+        availability: {
+          gateway: { state: 'measured', source: 'lusi.models/v1', reason: null },
+        },
+      },
+    });
+    expect(metrics.lusi?.state).toBe('live');
+    expect(metrics.lusi?.port).toBe(27130);
+    expect(metrics.lusi?.baseUrl).toBe('http://127.0.0.1:27130');
+    expect(metrics.lusi?.modelsUrl).toBe('http://127.0.0.1:27130/v1/models');
+    expect(metrics.lusi?.apiVersion).toBe('1');
+    expect(metrics.lusi?.pid).toBe(4648);
+    expect(metrics.lusi?.apis).toMatchObject([
+      { method: 'GET', path: '/v1/models' },
+      { method: 'POST', path: '/v1/audio/diarizations' },
+    ]);
+    expect(metrics.lusi?.ollamaCompat?.baseUrl).toBe('http://127.0.0.1:11434');
+    expect(metrics.lusi?.capabilities.chat).toMatchObject({
+      available: true,
+      model: 'muffinformer_large',
+      device: 'NPU',
+    });
+    expect(metrics.lusi?.npuModels).toHaveLength(1);
+    expect(JSON.stringify(metrics.lusi)).not.toContain('must-not-surface');
+  });
+
+  it('rejects non-loopback LUSI endpoints instead of trusting them', () => {
+    const metrics = parseHostMetrics({
+      ...FULL_PAYLOAD,
+      lusi: {
+        state: 'live',
+        protocol: 'models/v1',
+        port: 27130,
+        baseUrl: 'http://192.168.1.5:27130',
+        modelsUrl: 'http://evil.example/v1/models',
+        apis: [{ method: 'POST', path: '../secret' }],
+        ollamaCompat: { baseUrl: 'https://127.0.0.1:11434', model: 'm' },
+      },
+    });
+    expect(metrics.lusi?.baseUrl).toBeNull();
+    expect(metrics.lusi?.modelsUrl).toBeNull();
+    expect(metrics.lusi?.apis).toEqual([]);
+    expect(metrics.lusi?.ollamaCompat?.baseUrl).toBeNull();
+  });
+
   it('parses first-class Intel GPU/NPU fields and per-metric provenance', () => {
     const metrics = parseHostMetrics({
       schema: 1,
@@ -264,6 +372,7 @@ describe('host metrics shaping', () => {
       at: 1_764_000_000_000,
       source: 'nvidia-smi',
       cpuPct: 10,
+      memoryPct: 25,
       gpuPct: 20,
       gpuMemoryPct: 30,
       gpuTemperatureC: 40,
@@ -328,5 +437,109 @@ describe('host metrics store', () => {
     expect((signal as AbortSignal | null)?.aborted).toBe(true);
     await pending;
     expect(store.error.value).toBeNull();
+  });
+
+  it('parses LUSI readiness, laneErrors, policy fields, and lusi.orchestrator.overview/v1', () => {
+    const parsed = parseHostMetrics({
+      ...FULL_PAYLOAD,
+      lusi: {
+        state: 'live',
+        version: '0.8.40',
+        port: 27130,
+        policyMode: 'local',
+        policyVersion: '2026-12',
+        readiness: { overall: { ok: true, state: 'ready' } },
+        laneErrors: { vision: 'LUSI_LANE_UNBUNDLED' },
+        capabilities: {
+          tts: {
+            available: true,
+            model: 'tts/supertonic/supertonic-3',
+            device: 'CPU',
+            backend: 'onnxruntime',
+            provider: 'CPUExecutionProvider',
+            policy: 'OpenRAIL-M',
+            policyAllowed: true,
+            policyReason: 'local mode permits OpenRAIL-M',
+          },
+        },
+        orchestrator: {
+          schema: 'lusi.orchestrator.overview/v1',
+          version: '0.8.40',
+          authority: 'lusi.host.kelvin',
+          physicalDevices: [
+            {
+              id: 'dgpu:rtx4090',
+              name: 'NVIDIA GeForce RTX 4090',
+              class: 'dGPU',
+              vendor: 'nvidia',
+              vramUsedBytes: 1024,
+              vramBudgetBytes: 24576,
+              sharedRamBytes: 0,
+              utilizationPct: 12,
+              healthGeneration: 1,
+              status: 'READY',
+              activeWorkloads: 1,
+              activeModels: ['tts/supertonic/supertonic-3'],
+            },
+          ],
+          priorityLanes: [
+            {
+              workload: 'tts.synthesis',
+              label: 'TTS Synthesis',
+              qos: 'Interactive',
+              activeStep: 0,
+              activeModel: 'tts/supertonic/supertonic-3',
+              activeDevice: 'cpu:host',
+              activeBackend: 'onnxruntime',
+              activeProvider: 'CPUExecutionProvider',
+              steps: [
+                {
+                  index: 0,
+                  device: 'dgpu:rtx4090',
+                  deviceClass: 'dGPU',
+                  backend: 'onnxruntime',
+                  provider: 'CUDAExecutionProvider',
+                  status: 'standby',
+                  reason: 'Pinned to CPU',
+                },
+              ],
+            },
+          ],
+          loadedModels: [
+            {
+              id: 'tts/supertonic/supertonic-3',
+              name: 'Supertonic 3',
+              workload: 'tts.synthesis',
+              residency: 'WARM_READY',
+              artifact: 'onnx_fp32',
+              runtime: 'lusi-exec-supertonic',
+              provider: 'CPUExecutionProvider',
+              deviceId: 'cpu:host',
+              deviceClass: 'CPU',
+              memoryBytes: 314572800,
+              p50LatencyMs: 120,
+              p95LatencyMs: 185,
+              rtf: 0.14,
+              tokPerSec: 0,
+              migrationMode: 'BoundaryResume',
+              laneSteps: [
+                { slot: 'dGPU CUDA', deviceClass: 'dGPU', backend: 'cuda', state: 'standby', highlighted: false },
+                { slot: 'CPU', deviceClass: 'CPU', backend: 'cpu', state: 'active', highlighted: true },
+              ],
+              details: { dsp: 'Radio Vocal Pro' },
+            },
+          ],
+          browserEndpoints: [
+            { client: 'browseros', adapterLuid: '0x0:0x1234', adapterName: 'RTX 4090', webgpuActive: true },
+          ],
+        },
+      },
+    });
+    expect(parsed.lusi?.policyMode).toBe('local');
+    expect(parsed.lusi?.laneErrors?.['vision']).toBe('LUSI_LANE_UNBUNDLED');
+    expect(parsed.lusi?.capabilities['tts']?.policyAllowed).toBe(true);
+    expect(parsed.lusi?.orchestrator?.schema).toBe('lusi.orchestrator.overview/v1');
+    expect(parsed.lusi?.orchestrator?.loadedModels[0]?.laneSteps[1]?.highlighted).toBe(true);
+    expect(parsed.lusi?.orchestrator?.browserEndpoints[0]?.webgpuActive).toBe(true);
   });
 });

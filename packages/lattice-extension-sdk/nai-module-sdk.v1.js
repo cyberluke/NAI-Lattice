@@ -364,6 +364,26 @@
         return request('host.status', {});
       },
       /**
+       * Sanitised host observation sample. The host performs the same-origin
+       * fetch; the sandbox still has no network access.
+       */
+      hostMetrics: function () {
+        return request('host.metrics', {}, { timeoutMs: 10000 });
+      },
+      /**
+       * Bounded N-Pilot AIOps handoff. The shell owns the injected bridge,
+       * approval boundary and result sanitation; the sandbox only sends the
+       * declared v1 request object.
+       */
+      aiops: {
+        status: function () {
+          return request('aiops.status', {});
+        },
+        request: function (payload) {
+          return request('aiops.request', { request: payload }, { timeoutMs: 25000 });
+        },
+      },
+      /**
        * NAI SIGNAL is a remote service reached only through the host adapter.
        * No URL, credential or fetch primitive is available inside the sandbox.
        */
@@ -394,6 +414,28 @@
         },
         cancel: function (key) {
           return request('signal.cancel', { key: String(key || '') });
+        },
+      },
+      /**
+       * Declarative toolbar widgets. The module declares widgets in its
+       * `nai.module.v1` manifest and pushes bounded values here; the desktop
+       * shell renders them natively. Requires the `widgets.publish` capability.
+       */
+      widgets: {
+        publish: function (widgetId, values, options) {
+          var params = { widgetId: String(widgetId || '') };
+          if (safeObject(values)) {
+            if (safeObject(values.channels)) params.channels = values.channels;
+            if (typeof values.label === 'string') params.label = values.label;
+            if (typeof values.detail === 'string') params.detail = values.detail;
+            if (typeof values.state === 'string') params.state = values.state;
+            if (typeof values.source === 'string') params.source = values.source;
+            if (Array.isArray(values.messages)) params.messages = values.messages;
+          }
+          if (safeObject(options) && typeof options.ttlMs === 'number') {
+            params.ttlMs = options.ttlMs;
+          }
+          return request('widgets.publish', params);
         },
       },
       ticker: {

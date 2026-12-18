@@ -20,8 +20,8 @@ export const LATTICE_CONTEXTS = {
   lusiModel: 'nai.lusi.model',
   lusiInference: 'nai.lusi.inference',
   lusiProvider: 'nai.lusi.provider',
-  beehiveExecution: 'nai.beehive.execution',
-  beehiveCache: 'nai.beehive.cache',
+  hiveExecution: 'nai.cyberlukes-beehive.execution',
+  hiveCache: 'nai.cyberlukes-beehive.cache',
   /** Transient request for the N-Pilot research surface (not a standard context). */
   npilotResearch: 'nai.npilot.research',
   /** Transient descriptor used to open a remote third-party web app panel. */

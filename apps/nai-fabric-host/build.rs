@@ -254,6 +254,12 @@ fn load_bundle(dist: &Path) -> Result<BundleLoad, String> {
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    #[cfg(target_os = "windows")]
+    {
+        println!("cargo:rustc-link-arg-bin=nai-fabric-host=/EXPORT:__nai_hw_ptr_mask,DATA");
+        println!("cargo:rustc-link-arg-bin=nai-fabric-host=/EXPORT:nai_get_hw_ptr_mask");
+        println!("cargo:rustc-link-arg-bin=nai-fabric-host=/EXPORT:nai_lattice_verify_fabric_lease");
+    }
     let crate_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("manifest dir"));
     let dist = crate_dir
         .join("..")

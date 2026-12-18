@@ -206,13 +206,13 @@ describe('shell mount (jsdom)', () => {
     expect(wrapper.text()).toContain('NAI LATTICE');
     expect(wrapper.text()).toContain('OBSERVABILITY TERMINAL');
     expect(wrapper.text()).toContain('Live Log Lines');
-    expect(wrapper.text()).toContain('Warn + Error');
+    expect(wrapper.text()).toContain('Warn/Error records');
     expect(wrapper.find('.lattice-workspace').exists()).toBe(true);
     expect(wrapper.find('.dockview-host').exists()).toBe(true);
 
     await flushPromises();
     expect(wrapper.text()).toContain('healthy');
-    expect(wrapper.text()).toContain('FDC3: no desktop agent');
+    expect(wrapper.text()).toContain('FDC3 EXTERNAL: none');
 
     const source = FakeEventSource.instances[0];
     expect(source).toBeDefined();

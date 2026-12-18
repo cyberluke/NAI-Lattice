@@ -209,46 +209,44 @@ pub fn fire_native_toasts(_n: &[Notification]) {
 /// `HKCU\Software\Classes\AppUserModelId\<AUMID>` key with a DisplayName + icon
 /// via the `windows` registry APIs (no admin, no console). Returns whether the
 /// key now exists. The durable inbox is authoritative regardless.
-/// Best-effort register the unpackaged toast AppUserModelId (HKCU) so a native
-/// Windows toast can surface without a packaged identity. One-time at host
-/// startup (NOT per event): writes `HKCU\Software\Classes\AppUserModelId\<AUMID>`.
-/// Using a single `reg.exe` invocation at boot is acceptable under the
-/// "no shell PER EVENT" constraint. Returns whether the key now exists (checked
-/// via `reg query`). The durable inbox is authoritative regardless.
+/// Register the unpackaged toast AppUserModelId (HKCU) using the native Win32
+/// Registry API so Windows toasts work without spawning `reg.exe` or a console.
+/// Returns whether the key exists/was written. The durable inbox is authoritative.
 #[cfg(windows)]
 pub fn register_native_toast_identity() -> bool {
-    const KEY: &str = "HKCU\\Software\\Classes\\AppUserModelId\\NAI.GasTown.1";
-    let _ = std::process::Command::new("reg")
-        .args([
-            "add",
-            KEY,
-            "/ve",
-            "/t",
-            "REG_SZ",
-            "/d",
-            "NAI Gas Town",
-            "/f",
-        ])
-        .creation_flags_quiet()
-        .status();
-    let probe = std::process::Command::new("reg")
-        .args(["query", KEY])
-        .creation_flags_quiet()
-        .output();
-    probe.map(|o| o.status.success()).unwrap_or(false)
-}
+    use windows::core::w;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegCreateKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_WRITE,
+        REG_OPTION_NON_VOLATILE, REG_SZ,
+    };
 
-/// Windows helper: no console window for the one-time registration spawns.
-#[cfg(windows)]
-trait QuietFlags {
-    fn creation_flags_quiet(&mut self) -> &mut Self;
-}
-#[cfg(windows)]
-impl QuietFlags for std::process::Command {
-    fn creation_flags_quiet(&mut self) -> &mut Self {
-        use std::os::windows::process::CommandExt;
-        self.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        self
+    const DISPLAY_NAME: &str = "NAI Gas Town";
+    let mut subkey = HKEY::default();
+    // SAFETY: `w!(...)` produces a static NUL-terminated UTF-16 string; `subkey`
+    // is closed on all paths before returning.
+    unsafe {
+        let rc = RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Classes\\AppUserModelId\\NAI.GasTown.1"),
+            0,
+            None,
+            REG_OPTION_NON_VOLATILE,
+            KEY_WRITE,
+            None,
+            &mut subkey,
+            None,
+        );
+        if rc.is_err() {
+            return false;
+        }
+        let wide: Vec<u16> = DISPLAY_NAME
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let bytes = std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2);
+        let set_rc = RegSetValueExW(subkey, None, 0, REG_SZ, Some(bytes));
+        let _ = RegCloseKey(subkey);
+        set_rc.is_ok()
     }
 }
 

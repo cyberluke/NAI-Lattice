@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ExtensionCatalog } from '../src/extensions/catalog';
-import { ExtensionBridge } from '../src/extensions/bridge';
+import {
+  ExtensionBridge,
+  type AiopsProvider,
+  type HostMetricsProvider,
+} from '../src/extensions/bridge';
 import { ExtensionTelemetryBus } from '../src/extensions/telemetry-bus';
 import {
   defaultModuleConfig,
@@ -9,6 +13,7 @@ import {
   type ExtensionManifest,
 } from '../src/extensions/manifest';
 import { LatticeInteropHub } from '../src/interop/hub';
+import type { HostMetrics } from '../src/host/host-metrics';
 import { SignalClient } from '../src/signal/client';
 import { normalizeTickerConfig } from '../src/ticker/config';
 import { toPublicConfig, type TickerPublicState } from '../src/ticker/public';
@@ -27,6 +32,32 @@ import {
 
 const HASH = 'a'.repeat(64);
 
+const AIOPS_REQUEST = {
+  schema: 'nai.npilot.aiops.v1',
+  product: 'lusi',
+  skill: 'lusi-aiops',
+  intent: 'diagnose',
+  prompt: 'Why is the LUSI v1 lane unavailable?',
+  context: {
+    schema: 'nai.lusi.aiops.context.v1',
+    product: 'lusi',
+    version: '0.8.1.dev0',
+    state: 'degraded',
+    lanes: {
+      'lusi-v1': {
+        available: false,
+        model: 'lusi-v1',
+        device: 'gpu:0',
+        backend: 'vulkan',
+        detail: 'lane is not published',
+      },
+    },
+    discoveryPath: 'C:\\LUSI\\models',
+    sampledAt: 1_800_000_000_000,
+    diagnosis: ['v1 lane is not published by the engine'],
+  },
+} as const;
+
 function rawManifest(overrides: Record<string, unknown> = {}): unknown {
   return {
     schema: 'nai.module.v1',
@@ -41,7 +72,7 @@ function rawManifest(overrides: Record<string, unknown> = {}): unknown {
     integrity: { algorithm: 'sha256', files: { 'index.html': HASH } },
     themeContract: 'nai.theme.v1',
     minSize: { width: 320, height: 240 },
-    capabilities: ['telemetry.read', 'telemetry.subscribe', 'fdc3.broadcast', 'fdc3.intent', 'investigation.read', 'investigation.control', 'workspace.config', 'catalog.open', 'ticker.read', 'ticker.control'],
+    capabilities: ['telemetry.read', 'telemetry.subscribe', 'fdc3.broadcast', 'fdc3.intent', 'investigation.read', 'investigation.control', 'workspace.config', 'catalog.open', 'ticker.read', 'ticker.control', 'host.metrics.read', 'aiops.request'],
     fdc3: {
       contexts: { publishes: ['nai.test.pulse'], subscribes: ['nai.lattice.time-range'] },
       intents: { raises: ['InspectModel'], handles: ['InspectCache'] },
@@ -588,7 +619,7 @@ describe('local FDC3 hub', () => {
     hub.setDirectoryProvider(() => [extensionApp()]);
     const opener = vi.fn();
     hub.registerOpener('nai.test.module', opener);
-    const resolution = await hub.raiseIntent('InspectCache', { type: 'nai.beehive.cache', field: 'hit' });
+    const resolution = await hub.raiseIntent('InspectCache', { type: 'nai.cyberlukes-beehive.cache', field: 'hit' });
     expect(opener).toHaveBeenCalledTimes(1);
     expect(resolution.source.appId).toBe('nai.test.module');
     const received: string[] = [];
@@ -703,6 +734,7 @@ describe('sandbox bridge', () => {
     capabilities?: string[],
     queryClientOverride?: QueryClient,
     handshake = true,
+    providers?: { hostMetrics?: HostMetricsProvider; aiops?: AiopsProvider },
   ) {
     const baseManifest = manifest();
     const bridgeManifest = capabilities === undefined
@@ -759,6 +791,10 @@ describe('sandbox bridge', () => {
       queryClient: queryClientOverride ?? fakeQuery(),
       ticker,
       signal,
+      ...(providers?.hostMetrics !== undefined
+        ? { hostMetrics: providers.hostMetrics }
+        : {}),
+      ...(providers?.aiops !== undefined ? { aiops: providers.aiops } : {}),
       onConfigSaved,
       onOpenModule,
       onState,
@@ -851,6 +887,86 @@ describe('sandbox bridge', () => {
     const response = await request(bridge, posted, 'r1', 'telemetry.subscribe', { filter: {} });
     expect(response['ok']).toBe(false);
     expect((response['error'] as { code: string }).code).toBe('capability_denied');
+  });
+
+  it('denies host metrics without the declared capability', async () => {
+    const read = vi.fn(async () => ({
+      metrics: { schema: 1 } as unknown as HostMetrics,
+      fetchedAt: 1,
+    }));
+    const { bridge, posted } = makeBridge(['telemetry.read'], undefined, true, {
+      hostMetrics: { read },
+    });
+    const response = await request(bridge, posted, 'hm1', 'host.metrics', {});
+    expect(response['ok']).toBe(false);
+    expect((response['error'] as { code: string }).code).toBe('capability_denied');
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('returns the sanitised host metrics sample with the declared capability', async () => {
+    const metrics = { schema: 1 } as unknown as HostMetrics;
+    const read = vi.fn(async () => ({ metrics, fetchedAt: 123 }));
+    const { bridge, posted } = makeBridge(undefined, undefined, true, {
+      hostMetrics: { read },
+    });
+    const response = await request(bridge, posted, 'hm2', 'host.metrics', {});
+    expect(response['ok']).toBe(true);
+    expect(response['result']).toMatchObject({ fetchedAt: 123 });
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports AIOps availability without a capability and gates the request', async () => {
+    const aiopsRequest = vi.fn(async () => ({
+      status: 'accepted' as const,
+      executionId: 'exec-1',
+    }));
+    const providers = {
+      aiops: {
+        status: () => ({ available: true, detail: null }),
+        request: aiopsRequest,
+      },
+    };
+    const denied = makeBridge(['telemetry.read'], undefined, true, providers);
+    const requestDenied = await request(denied.bridge, denied.posted, 'ai1', 'aiops.request', {
+      request: AIOPS_REQUEST,
+    });
+    expect(requestDenied['ok']).toBe(false);
+    expect((requestDenied['error'] as { code: string }).code).toBe('capability_denied');
+    expect(aiopsRequest).not.toHaveBeenCalled();
+
+    const allowed = makeBridge(undefined, undefined, true, providers);
+    const status = await request(allowed.bridge, allowed.posted, 'ai2', 'aiops.status', {});
+    expect(status['ok']).toBe(true);
+    expect(status['result']).toMatchObject({ available: true });
+
+    const accepted = await request(allowed.bridge, allowed.posted, 'ai3', 'aiops.request', {
+      request: AIOPS_REQUEST,
+    });
+    expect(accepted['ok']).toBe(true);
+    expect(accepted['result']).toMatchObject({ status: 'accepted', executionId: 'exec-1' });
+    expect(aiopsRequest).toHaveBeenCalledWith(
+      expect.objectContaining({
+        schema: 'nai.npilot.aiops.v1',
+        intent: 'diagnose',
+        context: expect.objectContaining({ schema: 'nai.lusi.aiops.context.v1' }),
+      }),
+    );
+  });
+
+  it('rejects an unbounded AIOps request before calling N-Pilot', async () => {
+    const aiopsRequest = vi.fn(async () => ({ status: 'accepted' as const }));
+    const { bridge, posted } = makeBridge(undefined, undefined, true, {
+      aiops: {
+        status: () => ({ available: true, detail: null }),
+        request: aiopsRequest,
+      },
+    });
+    const response = await request(bridge, posted, 'ai4', 'aiops.request', {
+      request: { ...AIOPS_REQUEST, prompt: 'x'.repeat(2_001) },
+    });
+    expect(response['ok']).toBe(false);
+    expect((response['error'] as { code: string }).code).toBe('invalid_params');
+    expect(aiopsRequest).not.toHaveBeenCalled();
   });
 
   it('does not deliver an in-flight result after bridge revocation', async () => {

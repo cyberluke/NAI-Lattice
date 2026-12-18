@@ -156,9 +156,9 @@ Lattice shell
   context/app-directory/intent layer for Lattice modules. An optional external
   OpenFin/FDC3 agent remains separate and is reported separately in the shell.
 - **Fabric visibility.** `nai.lattice.fabric` events are projected into the
-  bounded log record shape by `lattice_query`, so LUSI/Beehive producers appear
-  in the log tail, query API, SSE feed and analytical modules without changing
-  the producer namespace.
+  bounded log record shape by `lattice_query`, so LUSI/CyberLuke's BEEHIVE
+  producers appear in the log tail, query API, SSE feed and analytical modules
+  without changing the producer namespace.
 
 The public contract, manifest, SDK and limits are in
 `docs/MODULE-EXTENSION-CONTRACT.md`. The split between the local interop hub,

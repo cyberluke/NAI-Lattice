@@ -55,7 +55,16 @@ pub(crate) const TOKEN_FILE: &str = "control.token";
 pub(crate) const SCHEMA: u32 = 1;
 pub(crate) const ACTIVATOR_OWNER: &str = "nai-fabric-host-activator";
 pub(crate) const LEASE_TTL_MS: u64 = 10 * 60 * 1000;
-pub(crate) const ACTIVATION_BUDGET: Duration = Duration::from_secs(10);
+/// Candidate verification window. The worker opens the durable hot store and
+/// replays the CQRS read model before it publishes its endpoint; on a mature
+/// store that open alone can take ~10 s, so the previous 10 s window repeatedly
+/// cancelled a healthy candidate. Keep the drain quick but give the candidate
+/// enough time to open the same store the old worker just closed.
+pub(crate) const ACTIVATION_BUDGET: Duration = Duration::from_secs(30);
+/// Rollback gets a fresh window after a candidate failure. It must never share
+/// the candidate's deadline: a slow candidate would consume the whole budget and
+/// leave the previous artifact unverified.
+pub(crate) const ROLLBACK_BUDGET: Duration = Duration::from_secs(20);
 const REQUEST_POLL_INTERVAL: Duration = Duration::from_millis(500);
 const VERIFY_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const DRAIN_REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
@@ -356,8 +365,8 @@ pub(crate) fn now_ms() -> i64 {
         .as_millis() as i64
 }
 
-/// The single 10 s budget boundary (docs/ACTIVATION.md). Pure so the boundary
-/// is testable and every phase uses exactly the same arithmetic.
+/// The candidate budget boundary (docs/ACTIVATION.md). Pure so the boundary
+/// is testable and every candidate phase uses exactly the same arithmetic.
 pub(crate) fn activation_deadline(started_at_unix_ms: i64) -> i64 {
     started_at_unix_ms + ACTIVATION_BUDGET.as_millis() as i64
 }
@@ -563,8 +572,11 @@ pub(crate) fn activation_pending(ctx: &ActivationContext) -> bool {
 pub(crate) fn spawn_request_watcher(ctx: Arc<ActivationContext>) {
     let spawned = std::thread::Builder::new()
         .name("activation-watcher".into())
-        .spawn(move || loop {
-            std::thread::sleep(REQUEST_POLL_INTERVAL);
+        .spawn(move || {
+            crate::power::enable_background_thread_eco_qos();
+            loop {
+                let poll = crate::power::adaptive_interval(1_500, 4_000, 6_000);
+                std::thread::sleep(poll);
             if ctx.in_flight.load(Ordering::SeqCst) {
                 // Our own operation owns the status file and the journal. A
                 // second request is left on disk until this one is terminal.
@@ -573,9 +585,10 @@ pub(crate) fn spawn_request_watcher(ctx: Arc<ActivationContext>) {
             let Some(raw) = std::fs::read(ctx.base.join(REQUEST_FILE)).ok() else {
                 continue;
             };
-            // If a foreign/crashed journal exists, handle_request answers
-            // `phase:"busy"` without touching that journal.
-            handle_request(&ctx, &raw);
+                // If a foreign/crashed journal exists, handle_request answers
+                // `phase:"busy"` without touching that journal.
+                handle_request(&ctx, &raw);
+            }
         });
     if let Err(e) = spawned {
         tracing::warn!(error = %e, "failed to start activation request watcher");
@@ -833,7 +846,7 @@ fn handle_request(ctx: &Arc<ActivationContext>, raw: &[u8]) {
             Phase::Failed,
             Some(validated.from_version.clone()),
             Some(validated.request.target_version.clone()),
-            Some("the 10 s activation budget expired before the handover lease".into()),
+            Some("the activation budget expired before the handover lease".into()),
             Some("budget_expired_before_lease".into()),
             Some(endpoint_info(running.endpoint.clone())),
             started,
@@ -903,7 +916,7 @@ fn handle_request(ctx: &Arc<ActivationContext>, raw: &[u8]) {
         }
     }
 
-    // Wait for the old worker to exit inside the 10 s budget. If it does not,
+    // Wait for the old worker to exit inside the activation budget. If it does not,
     // report an explicit failure but keep the journal so the eventual clean exit
     // is respawned instead of ending the monitor.
     while process_alive(running.pid) {
@@ -914,8 +927,8 @@ fn handle_request(ctx: &Arc<ActivationContext>, raw: &[u8]) {
                 Phase::Failed,
                 Some(validated.from_version.clone()),
                 Some(validated.request.target_version.clone()),
-                Some("old worker did not exit within the 10 s activation budget".into()),
-                Some("drain_timeout: old worker did not exit within 10 s".into()),
+                Some("old worker did not exit within the activation budget".into()),
+                Some("drain_timeout: old worker did not exit within the activation budget".into()),
                 Some(endpoint_info(running.endpoint.clone())),
                 started,
             );
@@ -1684,7 +1697,7 @@ fn run_one_activation(
         return rollback_and_supervise(
             ctx,
             journal,
-            "10 s activation budget expired before the candidate started",
+            "activation budget expired before the candidate started",
             limits,
             cancel_flag,
         );
@@ -1692,6 +1705,14 @@ fn run_one_activation(
 
     // Release the lease before spawning: the candidate must not see a live
     // maintenance lease (NAIOS-006 refuses to open the store under one).
+    //
+    // The lease is acquired by the *old worker's* activation handler; this
+    // monitor context deliberately has no fencing token for it. A plain
+    // release_lease therefore used to return Ok with no handle and leave the
+    // file behind, making the candidate and the rollback worker refuse startup.
+    // Force-remove only this exact operation's activator lease first (owner and
+    // reason must both match), then use the normal token release when present.
+    force_release_own_lease(ctx, &journal.operation_id);
     if let Err(e) = release_lease(ctx, &journal.operation_id) {
         return rollback_and_supervise(
             ctx,
@@ -1847,6 +1868,7 @@ fn rollback_and_supervise(
         }
     }
     restore_active_verbatim(ctx, &journal.active_json_before)?;
+    force_release_own_lease(ctx, &journal.operation_id);
     ctx.clear_lease();
     ctx.set_request(None);
 
@@ -1854,7 +1876,7 @@ fn rollback_and_supervise(
     // rolled_back (or failed with a rollback diagnostic) when the endpoint is
     // real; the journal is removed only after that durable write.
     let old_exe = PathBuf::from(&journal.from_exe);
-    let rollback_deadline = now_ms() + 5_000;
+    let rollback_deadline = now_ms() + ROLLBACK_BUDGET.as_millis() as i64;
     let shared = Arc::new(VerifyShared::new());
     let verifier = spawn_rollback_verifier(
         Arc::clone(ctx),
@@ -2118,7 +2140,7 @@ fn verify_loop(
         if now_ms() >= deadline_ms {
             cancel_flag.store(true, Ordering::SeqCst);
             return VerifyResult::Rollback(
-                "the 10 s activation budget expired before a verified candidate endpoint".into(),
+                "the activation budget expired before a verified candidate endpoint".into(),
             );
         }
         if let Some(endpoint) = read_endpoint(&ctx.runtime_root) {
@@ -2168,7 +2190,7 @@ fn verify_loop(
                         if budget_expired(journal.started_at_unix_ms, now_ms()) {
                             cancel_flag.store(true, Ordering::SeqCst);
                             return VerifyResult::Rollback(
-                                "the 10 s activation budget expired before the commit".into(),
+                                "the activation budget expired before the commit".into(),
                             );
                         }
                         let remaining_ms = (activation_deadline(journal.started_at_unix_ms)
@@ -3351,7 +3373,7 @@ mod tests {
         let started = 1_000;
         let deadline = started + ACTIVATION_BUDGET.as_millis() as i64;
         assert!(deadline > started);
-        assert!((deadline - started) as u64 == 10_000);
+        assert!((deadline - started) as u64 == 30_000);
         assert!(deadline - 1 > started);
     }
 
@@ -3555,13 +3577,12 @@ mod tests {
     }
 
     #[test]
-    fn budget_boundary_is_exactly_ten_seconds() {
+    fn budget_boundary_is_exactly_thirty_seconds() {
         let started = 1_764_000_000_000;
-        assert_eq!(activation_deadline(started), started + 10_000);
-        assert!(!budget_expired(started, started));
-        assert!(!budget_expired(started, started + 9_999));
-        assert!(budget_expired(started, started + 10_000));
-        assert!(budget_expired(started, started + 10_001));
+        assert_eq!(activation_deadline(started), started + 30_000);
+        assert!(!budget_expired(started, started + 29_999));
+        assert!(budget_expired(started, started + 30_000));
+        assert!(!budget_expired(started, started + 10_001));
     }
 
     #[test]

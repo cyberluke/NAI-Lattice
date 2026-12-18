@@ -101,6 +101,38 @@ impl DocumentIndex {
         Ok(())
     }
 
+    /// Index (replace by id) a batch of documents under a single Tantivy commit.
+    pub fn put_batch(&self, docs: &[(&str, &str, &str, &str)]) -> Result<usize, SearchError> {
+        if docs.is_empty() {
+            return Ok(0);
+        }
+        let mut w = self.writer.lock().unwrap();
+        for &(id, title, body, namespace) in docs {
+            w.delete_term(Term::from_field_text(self.id, id));
+            w.add_document(doc!(
+                self.id => id,
+                self.namespace => namespace,
+                self.title => title,
+                self.body => body,
+            ))?;
+        }
+        w.commit()?;
+        Ok(docs.len())
+    }
+
+    /// Delete a batch of document ids under a single Tantivy commit.
+    pub fn delete_batch(&self, ids: &[String]) -> Result<usize, SearchError> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let mut w = self.writer.lock().unwrap();
+        for id in ids {
+            w.delete_term(Term::from_field_text(self.id, id));
+        }
+        w.commit()?;
+        Ok(ids.len())
+    }
+
     /// Search a free-text query (phrase / boolean) across title + body.
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>, SearchError> {
         if query.trim().is_empty() {

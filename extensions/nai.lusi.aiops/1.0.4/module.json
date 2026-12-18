@@ -1,0 +1,74 @@
+{
+  "schema": "nai.module.v1",
+  "id": "nai.lusi.aiops",
+  "name": "LUSI AIOps · models/v1",
+  "description": "LUSI models/v1 lane readiness, Kelvin Orchestrator placement/residency/WDDM contention diagnosis, compact engine summary, grouped diagnosis by cause and a bounded N-Pilot diagnose/plan/apply handoff from real host metrics and optional fabric telemetry.",
+  "version": "1.0.4",
+  "vendor": {
+    "id": "nanotrik",
+    "name": "NANOTRIK.AI"
+  },
+  "publisher": {
+    "vendorId": "nanotrik",
+    "keyId": "nai-lattice-release-2026-11",
+    "algorithm": "ed25519"
+  },
+  "product": "lusi-aiops",
+  "minLatticeVersion": "0.1.31",
+  "entry": "index.html",
+  "themeContract": "nai.theme.v1",
+  "branding": {
+    "tabArtwork": {
+      "default": "branding/tab-artwork.png"
+    }
+  },
+  "minSize": {
+    "width": 420,
+    "height": 320
+  },
+  "capabilities": [
+    "host.metrics.read",
+    "telemetry.read",
+    "aiops.request"
+  ],
+  "fdc3": {
+    "contexts": {
+      "publishes": [],
+      "subscribes": []
+    },
+    "intents": {
+      "raises": [],
+      "handles": []
+    }
+  },
+  "dataSources": [
+    {
+      "id": "lattice.host-metrics",
+      "required": true,
+      "detail": "Sanitised GET /lattice/api/host-metrics sample including the LUSI models/v1 and orchestrator blocks"
+    },
+    {
+      "id": "lattice.telemetry",
+      "required": false,
+      "detail": "Recent LUSI lease, worker and inference telemetry events for placement/contention correlation"
+    },
+    {
+      "id": "nai.npilot.aiops",
+      "required": false,
+      "detail": "Host-injected N-Pilot AIOps bridge; absence leaves the bounded request copy-only"
+    }
+  ],
+  "lifecycle": {
+    "activation": "lazy"
+  },
+  "integrity": {
+    "algorithm": "sha256",
+    "files": {
+      "app.css": "fa3ccecc90b284c7886f8f4188b5e5aaec65929fbe3a4d56779b73e0e0d33899",
+      "app.js": "4d2cd1c982f954de5cd1c56d8eb043c1362dbcba12b83ae4cb1177137de8f247",
+      "branding/tab-artwork.png": "91e4f452ece83530390566cac8783aefb19c61bea96d50c94cfe1a069bbf53a7",
+      "index.html": "cb632930500f4a90d49e215f9fbc823b1d808d5d5aca98b1decb99bacf1bb72c",
+      "sdk.js": "7af300a6cfc74e76acfe5d519c91b0a89d690be91d548d0f3eb46a9c17ceb499"
+    }
+  }
+}

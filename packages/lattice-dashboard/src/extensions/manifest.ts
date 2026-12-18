@@ -25,8 +25,17 @@ export const EXTENSION_CAPABILITIES = [
   'investigation.control',
   'workspace.config',
   'catalog.open',
+  // Read-only host observation: the shell fetches the sanitised sample and
+  // returns it over the bridge. The sandbox never receives a network handle.
+  'host.metrics.read',
+  // Bounded N-Pilot AIOps handoff (diagnose/plan/apply). The shell owns the
+  // injected bridge, approval boundary and result sanitation.
+  'aiops.request',
   'ticker.read',
   'ticker.control',
+  // Declares composable toolbar widgets and publishes their typed values via
+  // the host widget fabric. The sandbox never renders a native toolbar item.
+  'widgets.publish',
   // NAI SIGNAL is remote. A sandbox never receives a URL, token or fetch
   // primitive; these capabilities gate typed host methods only.
   'signal.read',
@@ -102,6 +111,51 @@ export interface ExtensionBranding {
   tabArtwork?: ExtensionTabArtwork;
 }
 
+export type ExtensionWidgetPresentation =
+  | 'metric'
+  | 'status'
+  | 'ticker'
+  | 'sparkline'
+  | 'counter';
+
+export type ExtensionWidgetCategory =
+  | 'hardware'
+  | 'inference'
+  | 'market'
+  | 'signal'
+  | 'lattice'
+  | 'extension';
+
+/**
+ * A declarative toolbar widget. It is data, not a component: the desktop shell
+ * owns typography, layout, animation and overflow. `channels` are typed value
+ * ids the extension publishes through `widgets.publish`; `primaryChannel` is
+ * the compact value used by a metric/status rendering.
+ */
+export interface ExtensionWidgetDescriptor {
+  id: string;
+  provider: string;
+  title: string;
+  description: string;
+  category: ExtensionWidgetCategory;
+  presentation: ExtensionWidgetPresentation[];
+  channels: string[];
+  primaryChannel: string;
+  sizing: {
+    minWidth: number;
+    preferredWidth: number;
+    /** Higher wins when the toolbar has to shed widgets to fit. */
+    priority: number;
+    collapsible: boolean;
+  };
+  actions: Array<{
+    id: string;
+    label: string;
+    kind: 'open-dashboard' | 'open-module';
+    target: string;
+  }>;
+}
+
 export interface ExtensionManifest {
   schema: typeof MODULE_MANIFEST_SCHEMA;
   id: string;
@@ -143,6 +197,8 @@ export interface ExtensionManifest {
   dataSources: ExtensionDataSource[];
   lifecycle: { activation: 'lazy' | 'eager' };
   config?: { schema: ModuleConfigSchema };
+  /** Declarative toolbar widgets; requires the `widgets.publish` capability. */
+  widgets?: ExtensionWidgetDescriptor[];
 }
 
 export type ManifestValidation =
@@ -479,6 +535,218 @@ function validateBranding(
   return { tabArtwork };
 }
 
+const WIDGET_ID_RE = /^[a-z0-9][a-z0-9.-]{0,119}$/;
+const WIDGET_CHANNEL_RE = /^[a-z0-9][a-z0-9._-]{0,119}$/;
+const WIDGET_PRESENTATIONS: readonly ExtensionWidgetPresentation[] = [
+  'metric',
+  'status',
+  'ticker',
+  'sparkline',
+  'counter',
+];
+const WIDGET_CATEGORIES: readonly ExtensionWidgetCategory[] = [
+  'hardware',
+  'inference',
+  'market',
+  'signal',
+  'lattice',
+  'extension',
+];
+
+/**
+ * Validates optional `widgets` declarations. The widget id is namespaced under
+ * the module id and every channel is bounded; the host repeats this validation
+ * so a catalog and a publish request can never disagree.
+ */
+function validateWidgets(
+  raw: unknown,
+  moduleId: string,
+  capabilities: ExtensionCapability[],
+  errors: string[],
+): ExtensionWidgetDescriptor[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw)) {
+    errors.push('widgets must be an array');
+    return undefined;
+  }
+  if (raw.length > 64) {
+    errors.push('widgets exceeds 64 entries');
+    return undefined;
+  }
+  if (raw.length > 0 && !capabilities.includes('widgets.publish')) {
+    errors.push('widgets require the widgets.publish capability');
+    return undefined;
+  }
+  const out: ExtensionWidgetDescriptor[] = [];
+  const seen = new Set<string>();
+  for (const [index, entry] of raw.entries()) {
+    if (!isRecord(entry)) {
+      errors.push(`widgets[${index}] must be an object`);
+      continue;
+    }
+    const widgetId = asString(entry['id']) ?? '';
+    if (!WIDGET_ID_RE.test(widgetId) || !widgetId.startsWith(`${moduleId}.`)) {
+      errors.push(
+        `widgets[${index}].id must be namespaced under ${moduleId}. (lowercase dotted id)`,
+      );
+      continue;
+    }
+    if (seen.has(widgetId)) {
+      errors.push(`widgets[${index}].id is duplicated: ${widgetId}`);
+      continue;
+    }
+    seen.add(widgetId);
+    const title = (asString(entry['title']) ?? '').trim();
+    if (title.length === 0 || title.length > 60) {
+      errors.push(`widgets[${index}].title must be 1–60 characters`);
+      continue;
+    }
+    const description = (asString(entry['description']) ?? '').trim();
+    if (description.length > 240) {
+      errors.push(`widgets[${index}].description must be at most 240 characters`);
+      continue;
+    }
+    const category = (asString(entry['category']) ?? 'extension') as ExtensionWidgetCategory;
+    if (!WIDGET_CATEGORIES.includes(category)) {
+      errors.push(`widgets[${index}].category is invalid`);
+      continue;
+    }
+    const presentationRaw = entry['presentation'];
+    const presentation: ExtensionWidgetPresentation[] = [];
+    if (!Array.isArray(presentationRaw) || presentationRaw.length === 0 || presentationRaw.length > 5) {
+      errors.push(`widgets[${index}].presentation must be a non-empty array (max 5)`);
+      continue;
+    }
+    for (const value of presentationRaw) {
+      if (
+        typeof value !== 'string' ||
+        !(WIDGET_PRESENTATIONS as readonly string[]).includes(value) ||
+        presentation.includes(value as ExtensionWidgetPresentation)
+      ) {
+        errors.push(`widgets[${index}].presentation has an invalid or duplicate value`);
+      } else {
+        presentation.push(value as ExtensionWidgetPresentation);
+      }
+    }
+    const channelsRaw = entry['channels'];
+    const channels: string[] = [];
+    if (!Array.isArray(channelsRaw) || channelsRaw.length === 0 || channelsRaw.length > 16) {
+      errors.push(`widgets[${index}].channels must be a non-empty array (max 16)`);
+      continue;
+    }
+    for (const value of channelsRaw) {
+      if (
+        typeof value !== 'string' ||
+        !WIDGET_CHANNEL_RE.test(value) ||
+        channels.includes(value)
+      ) {
+        errors.push(`widgets[${index}].channels has an invalid or duplicate value`);
+      } else {
+        channels.push(value);
+      }
+    }
+    const primaryChannel = (asString(entry['primaryChannel']) ?? channels[0] ?? '').trim();
+    if (!channels.includes(primaryChannel)) {
+      errors.push(`widgets[${index}].primaryChannel must be one of its channels`);
+      continue;
+    }
+    const sizingRaw = isRecord(entry['sizing']) ? entry['sizing'] : {};
+    const minWidth = sizingRaw['minWidth'] ?? 48;
+    const preferredWidth = sizingRaw['preferredWidth'] ?? 96;
+    const priority = sizingRaw['priority'] ?? 50;
+    const collapsible = sizingRaw['collapsible'] ?? true;
+    if (
+      typeof minWidth !== 'number' ||
+      !Number.isInteger(minWidth) ||
+      minWidth < 24 ||
+      minWidth > 320
+    ) {
+      errors.push(`widgets[${index}].sizing.minWidth must be 24–320`);
+      continue;
+    }
+    if (
+      typeof preferredWidth !== 'number' ||
+      !Number.isInteger(preferredWidth) ||
+      preferredWidth < minWidth ||
+      preferredWidth > 480
+    ) {
+      errors.push(`widgets[${index}].sizing.preferredWidth must be minWidth–480`);
+      continue;
+    }
+    if (typeof priority !== 'number' || !Number.isInteger(priority) || priority < 0 || priority > 100) {
+      errors.push(`widgets[${index}].sizing.priority must be 0–100`);
+      continue;
+    }
+    if (typeof collapsible !== 'boolean') {
+      errors.push(`widgets[${index}].sizing.collapsible must be a boolean`);
+      continue;
+    }
+    const actionsRaw = entry['actions'];
+    const actions: ExtensionWidgetDescriptor['actions'] = [];
+    if (actionsRaw !== undefined) {
+      if (!Array.isArray(actionsRaw) || actionsRaw.length > 8) {
+        errors.push(`widgets[${index}].actions must be an array (max 8)`);
+        continue;
+      }
+      for (const [actionIndex, action] of actionsRaw.entries()) {
+        if (!isRecord(action)) {
+          errors.push(`widgets[${index}].actions[${actionIndex}] must be an object`);
+          continue;
+        }
+        const actionId = asString(action['id']) ?? '';
+        const label = (asString(action['label']) ?? '').trim();
+        const kind = asString(action['kind']) ?? 'open-dashboard';
+        const target = (asString(action['target']) ?? '/lattice').trim();
+        if (!WIDGET_ID_RE.test(actionId)) {
+          errors.push(`widgets[${index}].actions[${actionIndex}].id is invalid`);
+          continue;
+        }
+        if (label.length === 0 || label.length > 60) {
+          errors.push(`widgets[${index}].actions[${actionIndex}].label must be 1–60 characters`);
+          continue;
+        }
+        if (kind !== 'open-dashboard' && kind !== 'open-module') {
+          errors.push(`widgets[${index}].actions[${actionIndex}].kind is invalid`);
+          continue;
+        }
+        if (target.length === 0 || target.length > 200 || /[\r\n]/.test(target)) {
+          errors.push(`widgets[${index}].actions[${actionIndex}].target is invalid`);
+          continue;
+        }
+        actions.push({
+          id: actionId,
+          label,
+          kind,
+          target,
+        });
+      }
+    }
+    out.push({
+      id: widgetId,
+      provider: (asString(entry['provider']) ?? moduleId).trim() || moduleId,
+      title,
+      description,
+      category,
+      presentation,
+      channels,
+      primaryChannel,
+      sizing: { minWidth, preferredWidth, priority, collapsible },
+      actions:
+        actions.length > 0
+          ? actions
+          : [
+              {
+                id: 'open',
+                label: 'Open NAI Lattice',
+                kind: 'open-dashboard',
+                target: '/lattice',
+              },
+            ],
+    });
+  }
+  return out;
+}
+
 /**
  * Validates an untrusted manifest. Unknown top-level keys are ignored (forward
  * compatible); unknown capabilities are not.
@@ -696,6 +964,8 @@ export function validateManifest(input: unknown): ManifestValidation {
     errors.push('signal.renderer requires the signal.render capability');
   }
 
+  const widgets = validateWidgets(input['widgets'], id, capabilities, errors);
+
   const fdc3Raw = input['fdc3'];
   const contexts = { publishes: [] as string[], subscribes: [] as string[] };
   const intents = { raises: [] as string[], handles: [] as string[] };
@@ -800,6 +1070,7 @@ export function validateManifest(input: unknown): ManifestValidation {
       dataSources,
       lifecycle: { activation: activation as 'lazy' | 'eager' },
       ...(configSchema !== undefined ? { config: { schema: configSchema } } : {}),
+      ...(widgets !== undefined ? { widgets } : {}),
     },
   };
 }

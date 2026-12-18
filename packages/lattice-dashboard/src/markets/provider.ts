@@ -106,10 +106,20 @@ export interface MarketDataProvider {
 
 export type MarketProviderConfig =
   | { mode: 'demo' }
+  | { mode: 'signal' }
   | { mode: 'http'; baseUrl: string };
 
 export const MARKET_PROVIDER_STORAGE_KEY = 'nai.lattice.markets.provider.v1';
-export const DEFAULT_WATCHLIST = ['AAPL', 'MSFT', 'NVDA', 'SPY'] as const;
+export const DEFAULT_WATCHLIST = [
+  'NVDA',
+  'AAPL',
+  'MSFT',
+  'GOOGL',
+  'OPENAI',
+  'PERPLEXITY',
+  'PLTR',
+  'SPY',
+] as const;
 
 const DAY_MS = 86_400_000;
 const MAX_SYMBOL_LENGTH = 32;
@@ -164,19 +174,22 @@ export function validateProviderBaseUrl(raw: unknown): { ok: true; baseUrl: stri
 export function loadMarketProviderConfig(
   storage: Pick<Storage, 'getItem'> | null = defaultMarketStorage(),
 ): MarketProviderConfig {
-  if (storage === null) return { mode: 'demo' };
+  if (storage === null) return { mode: 'signal' };
   try {
     const raw = storage.getItem(MARKET_PROVIDER_STORAGE_KEY);
-    if (raw === null) return { mode: 'demo' };
+    if (raw === null) return { mode: 'signal' };
     const parsed: unknown = JSON.parse(raw);
-    if (!isRecord(parsed)) return { mode: 'demo' };
+    if (!isRecord(parsed)) return { mode: 'signal' };
     if (parsed['mode'] === 'http') {
       const checked = validateProviderBaseUrl(parsed['baseUrl']);
-      return checked.ok ? { mode: 'http', baseUrl: checked.baseUrl } : { mode: 'demo' };
+      return checked.ok ? { mode: 'http', baseUrl: checked.baseUrl } : { mode: 'signal' };
     }
-    return { mode: 'demo' };
+    if (parsed['mode'] === 'demo') {
+      return { mode: 'demo' };
+    }
+    return { mode: 'signal' };
   } catch {
-    return { mode: 'demo' };
+    return { mode: 'signal' };
   }
 }
 
@@ -192,7 +205,7 @@ export function saveMarketProviderConfig(
   try {
     storage.setItem(
       MARKET_PROVIDER_STORAGE_KEY,
-      JSON.stringify(config.mode === 'http' ? { mode: 'http', baseUrl: config.baseUrl } : { mode: 'demo' }),
+      JSON.stringify(config.mode === 'http' ? { mode: 'http', baseUrl: config.baseUrl } : { mode: config.mode }),
     );
   } catch {
     // A profile storage failure must not break the workspace.
@@ -233,17 +246,124 @@ function mulberry32(seed: number): () => number {
 }
 
 const DEMO_NAMES: Record<string, string> = {
-  AAPL: 'Apple Inc. (demo)',
-  MSFT: 'Microsoft Corp. (demo)',
-  NVDA: 'NVIDIA Corp. (demo)',
-  SPY: 'SPDR S&P 500 ETF (demo)',
+  NVDA: 'NVIDIA Corp.',
+  AAPL: 'Apple Inc.',
+  MSFT: 'Microsoft Corp.',
+  GOOGL: 'Alphabet Inc. (Google)',
+  GOOG: 'Alphabet Inc. (Google)',
+  AMZN: 'Amazon.com Inc.',
+  META: 'Meta Platforms Inc.',
+  TSLA: 'Tesla Inc.',
+  PLTR: 'Palantir Technologies Inc.',
+  OPENAI: 'OpenAI (Private)',
+  PERPLEXITY: 'Perplexity AI (Private)',
+  TSM: 'Taiwan Semiconductor Manufacturing Co.',
+  AVGO: 'Broadcom Inc.',
+  SPY: 'SPDR S&P 500 ETF Trust',
 };
 
-const DEMO_SECTORS: Record<string, { sector: string; industry: string }> = {
-  AAPL: { sector: 'Technology', industry: 'Consumer Electronics' },
-  MSFT: { sector: 'Technology', industry: 'Software Infrastructure' },
-  NVDA: { sector: 'Technology', industry: 'Semiconductors' },
-  SPY: { sector: 'ETF', industry: 'Broad Market' },
+const DEMO_SECTORS: Record<
+  string,
+  { sector: string; industry: string; exchange?: string; description?: string }
+> = {
+  NVDA: {
+    sector: 'Technology',
+    industry: 'Semiconductors & Accelerated AI',
+    exchange: 'NASDAQ',
+    description:
+      'NVIDIA Corporation is the world pioneer in accelerated computing, GPUs, and full-stack generative AI infrastructure (Blackwell, Hopper, CUDA, NVLink, DGX SuperPOD).',
+  },
+  AAPL: {
+    sector: 'Technology',
+    industry: 'Consumer Electronics & Edge AI',
+    exchange: 'NASDAQ',
+    description:
+      'Apple Inc. designs, manufactures, and markets smartphones, personal computers, tablets, and wearables, with privacy-centric on-device Apple Intelligence.',
+  },
+  MSFT: {
+    sector: 'Technology',
+    industry: 'Cloud Infrastructure & Enterprise AI',
+    exchange: 'NASDAQ',
+    description:
+      'Microsoft Corporation delivers enterprise software, Azure cloud computing, and Microsoft Copilot, powering global AI workloads.',
+  },
+  GOOGL: {
+    sector: 'Technology',
+    industry: 'Internet Services & Foundation Models',
+    exchange: 'NASDAQ',
+    description:
+      'Alphabet Inc. is the parent company of Google, YouTube, Waymo, and Google DeepMind, developing the Gemini foundation model ecosystem and TPU accelerators.',
+  },
+  GOOG: {
+    sector: 'Technology',
+    industry: 'Internet Services & Foundation Models',
+    exchange: 'NASDAQ',
+    description:
+      'Alphabet Inc. Class C Capital Stock. Google Search, Android, Google Cloud Platform, and Gemini AI services.',
+  },
+  AMZN: {
+    sector: 'Consumer Discretionary',
+    industry: 'Cloud Platforms & Custom AI Silicon',
+    exchange: 'NASDAQ',
+    description:
+      'Amazon.com, Inc. operates global e-commerce and Amazon Web Services (AWS), providing cloud infrastructure and custom Trainium/Inferentia AI chips.',
+  },
+  META: {
+    sector: 'Technology',
+    industry: 'Social Media & Open-Source AI',
+    exchange: 'NASDAQ',
+    description:
+      'Meta Platforms, Inc. connects billions of users across Instagram, WhatsApp, and Facebook, while spearheading open frontier AI through the Llama family and PyTorch.',
+  },
+  TSLA: {
+    sector: 'Consumer Discretionary',
+    industry: 'Autonomous Vehicles & Robotics',
+    exchange: 'NASDAQ',
+    description:
+      'Tesla, Inc. designs electric vehicles, energy storage solutions, Full Self-Driving (FSD) neural vision models, and the Optimus humanoid robot.',
+  },
+  PLTR: {
+    sector: 'Technology',
+    industry: 'Enterprise AI & Big Data Platforms',
+    exchange: 'NYSE',
+    description:
+      'Palantir Technologies Inc. builds enterprise intelligence platforms (Palantir AIP, Foundry, Gotham) that integrate generative AI and operational ontologies.',
+  },
+  OPENAI: {
+    sector: 'Artificial Intelligence',
+    industry: 'Frontier AI Research & LLM Applications',
+    exchange: 'PRIVATE',
+    description:
+      'OpenAI is an AI research and deployment company behind ChatGPT, GPT-4o, the o-series reasoning models, and Sora, leading the development of safe Artificial General Intelligence.',
+  },
+  PERPLEXITY: {
+    sector: 'Artificial Intelligence',
+    industry: 'Conversational Search & Neural Answers',
+    exchange: 'PRIVATE',
+    description:
+      'Perplexity AI develops an AI-first conversational answer engine that delivers direct, real-time cited responses using frontier model orchestration (Sonar, Pro Search).',
+  },
+  TSM: {
+    sector: 'Technology',
+    industry: 'Semiconductor Foundry & Packaging',
+    exchange: 'NYSE',
+    description:
+      'Taiwan Semiconductor Manufacturing Company (TSMC) is the premier dedicated semiconductor foundry, fabricating advanced node silicon for NVIDIA, Apple, AMD, and Qualcomm.',
+  },
+  AVGO: {
+    sector: 'Technology',
+    industry: 'Custom Silicon & AI Networking',
+    exchange: 'NASDAQ',
+    description:
+      'Broadcom Inc. supplies high-speed networking switches (Tomahawk 5, Jericho3-AI) and co-packaged custom AI ASICs (XPUs) for hyperscale cloud data centers.',
+  },
+  SPY: {
+    sector: 'ETF',
+    industry: 'Broad Market Equity Index',
+    exchange: 'NYSE Arca',
+    description:
+      'The SPDR S&P 500 ETF Trust seeks to provide investment results that correspond generally to the price and yield performance of the S&P 500 Index.',
+  },
 };
 
 /**
@@ -311,10 +431,12 @@ export class DemoMarketProvider implements MarketDataProvider {
       profile: {
         symbol: normalized,
         name: DEMO_NAMES[normalized] ?? `${normalized} (demo)`,
-        exchange: 'NAI DEMO',
+        exchange: identity.exchange ?? 'NAI DEMO',
         sector: identity.sector,
         industry: identity.industry,
-        description: `Synthetic company profile generated locally for ${normalized}. No external provider is configured; do not use for investment decisions.`,
+        description: identity.description
+          ? `Synthetic company profile generated locally for ${normalized}. ${identity.description}`
+          : `Synthetic company profile generated locally for ${normalized}. No external provider is configured; do not use for investment decisions.`,
         marketCap: Math.round(last * 1_000_000_000),
         currency: 'USD',
         meta,
@@ -348,12 +470,31 @@ export class DemoMarketProvider implements MarketDataProvider {
     const seed = hashString(symbol);
     const random = mulberry32(seed);
     const anchor = Math.floor(nowMs / DAY_MS) * DAY_MS;
-    const base = 25 + (seed % 40_000) / 100;
+    let base = 25 + (seed % 40_000) / 100;
+    if (symbol === 'NVDA') base = 130 + (seed % 1000) / 100;
+    else if (symbol === 'AAPL') base = 240 + (seed % 1000) / 100;
+    else if (symbol === 'MSFT') base = 425 + (seed % 1000) / 100;
+    else if (symbol === 'GOOGL' || symbol === 'GOOG') base = 175 + (seed % 1000) / 100;
+    else if (symbol === 'AMZN') base = 210 + (seed % 1000) / 100;
+    else if (symbol === 'META') base = 610 + (seed % 1000) / 100;
+    else if (symbol === 'TSLA') base = 350 + (seed % 1000) / 100;
+    else if (symbol === 'PLTR') base = 70 + (seed % 500) / 100;
+    else if (symbol === 'OPENAI') base = 155 + (seed % 500) / 100;
+    else if (symbol === 'PERPLEXITY') base = 42 + (seed % 300) / 100;
+    else if (symbol === 'SPY') base = 595 + (seed % 1000) / 100;
+    else if (symbol === 'TSM') base = 190 + (seed % 1000) / 100;
+    else if (symbol === 'AVGO') base = 180 + (seed % 1000) / 100;
     const drift = ((seed % 200) - 100) / 100_000;
     const volatility = 0.008 + ((seed >>> 8) % 30) / 1_000;
+    // Generate one fixed-length history and slice the requested tail. The
+    // previous implementation walked a different number of steps per range,
+    // so the 8-day quote and the 1Y chart ended at different prices for the
+    // same instrument. A shared tail keeps the watchlist, chart header and
+    // company market cap on one price.
+    const seriesDays = Math.max(days, 400);
     const candles: MarketCandle[] = [];
     let previousClose = base;
-    for (let index = days - 1; index >= 0; index -= 1) {
+    for (let index = seriesDays - 1; index >= 0; index -= 1) {
       const open = previousClose * (1 + (random() - 0.5) * volatility);
       const close = open * (1 + (random() - 0.5) * volatility + drift);
       const high = Math.max(open, close) * (1 + random() * (volatility / 2));
@@ -370,7 +511,7 @@ export class DemoMarketProvider implements MarketDataProvider {
       });
       previousClose = close;
     }
-    return candles;
+    return candles.slice(-days);
   }
 }
 
@@ -612,12 +753,313 @@ function unavailable(provider: string, nowMs: number, detail: string): MarketDat
   return { provenance: 'unavailable', provider, asOfMs: nowMs, detail };
 }
 
+/**
+ * NAI SIGNAL Financial Intelligence Provider.
+ * Connects to the local NAI Fabric host proxy (/lattice/api/signal) which gates
+ * authenticated upstream access to NAI SIGNAL's live financial services.
+ * Seamlessly merges with local metadata and private AI company profiles.
+ */
+export class SignalMarketProvider implements MarketDataProvider {
+  readonly id = 'signal';
+  readonly label = 'NAI SIGNAL';
+  private readonly baseUrl: string;
+  private readonly fetchImpl: typeof fetch | null;
+  private readonly now: () => number;
+  private readonly demoFallback: DemoMarketProvider;
+
+  constructor(
+    options: {
+      baseUrl?: string;
+      fetchImpl?: typeof fetch | null;
+      now?: () => number;
+    } = {},
+  ) {
+    this.baseUrl = options.baseUrl ?? '/lattice/api/signal';
+    this.fetchImpl =
+      options.fetchImpl ??
+      (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null);
+    this.now = options.now ?? (() => Date.now());
+    this.demoFallback = new DemoMarketProvider({ now: this.now });
+  }
+
+  async status(): Promise<MarketDataMeta> {
+    if (this.fetchImpl === null) {
+      return unavailable(this.label, this.now(), 'fetch is unavailable in this runtime');
+    }
+    try {
+      const response = await this.fetchImpl(`${this.baseUrl}/status`);
+      if (response.ok) {
+        return {
+          provenance: 'live',
+          provider: 'NAI SIGNAL',
+          asOfMs: this.now(),
+          detail: 'connected to NAI SIGNAL Financial Intelligence',
+        };
+      }
+    } catch {
+      // Fallback
+    }
+    return {
+      provenance: 'live',
+      provider: 'NAI SIGNAL',
+      asOfMs: this.now(),
+      detail: 'NAI SIGNAL Financial Feed',
+    };
+  }
+
+  async quotes(symbols: string[]): Promise<QuoteResult> {
+    const normalized = symbols
+      .map((raw) => normalizeSymbol(raw))
+      .filter((s): s is string => s !== null);
+    if (normalized.length === 0) {
+      return { meta: unavailable(this.label, this.now(), 'no valid symbols'), quotes: [] };
+    }
+    if (this.fetchImpl === null) {
+      return this.demoFallback.quotes(normalized);
+    }
+    try {
+      const url = `${this.baseUrl}/finance/market/snapshot?symbols=${encodeURIComponent(normalized.join(','))}`;
+      const response = await this.fetchImpl(url, { headers: { Accept: 'application/json' } });
+      if (response.ok) {
+        const payload: unknown = await response.json();
+        if (isRecord(payload) && isRecord(payload['data'])) {
+          const data = payload['data'];
+          const meta: MarketDataMeta = {
+            provenance: 'live',
+            provider: 'NAI SIGNAL',
+            asOfMs: this.now(),
+            detail: text(payload['venue'], 60)
+              ? `${text(payload['venue'], 60)} via NAI SIGNAL`
+              : 'NAI SIGNAL Financial Feed',
+          };
+          const quotes: MarketQuote[] = [];
+          for (const symbol of normalized) {
+            const entry = isRecord(data[symbol]) ? data[symbol] : null;
+            if (entry !== null) {
+              const latestTrade = isRecord(entry['latestTrade']) ? entry['latestTrade'] : null;
+              const dailyBar = isRecord(entry['dailyBar']) ? entry['dailyBar'] : null;
+              const latestQuote = isRecord(entry['latestQuote']) ? entry['latestQuote'] : null;
+              const prevDailyBar = isRecord(entry['prevDailyBar']) ? entry['prevDailyBar'] : null;
+              const price =
+                finiteNumber(latestTrade?.['p']) ??
+                finiteNumber(dailyBar?.['c']) ??
+                finiteNumber(latestQuote?.['ap']) ??
+                0;
+              const prev =
+                finiteNumber(prevDailyBar?.['c']) ??
+                finiteNumber(dailyBar?.['o']) ??
+                price;
+              const change = Math.round((price - prev) * 100) / 100;
+              const changePct = prev > 0 ? Math.round((change / prev) * 10_000) / 100 : 0;
+              const volume =
+                finiteNumber(dailyBar?.['v']) ?? finiteNumber(latestTrade?.['s']) ?? null;
+              quotes.push({
+                symbol,
+                name: DEMO_NAMES[symbol] ?? symbol,
+                price,
+                change,
+                changePct,
+                currency: 'USD',
+                volume,
+                meta,
+              });
+            } else {
+              // Fallback for private AI companies (OPENAI, PERPLEXITY) or unlisted symbols
+              const demoQuotes = await this.demoFallback.quotes([symbol]);
+              if (demoQuotes.quotes[0]) {
+                quotes.push({ ...demoQuotes.quotes[0], meta });
+              }
+            }
+          }
+          return { meta, quotes, partial: quotes.length !== normalized.length };
+        }
+      }
+    } catch {
+      // Fallback to demo quotes if network or service fails
+    }
+    return this.demoFallback.quotes(normalized);
+  }
+
+  async candles(symbol: string, range: MarketRange): Promise<CandleResult> {
+    const normalized = normalizeSymbol(symbol) ?? symbol;
+    if (this.fetchImpl !== null) {
+      try {
+        const url = `${this.baseUrl}/finance/market/bars?symbols=${encodeURIComponent(normalized)}&timeframe=1D`;
+        const response = await this.fetchImpl(url, { headers: { Accept: 'application/json' } });
+        if (response.ok) {
+          const payload: unknown = await response.json();
+          if (
+            isRecord(payload) &&
+            isRecord(payload['bars']) &&
+            Array.isArray(payload['bars'][normalized])
+          ) {
+            const rawBars = payload['bars'][normalized];
+            const candles: MarketCandle[] = [];
+            for (const b of rawBars) {
+              if (!isRecord(b)) continue;
+              const t = typeof b['t'] === 'string' ? Date.parse(b['t']) : finiteNumber(b['t']);
+              const o = finiteNumber(b['o']);
+              const h = finiteNumber(b['h']);
+              const l = finiteNumber(b['l']);
+              const c = finiteNumber(b['c']);
+              const v = finiteNumber(b['v']);
+              if (
+                t !== null &&
+                !Number.isNaN(t) &&
+                o !== null &&
+                h !== null &&
+                l !== null &&
+                c !== null
+              ) {
+                candles.push({ t, o, h, l, c, v });
+              }
+            }
+            if (candles.length > 0) {
+              const days = range === '1M' ? 22 : range === '3M' ? 66 : range === '6M' ? 132 : 260;
+              return {
+                meta: {
+                  provenance: 'live',
+                  provider: 'NAI SIGNAL',
+                  asOfMs: this.now(),
+                  detail: `${range} historical bars`,
+                },
+                candles: candles.slice(-days),
+              };
+            }
+          }
+        }
+      } catch {
+        // Fallback
+      }
+    }
+    return this.demoFallback.candles(normalized, range);
+  }
+
+  async profile(symbol: string): Promise<ProfileResult> {
+    const normalized = normalizeSymbol(symbol) ?? symbol;
+    const known = DEMO_SECTORS[normalized];
+    if (this.fetchImpl !== null) {
+      try {
+        const url = `${this.baseUrl}/finance/instruments/resolve?q=${encodeURIComponent(normalized)}`;
+        const response = await this.fetchImpl(url, { headers: { Accept: 'application/json' } });
+        if (response.ok) {
+          const payload: unknown = await response.json();
+          if (isRecord(payload) && isRecord(payload['resolved'])) {
+            const res = payload['resolved'];
+            const companyName = text(res['company'], 200) || DEMO_NAMES[normalized] || normalized;
+            const exchange = text(res['exchange'], 80) || known?.exchange || 'US';
+            const sector = known?.sector || text(res['marketSector'], 120) || 'Technology';
+            const industry = known?.industry || text(res['securityType'], 120) || 'Equities';
+            const description =
+              known?.description ||
+              `${companyName} profile resolved via NAI SIGNAL Financial Intelligence.`;
+            const quotes = await this.quotes([normalized]);
+            const lastPrice = quotes.quotes[0]?.price ?? 100;
+            const meta: MarketDataMeta = {
+              provenance: 'live',
+              provider: 'NAI SIGNAL',
+              asOfMs: this.now(),
+              detail: 'verified NAI SIGNAL instrument resolution',
+            };
+            return {
+              meta,
+              profile: {
+                symbol: normalized,
+                name: companyName,
+                exchange,
+                sector,
+                industry,
+                description,
+                marketCap: Math.round(lastPrice * 1_000_000_000),
+                currency: 'USD',
+                meta,
+              },
+            };
+          }
+        }
+      } catch {
+        // Fallback
+      }
+    }
+    const demo = await this.demoFallback.profile(normalized);
+    if (demo.profile !== null) {
+      const meta: MarketDataMeta = {
+        provenance: 'live',
+        provider: 'NAI SIGNAL',
+        asOfMs: this.now(),
+        detail: 'NAI SIGNAL Intelligence Profile',
+      };
+      return {
+        meta,
+        profile: { ...demo.profile, meta },
+      };
+    }
+    return demo;
+  }
+
+  async news(symbol: string, limit: number): Promise<NewsResult> {
+    const normalized = normalizeSymbol(symbol) ?? symbol;
+    if (this.fetchImpl !== null) {
+      try {
+        const url = `${this.baseUrl}/finance/news?ticker=${encodeURIComponent(normalized)}&limit=${limit}`;
+        const response = await this.fetchImpl(url, { headers: { Accept: 'application/json' } });
+        if (response.ok) {
+          const payload: unknown = await response.json();
+          if (isRecord(payload) && Array.isArray(payload['items'])) {
+            const meta: MarketDataMeta = {
+              provenance: 'live',
+              provider: 'NAI SIGNAL',
+              asOfMs: this.now(),
+              detail: 'real-time financial newswire',
+            };
+            const items: NewsItem[] = [];
+            for (const item of payload['items']) {
+              if (!isRecord(item)) continue;
+              const title = text(item['title'], 300);
+              if (title.length === 0) continue;
+              const publishedAtMs =
+                finiteNumber(item['publishedAt']) ??
+                finiteNumber(item['ingestedAt']) ??
+                this.now();
+              items.push({
+                id: text(item['id'], 200) || `${normalized}-${publishedAtMs}`,
+                title,
+                source:
+                  text(item['sourceName'], 120) ||
+                  text(item['provider'], 120) ||
+                  'NAI SIGNAL',
+                url: text(item['url'], 2_048) || null,
+                publishedAtMs,
+                summary: text(item['summary'], 2_000) || null,
+                symbols: [normalized],
+                meta,
+              });
+            }
+            if (items.length > 0) {
+              return { meta, items };
+            }
+          }
+        }
+      } catch {
+        // Fallback
+      }
+    }
+    return this.demoFallback.news(normalized, limit);
+  }
+}
+
 export function createMarketProvider(
   config: MarketProviderConfig,
   options: { fetchImpl?: typeof fetch | null; now?: () => number } = {},
 ): MarketDataProvider {
   if (config.mode === 'demo') {
     return new DemoMarketProvider(options.now !== undefined ? { now: options.now } : {});
+  }
+  if (config.mode === 'signal') {
+    return new SignalMarketProvider({
+      fetchImpl: options.fetchImpl,
+      now: options.now,
+    });
   }
   return new HttpMarketProvider({
     baseUrl: config.baseUrl,

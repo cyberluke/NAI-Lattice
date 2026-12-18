@@ -27,8 +27,11 @@ let requestToken = 0;
 
 const symbol = store.selected;
 const name = store.selectedName;
+const selectedQuote = store.selectedQuote;
 const lastCandle = computed(() => candles.value.at(-1) ?? null);
-const lastPrice = computed(() => lastCandle.value?.c ?? null);
+const lastPrice = computed(() => selectedQuote.value?.price ?? lastCandle.value?.c ?? null);
+const change = computed(() => selectedQuote.value?.change ?? null);
+const changePct = computed(() => selectedQuote.value?.changePct ?? null);
 
 async function load(): Promise<void> {
   const currentSymbol = store.selected.value;
@@ -70,31 +73,81 @@ const option = computed<LatticeChartOption>(() => {
   return {
     animation: false,
     backgroundColor: 'transparent',
-    grid: { left: 8, right: 14, top: 12, bottom: 22, containLabel: true },
+    grid: [
+      { left: 8, right: 14, top: 10, bottom: 80, containLabel: true },
+      { left: 8, right: 14, height: 32, bottom: 38, containLabel: false },
+    ],
+    dataZoom: [
+      {
+        type: 'inside',
+        xAxisIndex: [0, 1],
+        filterMode: 'none',
+        zoomOnMouseWheel: true,
+        moveOnMouseMove: true,
+        moveOnMouseWheel: false,
+      },
+      {
+        type: 'slider',
+        xAxisIndex: [0, 1],
+        height: 10,
+        bottom: 0,
+        borderColor: 'transparent',
+        backgroundColor: 'rgba(255,255,255,0.04)',
+        fillerColor: 'rgba(80,209,186,0.20)',
+        handleStyle: { color: '#50D1BA' },
+        showDetail: false,
+        brushSelect: true,
+      },
+    ],
     tooltip: {
       trigger: 'axis',
       backgroundColor: 'rgba(10, 13, 18, 0.94)',
       borderColor: CHART_COLORS.grid,
       textStyle: { ...CHART_TEXT_STYLE, color: CHART_COLORS.fg },
+      axisPointer: { link: [{ xAxisIndex: 'all' }] },
     },
-    xAxis: {
-      type: 'category',
-      data: dates,
-      axisLine: { lineStyle: { color: CHART_COLORS.grid } },
-      axisTick: { show: false },
-      axisLabel: { ...CHART_TEXT_STYLE, hideOverlap: true },
-    },
-    yAxis: {
-      type: 'value',
-      scale: true,
-      splitLine: { lineStyle: { color: CHART_COLORS.grid } },
-      axisLine: { show: false },
-      axisLabel: { ...CHART_TEXT_STYLE },
-    },
+    xAxis: [
+      {
+        type: 'category',
+        gridIndex: 0,
+        data: dates,
+        axisLine: { lineStyle: { color: CHART_COLORS.grid } },
+        axisTick: { show: false },
+        axisLabel: { show: false },
+      },
+      {
+        type: 'category',
+        gridIndex: 1,
+        data: dates,
+        axisLine: { lineStyle: { color: CHART_COLORS.grid } },
+        axisTick: { show: false },
+        axisLabel: { ...CHART_TEXT_STYLE, hideOverlap: true },
+      },
+    ],
+    yAxis: [
+      {
+        type: 'value',
+        gridIndex: 0,
+        scale: true,
+        splitLine: { lineStyle: { color: CHART_COLORS.grid } },
+        axisLine: { show: false },
+        axisLabel: { ...CHART_TEXT_STYLE },
+      },
+      {
+        type: 'value',
+        gridIndex: 1,
+        scale: true,
+        splitLine: { show: false },
+        axisLine: { show: false },
+        axisLabel: { show: false },
+      },
+    ],
     series: [
       {
         type: 'candlestick',
         name: store.selected.value,
+        xAxisIndex: 0,
+        yAxisIndex: 0,
         data: candles.value.map((candle) => [candle.o, candle.c, candle.l, candle.h]),
         itemStyle: {
           color: CHART_COLORS.ok,
@@ -103,6 +156,19 @@ const option = computed<LatticeChartOption>(() => {
           borderColor0: CHART_COLORS.bad,
         },
         barMaxWidth: 10,
+      },
+      {
+        type: 'bar',
+        name: 'Volume',
+        xAxisIndex: 1,
+        yAxisIndex: 1,
+        data: candles.value.map((candle) => ({
+          value: candle.v,
+          itemStyle: {
+            color: candle.c >= candle.o ? `${CHART_COLORS.ok}8f` : `${CHART_COLORS.bad}8f`,
+          },
+        })),
+        barMaxWidth: 8,
       },
     ],
   };
@@ -139,6 +205,13 @@ onBeforeUnmount(() => {
         <h2>{{ symbol || 'No instrument' }}<span v-if="name" class="instrument-name">{{ name }}</span></h2>
         <div class="price-line">
           <span class="price mono">{{ lastPrice === null ? '—' : formatPrice(lastPrice) }}</span>
+          <span
+            v-if="change !== null && changePct !== null"
+            class="price-change mono"
+            :class="change >= 0 ? 'price-change--up' : 'price-change--down'"
+          >
+            {{ change >= 0 ? '+' : '' }}{{ change.toFixed(2) }} ({{ changePct.toFixed(2) }}%)
+          </span>
           <ProvenanceBadge :meta="meta" show-detail />
         </div>
       </div>
@@ -168,7 +241,7 @@ onBeforeUnmount(() => {
     </div>
 
     <footer class="chart-footer">
-      <span>Daily candles · read-only · no trading or order submission</span>
+      <span>Wheel to zoom · drag to pan · daily candles · read-only</span>
       <span class="mono">{{ store.provider.value.id }} · {{ meta?.provenance ?? 'no data' }}</span>
     </footer>
   </section>
@@ -179,9 +252,12 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   height: 100%;
+  min-width: 0;
   min-height: 0;
   padding: var(--nai-space-4);
+  overflow: hidden;
   background: var(--nai-panel);
+  container-type: inline-size;
 }
 
 .panel-head {
@@ -191,6 +267,12 @@ onBeforeUnmount(() => {
   gap: var(--nai-space-4);
   padding-bottom: var(--nai-space-3);
   border-bottom: 1px solid var(--nai-line);
+  flex-wrap: wrap;
+}
+
+.instrument {
+  min-width: 0;
+  flex: 1 1 260px;
 }
 
 .eyebrow {
@@ -203,10 +285,12 @@ onBeforeUnmount(() => {
 .instrument h2 {
   display: flex;
   align-items: baseline;
-  gap: var(--nai-space-3);
+  flex-wrap: wrap;
+  gap: var(--nai-space-1) var(--nai-space-3);
   margin: var(--nai-space-1) 0 0;
   font-size: 16px;
   font-family: var(--nai-font-mono);
+  overflow-wrap: anywhere;
 }
 
 .instrument-name {
@@ -229,10 +313,24 @@ onBeforeUnmount(() => {
   font-variant-numeric: var(--nai-tabular);
 }
 
+.price-change {
+  font-size: var(--nai-font-size-xs);
+  font-variant-numeric: var(--nai-tabular);
+}
+
+.price-change--up {
+  color: var(--nai-ok);
+}
+
+.price-change--down {
+  color: var(--nai-bad);
+}
+
 .range-row {
   display: flex;
   gap: 2px;
   flex: none;
+  flex-wrap: wrap;
 }
 
 .range-btn {
@@ -252,9 +350,11 @@ onBeforeUnmount(() => {
 
 .chart-body {
   position: relative;
-  flex: 1;
-  min-height: 180px;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
   margin-top: var(--nai-space-2);
+  overflow: hidden;
 }
 
 .state {
@@ -276,11 +376,30 @@ onBeforeUnmount(() => {
 .chart-footer {
   display: flex;
   justify-content: space-between;
-  gap: var(--nai-space-4);
+  flex-wrap: wrap;
+  gap: var(--nai-space-1) var(--nai-space-4);
   padding-top: var(--nai-space-2);
   border-top: 1px solid var(--nai-line);
   color: var(--nai-dim);
   font-size: var(--nai-font-size-xs);
+}
+
+@container (max-width: 520px) {
+  .panel-head {
+    flex-direction: column;
+  }
+
+  .range-row {
+    width: 100%;
+  }
+
+  .range-btn {
+    flex: 1 1 auto;
+  }
+
+  .chart-footer {
+    flex-direction: column;
+  }
 }
 
 .mono {

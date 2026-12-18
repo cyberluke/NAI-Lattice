@@ -103,6 +103,54 @@
   gap: 6px;
 }
 
+/* Text tabs and wordmark tabs share one tab-strip height. */
+.dockview-theme-saigon .dv-tabs-container:not(.dv-tabs-container-vertical) > .dv-tab,
+.dockview-theme-nai .dv-tabs-container:not(.dv-tabs-container-vertical) > .dv-tab {
+  height: var(--dv-tabs-and-actions-container-height);
+  min-height: var(--dv-tabs-and-actions-container-height);
+  align-items: center;
+}
+
+/* The overflow chevron is a tab-strip control, not a taller button. */
+.dockview-theme-saigon .dv-tabs-overflow-dropdown-default,
+.dockview-theme-nai .dv-tabs-overflow-dropdown-default {
+  height: var(--dv-tabs-and-actions-container-height);
+  min-height: var(--dv-tabs-and-actions-container-height);
+  padding: 0 10px;
+  box-sizing: border-box;
+}
+
+.dockview-theme-saigon .dv-tabs-container,
+.dockview-theme-nai .dv-tabs-container {
+  scroll-behavior: auto;
+  /* This is a desktop app, not a web page: the tab strip is wheel/drag
+     scrollable but never paints a scrollbar lane. */
+  min-width: 0;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.dockview-theme-saigon .dv-tabs-container::-webkit-scrollbar,
+.dockview-theme-nai .dv-tabs-container::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+/*
+ * Markets composes many same-family module tabs in one centre group. There is
+ * deliberately no tab-strip scrollbar lane: the strip is wheel/drag scrollable
+ * and the Dockview overflow chevron is the affordance. A painted lane steals
+ * height from the tab header and was rejected in review.
+ */
+
+/* Defensive: if a Dockview version still selects the custom scrollbar,
+   hide its cosmetic lane. The wrapper remains layout-neutral. */
+.dockview-theme-saigon .dv-scrollable > .dv-scrollbar,
+.dockview-theme-nai .dv-scrollable > .dv-scrollbar {
+  display: none;
+}
+
 .dockview-theme-saigon .dv-tab.dv-active-tab,
 .dockview-theme-nai .dv-tab.dv-active-tab {
   color: var(--nai-tab-color, var(--nai-fg));

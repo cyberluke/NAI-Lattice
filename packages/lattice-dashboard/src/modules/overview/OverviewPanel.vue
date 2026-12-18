@@ -628,17 +628,17 @@ onBeforeUnmount(() => {
 .overview-panel {
   height: 100%;
   min-height: 0;
-  overflow: auto;
-  scrollbar-gutter: stable;
+  overflow: hidden;
   background: var(--nai-panel-2);
 }
 
 .overview-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  grid-template-rows: repeat(2, minmax(240px, 1fr));
+  grid-template-rows: repeat(2, minmax(0, 1fr));
   gap: var(--nai-hairline);
-  min-height: 100%;
+  height: 100%;
+  min-height: 0;
   background: var(--nai-line);
 }
 
@@ -755,24 +755,28 @@ button:disabled {
 
 .card-foot {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--nai-space-4);
+  align-content: center;
+  column-gap: var(--nai-space-4);
+  row-gap: 0;
   flex: 0 0 auto;
   min-height: 24px;
-  padding: 0 var(--nai-space-4);
+  padding: 2px var(--nai-space-4);
   border-top: var(--nai-hairline) solid var(--nai-line);
   background: var(--nai-panel);
   color: var(--nai-dim);
   font-size: 9px;
+  line-height: 1.3;
   text-transform: uppercase;
   letter-spacing: 0.3px;
-  overflow: hidden;
 }
 
 .card-foot > span {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
 }
 
 .stream-body {
@@ -782,8 +786,11 @@ button:disabled {
 .stream-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(2, minmax(0, 1fr));
   gap: var(--nai-hairline);
   width: 100%;
+  height: 100%;
+  min-height: 0;
   align-content: stretch;
   background: var(--nai-line);
 }
@@ -793,6 +800,7 @@ button:disabled {
   flex-direction: column;
   gap: 1px;
   min-width: 0;
+  min-height: 0;
   padding: var(--nai-space-3) var(--nai-space-4);
   background: var(--nai-panel);
 }
@@ -806,9 +814,11 @@ button:disabled {
 
 .stream-value {
   color: var(--nai-fg);
-  font-size: 22px;
+  font-size: clamp(18px, 1.7vw, 24px);
   font-weight: 700;
-  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+  white-space: nowrap;
 }
 
 .stream-hint {
@@ -838,9 +848,59 @@ button:disabled {
 }
 
 @media (max-width: 980px) {
+  .overview-panel {
+    overflow: auto;
+    scrollbar-gutter: stable;
+  }
+
   .overview-grid {
     grid-template-columns: 1fr;
     grid-template-rows: repeat(4, minmax(240px, 1fr));
+    height: auto;
+    min-height: 100%;
+  }
+}
+
+/* At short-but-wide module sizes the 2×2 KPI block would clip its last row.
+   Keep the same cards but turn the stream body into a single four-up strip. */
+@media (min-width: 981px) and (max-height: 920px) {
+  .stream-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-rows: minmax(0, 1fr);
+  }
+
+  .stream-card {
+    gap: 0;
+    padding: 4px var(--nai-space-3);
+  }
+
+  .stream-label {
+    font-size: 8px;
+    line-height: 1.2;
+  }
+
+  .stream-value {
+    font-size: 20px;
+    line-height: 1.05;
+  }
+
+  .stream-hint {
+    font-size: 8px;
+    line-height: 1.2;
+  }
+}
+
+/* At very short heights, prefer an honest scroll over clipping a metric. */
+@media (min-width: 981px) and (max-height: 620px) {
+  .overview-panel {
+    overflow: auto;
+    scrollbar-gutter: stable;
+  }
+
+  .overview-grid {
+    height: auto;
+    min-height: 100%;
+    grid-template-rows: repeat(2, minmax(220px, 1fr));
   }
 }
 </style>

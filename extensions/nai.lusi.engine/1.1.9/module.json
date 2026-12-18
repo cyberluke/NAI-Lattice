@@ -1,0 +1,126 @@
+{
+  "schema": "nai.module.v1",
+  "id": "nai.lusi.engine",
+  "name": "LUSI Engine · models/v1",
+  "description": "LUSI managed-worker, Kelvin Orchestrator (physical devices, per-workload priority lanes, per-model visual lanes across dGPU CUDA/Vulkan/iGPU/NPU/WinML/Foundry/WebGPU/WASM/CPU/Cloud), execution-chain, inference and loopback endpoint intelligence from real nai.lattice.fabric telemetry and host metrics.",
+  "version": "1.1.9",
+  "vendor": {
+    "id": "nanotrik",
+    "name": "NANOTRIK.AI"
+  },
+  "publisher": {
+    "vendorId": "nanotrik",
+    "keyId": "nai-lattice-release-2026-11",
+    "algorithm": "ed25519"
+  },
+  "product": "lusi-engine",
+  "minLatticeVersion": "0.1.31",
+  "entry": "index.html",
+  "themeContract": "nai.theme.v1",
+  "branding": {
+    "tabArtwork": {
+      "default": "branding/tab-artwork.png"
+    }
+  },
+  "minSize": {
+    "width": 420,
+    "height": 320
+  },
+  "capabilities": [
+    "telemetry.read",
+    "telemetry.subscribe",
+    "fdc3.broadcast",
+    "fdc3.intent",
+    "investigation.read",
+    "investigation.control",
+    "workspace.config",
+    "catalog.open",
+    "ticker.read",
+    "ticker.control",
+    "host.metrics.read"
+  ],
+  "fdc3": {
+    "contexts": {
+      "publishes": [
+        "nai.lusi.model",
+        "nai.lusi.inference",
+        "nai.lusi.provider",
+        "nai.lusi.worker"
+      ],
+      "subscribes": [
+        "nai.lattice.time-range",
+        "nai.lattice.trace"
+      ]
+    },
+    "intents": {
+      "raises": [
+        "InspectExecutionChain",
+        "ShowResourceUtilization"
+      ],
+      "handles": [
+        "InspectInference",
+        "InspectModel",
+        "InspectProvider"
+      ]
+    }
+  },
+  "dataSources": [
+    {
+      "id": "lattice.telemetry",
+      "required": true,
+      "detail": "LUSI speech, worker and inference events in observability.log.v1 where payload.source = lusi"
+    },
+    {
+      "id": "lattice.host-metrics",
+      "required": false,
+      "detail": "Sanitised loopback endpoint, port and declared API paths from /lattice/api/host-metrics"
+    }
+  ],
+  "lifecycle": {
+    "activation": "lazy"
+  },
+  "config": {
+    "schema": {
+      "type": "object",
+      "properties": {
+        "defaultWindow": {
+          "type": "enum",
+          "title": "Live lookback",
+          "description": "Lookback used while the shared investigation window is LIVE.",
+          "values": [
+            "5m",
+            "15m",
+            "1h",
+            "4h",
+            "24h"
+          ],
+          "default": "15m"
+        },
+        "showEvents": {
+          "type": "boolean",
+          "title": "Operation table",
+          "description": "Show the recent inference operation table.",
+          "default": true
+        },
+        "providerFilter": {
+          "type": "string",
+          "title": "Provider filter",
+          "description": "Case-insensitive provider id substring; empty means all observed providers.",
+          "default": "",
+          "maxLength": 60
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "integrity": {
+    "algorithm": "sha256",
+    "files": {
+      "app.css": "1ea71e83e1033fcbb9ec3d901526161a99e560ef96a936ea7acd82676811a8e2",
+      "app.js": "70908c6f1ab00d17f7ba17c218bf81fdcf8e010561242ba1f1814c1669b1a560",
+      "branding/tab-artwork.png": "4154b880202f82c5195d4c1ca73c48c3386512fafea60432e793385b5af36d59",
+      "index.html": "f900a7366604f96ba4f320d5d39c5f71793611644704e3ce086100c4d3068257",
+      "sdk.js": "7af300a6cfc74e76acfe5d519c91b0a89d690be91d548d0f3eb46a9c17ceb499"
+    }
+  }
+}

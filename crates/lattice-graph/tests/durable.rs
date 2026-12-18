@@ -295,6 +295,40 @@ fn sync_advances_over_non_graph_telemetry() {
 }
 
 #[test]
+fn memory_records_never_enter_the_execution_graph() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("db");
+    let store = open_store(&db);
+    let projection = DurableGraphProjection::open(store, PREFIX);
+
+    let mut memory = event(
+        1,
+        serde_json::json!({
+            "source": "lusi.memory",
+            "record": {
+                "id": "mem-1",
+                "kind": "preference",
+                "text": "User prefers concise answers",
+                "createdAtMs": 1_764_700_000_000i64,
+                "edges": [{"relation": "about", "target": "response_style"}]
+            }
+        }),
+    );
+    memory.namespace = "nai.lattice.memory".to_string();
+    memory.event_type = "memory.record".to_string();
+    // LUSI stores the record id as the correlation id. That must not be
+    // mistaken for an execution trace and must not create a trace node.
+    memory.correlation_id = Some("mem-1".to_string());
+
+    let applied = projection.sync_events(&[memory]).unwrap();
+    assert_eq!(applied, 0, "memory.record is not execution relationship evidence");
+    assert_eq!(projection.applied_sequence(), 1, "the cursor must still advance");
+    assert_eq!(projection.node_count(), 0, "memory record created an execution node");
+    assert_eq!(projection.edge_count(), 0, "memory record created an execution edge");
+    assert!(projection.trace_view("mem-1").nodes.is_empty());
+}
+
+#[test]
 fn checkpoint_schema_is_stable() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("db");
@@ -446,3 +480,20 @@ fn crash_after_checkpoint_restores_published_state_and_converges() {
     assert_eq!(projection.trace_view("crash-trace").edges.len(), 19);
 }
 
+
+#[test]
+fn ready_transition_clears_the_previous_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open_store(&dir.path().join("db"));
+    let projection = DurableGraphProjection::open(store, PREFIX);
+
+    projection.set_state("DEGRADED", Some("disk full".to_string()));
+    assert_eq!(projection.checkpoint_json()["last_error"], "disk full");
+
+    projection.set_state(STATE_READY, None);
+    assert_eq!(projection.state(), STATE_READY);
+    assert!(
+        projection.checkpoint_json()["last_error"].is_null(),
+        "a healthy transition must not keep reporting a recovered incident"
+    );
+}

@@ -51,8 +51,16 @@ pub(crate) const MODULE_CAPABILITIES: &[&str] = &[
     "investigation.control",
     "workspace.config",
     "catalog.open",
+    // Read-only host observation surfaces. The shell performs the request and
+    // returns bounded JSON; the sandbox never receives network access.
+    "host.metrics.read",
+    // Bounded N-Pilot AIOps handoff; the shell owns the injected bridge.
+    "aiops.request",
     "ticker.read",
     "ticker.control",
+    // Declares toolbar widgets and publishes their typed values through the
+    // host widget fabric. The sandbox never renders native toolbar components.
+    "widgets.publish",
     // NAI SIGNAL is a remote service. The sandbox never gets a URL or a token:
     // these capabilities gate typed calls through the host adapter.
     "signal.read",
@@ -446,6 +454,13 @@ fn manifest_facts(
     }
     if renderer.is_some() && !renders_signal {
         return Err("manifest signal.renderer requires the signal.render capability".to_string());
+    }
+    // Toolbar widget declarations are a strict, namespaced contract. Validation
+    // is shared with the widget fabric so the catalog and the publish endpoint
+    // can never disagree about what a package declared.
+    if let Some(widgets) = obj.get("widgets") {
+        crate::widget_fabric::parse_declared_widgets(widgets, id, &capabilities)
+            .map_err(|error| format!("manifest widgets: {error}"))?;
     }
     let integrity = obj
         .get("integrity")
@@ -909,11 +924,15 @@ fn module_entry(
                     let publisher = verify_publisher(&package_root, &bytes, &manifest, keys);
                     let compatibility = compatibility_report(host, &facts);
                     let compatible = compatibility["state"].as_str() == Some("compatible");
-                    let loadable = integrity.verified && publisher.verified && compatible;
+                    let lease_gate =
+                        crate::hardware_guard::verify_commercial_extension_gate(&package_root, &manifest);
+                    let loadable =
+                        integrity.verified && publisher.verified && compatible && lease_gate.is_ok();
                     let error = integrity
                         .error
                         .clone()
                         .or_else(|| publisher.error.clone())
+                        .or_else(|| lease_gate.err())
                         .or_else(|| {
                             if compatible {
                                 None
@@ -1387,7 +1406,7 @@ fn serve_with_root<W: Write>(
             .iter()
             .map(|origin| {
                 format!(
-                    "{origin}/lattice/api/signal/renderer/ {origin}/vendor/three.module.js {origin}/vendor/RoundedBoxGeometry.js"
+                    "{origin}/lattice/api/signal/renderer/ {origin}/vendor/three.module.js {origin}/vendor/three.core.js {origin}/vendor/RoundedBoxGeometry.js"
                 )
             })
             .collect::<Vec<_>>()
@@ -1925,6 +1944,7 @@ mod tests {
         assert!(renderer.starts_with("HTTP/1.1 200"), "{renderer}");
         assert!(renderer.contains("http://127.0.0.1:8787/lattice/api/signal/renderer/"));
         assert!(renderer.contains("http://127.0.0.1:8787/vendor/three.module.js"));
+        assert!(renderer.contains("http://127.0.0.1:8787/vendor/three.core.js"));
         assert!(renderer.contains("http://127.0.0.1:8787/vendor/RoundedBoxGeometry.js"));
         assert!(renderer.contains("connect-src 'none'"));
         assert!(!renderer.contains("https://web.nanotrik.ai"));
@@ -2042,8 +2062,8 @@ mod tests {
         let modules = catalog["modules"].as_array().expect("catalog modules");
         let module = modules
             .iter()
-            .find(|module| module["id"] == "nai.lusi.engine" && module["version"] == "1.1.3")
-            .expect("LUSI 1.1.3 is missing from the catalog");
+            .find(|module| module["id"] == "nai.lusi.engine" && module["version"] == "1.1.5")
+            .expect("LUSI 1.1.5 is missing from the catalog");
         assert_eq!(module["loadable"], true, "{}", module["error"]);
         assert_eq!(module["integrity"]["verified"], true);
         assert_eq!(module["publisher"]["verified"], true);
@@ -2051,6 +2071,38 @@ mod tests {
             module["manifest"]["branding"]["tabArtwork"]["default"],
             "branding/tab-artwork.png"
         );
+        let capabilities = module["manifest"]["capabilities"]
+            .as_array()
+            .expect("capabilities");
+        assert!(capabilities.iter().any(|value| value == "host.metrics.read"));
+    }
+
+    #[test]
+    fn shipped_lusi_aiops_extension_is_signed_and_loadable() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions");
+        let catalog = catalog_for_root_with_keys(&root, TRUSTED_PUBLISHER_KEYS);
+        let modules = catalog["modules"].as_array().expect("catalog modules");
+        let module = modules
+            .iter()
+            .find(|module| module["id"] == "nai.lusi.aiops" && module["version"] == "1.0.1")
+            .expect("LUSI AIOps 1.0.1 is missing from the catalog");
+        assert_eq!(module["loadable"], true, "{}", module["error"]);
+        assert_eq!(module["integrity"]["verified"], true);
+        assert_eq!(module["publisher"]["verified"], true);
+        assert_eq!(
+            module["compatibility"]["state"], "compatible",
+            "{}",
+            module["compatibility"]["reason"]
+        );
+        assert_eq!(
+            module["manifest"]["branding"]["tabArtwork"]["default"],
+            "branding/tab-artwork.png"
+        );
+        let capabilities = module["manifest"]["capabilities"]
+            .as_array()
+            .expect("capabilities");
+        assert!(capabilities.iter().any(|value| value == "host.metrics.read"));
+        assert!(capabilities.iter().any(|value| value == "aiops.request"));
     }
 
     #[test]
@@ -2106,3 +2158,4 @@ mod tests {
         }
     }
 }
+

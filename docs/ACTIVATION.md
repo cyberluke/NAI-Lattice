@@ -22,9 +22,12 @@ layout is not used.
 - **Never claim staging as activation.** Success means the candidate answered a
   real NAF handshake + `runtime.health` with a matching identity and the endpoint
   manifest was republished.
-- **10 s budget** from accepted request to verified new endpoint under an idle
-  workspace. If drain/validation cannot meet it, the request fails explicitly and
-  the old worker stays healthy.
+- **30 s candidate budget** from accepted request to verified new endpoint under
+  an idle workspace (the worker may need to open a mature hot store and replay
+  the read model). A failed candidate gets a **fresh 20 s rollback budget** so a
+  slow candidate cannot consume the time needed to restore the previous worker.
+  If drain/validation cannot meet it, the request fails explicitly and the old
+  worker stays healthy.
 - **No invented progress.** Every phase is written when it is actually reached.
 
 ## Files
@@ -121,15 +124,18 @@ write `rolled_back`.
 - **starting:** spawn `to_exe` with the same worker arguments the monitor uses.
 - **verifying:** poll for a new `endpoint.json` (new pid/instance) and a NAF
   handshake + `runtime.health` on the new pipe. Identity must match; protocol and
-  storage schema must be compatible. Deadline 10 s total.
+  storage schema must be compatible. Candidate deadline 30 s from request
+  acceptance; rollback verification gets a fresh 20 s.
 - **committed:** under the manager mutex, atomically rewrite `active.json`
   (same schema; version, hash, path, installed timestamp) and preserve the prior
   as `<base>\previous.json`; republish `activation.status.json`; remove the
   journal; release the lease.
 - **rollback:** on any error after `draining`, spawn `from_exe`, verify the old
   endpoint, restore `active.json` verbatim from the journal, write
-  `phase:"rolled_back"` with the diagnostic, remove the journal, release the
-  lease. Never delete the previous runtime directory.
+  `phase:"rolled_back"` with the diagnostic, remove the journal, force-release
+  the activation's own lease (the old worker's activation handler held the
+  fencing token; the monitor must remove that exact owner+operation record), and
+  never delete the previous runtime directory.
 
 ## CLI/QA helper
 
@@ -196,10 +202,12 @@ here instead of silently diverging:
    still be `Signed`/`Valid` and hash-match its manifest because the original request's
    `allow_unsigned` is not in the frozen journal; an unsigned QA candidate is
    rolled back rather than finished.
-8. **The 10 s budget is measured from request acceptance** (validation, drain,
-   start, and verification all count toward it). A drain that accepts but does
-   not exit in time is reported `failed` while the journal is retained, so the
-   eventual clean exit is respawned rather than treated as a stop.
+8. **The 30 s candidate budget is measured from request acceptance** (validation,
+   drain, start, and verification all count toward it). A drain that accepts but
+   does not exit in time is reported `failed` while the journal is retained, so
+   the eventual clean exit is respawned rather than treated as a stop. Rollback
+   uses a fresh 20 s window and force-releases the activation's own lease before
+   spawning the previous worker.
 9. **Rollback restores `active.json` before spawning the previous artifact**
    (the document lists spawn → verify → restore). Restoring first means a crash
    inside the rollback window cannot leave the pointer at a candidate that was

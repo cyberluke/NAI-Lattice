@@ -22,7 +22,7 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -57,6 +57,8 @@ pub(crate) enum BrokerMsg {
     Stats(Arc<str>),
     /// Runtime health state transition, pass-through payload.
     State(Arc<str>),
+    /// Authoritative observability policy update (`{"traceEnabled":bool}`).
+    Policy(Arc<str>),
     /// Per-connection truth.
     Status {
         cursor: u64,
@@ -135,6 +137,7 @@ pub(crate) struct Broker {
     auto_pump: bool,
     pump_started: AtomicBool,
     subscriber_gauge: AtomicUsize,
+    sub_wake: Condvar,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,6 +209,7 @@ impl Broker {
             auto_pump,
             pump_started: AtomicBool::new(false),
             subscriber_gauge: AtomicUsize::new(0),
+            sub_wake: Condvar::new(),
         })
     }
 
@@ -270,18 +274,37 @@ impl Broker {
             id
         };
         self.subscriber_gauge.fetch_add(1, Ordering::AcqRel);
+        self.sub_wake.notify_all();
         // The snapshot is the only per-subscriber read; the channel was just
         // created, so it cannot be full.
         let _ = tx.try_send(BrokerMsg::Search {
             id: snapshot_id,
             payload,
         });
+        let _ = tx.try_send(BrokerMsg::Policy(Arc::from(
+            crate::lattice_dashboard::policy_json().to_string(),
+        )));
         self.ensure_pump();
         Ok(Subscription {
             id,
             rx,
             broker: Arc::clone(self),
         })
+    }
+
+    /// Push an observability policy transition (`traceEnabled`) immediately to
+    /// every active SSE subscriber (event-driven, zero polling).
+    pub(crate) fn broadcast_policy(&self, payload: Arc<str>) {
+        let senders: Vec<SyncSender<BrokerMsg>> = {
+            let g = match self.inner.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            g.subs.values().map(|s| s.tx.clone()).collect()
+        };
+        for tx in senders {
+            let _ = tx.try_send(BrokerMsg::Policy(Arc::clone(&payload)));
+        }
     }
 
     fn ensure_pump(self: &Arc<Self>) {
@@ -294,9 +317,30 @@ impl Broker {
         let broker = Arc::clone(self);
         let spawned = std::thread::Builder::new()
             .name("lattice-sse-broker".into())
-            .spawn(move || loop {
-                std::thread::sleep(TICK);
-                broker.pump_once();
+            .spawn(move || {
+                crate::power::enable_background_thread_eco_qos();
+                loop {
+                    if broker.subscriber_gauge.load(Ordering::Acquire) == 0 {
+                        let g = match broker.inner.lock() {
+                            Ok(g) => g,
+                            Err(p) => p.into_inner(),
+                        };
+                        let mut g = g;
+                        while g.subs.is_empty() {
+                            g = match broker.sub_wake.wait(g) {
+                                Ok(next) => next,
+                                Err(p) => p.into_inner(),
+                            };
+                        }
+                    }
+                    let tick = crate::power::adaptive_interval(
+                        TICK.as_millis() as u64,
+                        3_000,
+                        5_000,
+                    );
+                    std::thread::sleep(tick);
+                    broker.pump_once();
+                }
             });
         if let Err(e) = spawned {
             self.pump_started.store(false, Ordering::SeqCst);
@@ -743,6 +787,7 @@ mod tests {
             BrokerMsg::Log { .. } => "log",
             BrokerMsg::Stats(_) => "stats",
             BrokerMsg::State(_) => "state",
+            BrokerMsg::Policy(_) => "policy",
             BrokerMsg::Status { .. } => "status",
             BrokerMsg::Heartbeat => "heartbeat",
         }

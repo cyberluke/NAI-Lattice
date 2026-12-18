@@ -1,4 +1,5 @@
 import { shallowRef, type ShallowRef } from 'vue';
+import { adaptivePollDelayMs } from '../host/power-hint';
 
 export interface StreamInfo {
   activeSseClients: number | null;
@@ -71,6 +72,31 @@ export interface StorageInfo {
   lastPrune: StoragePrune | null;
 }
 
+export type AttentionLevel = 'ok' | 'notice' | 'warning' | 'critical' | 'unknown';
+export type AttentionSeverity = 'critical' | 'warning' | 'notice';
+
+export interface AttentionFinding {
+  id: string;
+  severity: AttentionSeverity;
+  source: string;
+  title: string;
+  detail: string;
+  /** Dashboard module that owns the condition (e.g. `storage`, `health`). */
+  panel: string;
+  /** First time this host process observed the finding. */
+  sinceUnixMs: number | null;
+  observedAtUnixMs: number | null;
+  evidence: Record<string, unknown> | null;
+}
+
+export interface AttentionInfo {
+  schema: number | null;
+  level: AttentionLevel;
+  headline: string | null;
+  counts: { critical: number; warning: number; notice: number };
+  findings: AttentionFinding[];
+}
+
 /** `GET /lattice/api/summary` (frozen contract §1). */
 export interface LatticeSummary {
   schema: number;
@@ -82,6 +108,8 @@ export interface LatticeSummary {
   distinctTraceIds: number | null;
   stream: StreamInfo | null;
   health: HealthInfo | null;
+  /** Additive canonical attention block; null on hosts that predate it. */
+  attention: AttentionInfo | null;
   version: VersionInfo | null;
   features: string[] | null;
   storage: StorageInfo | null;
@@ -176,6 +204,69 @@ function countMap(value: unknown): Record<string, number> {
   return out;
 }
 
+function attentionSeverity(value: unknown): AttentionSeverity | null {
+  return value === 'critical' || value === 'warning' || value === 'notice' ? value : null;
+}
+
+function parseAttentionFinding(value: unknown): AttentionFinding | null {
+  const raw = recordOrNull(value);
+  if (raw === null) return null;
+  const severity = attentionSeverity(raw['severity']);
+  const id = stringOrNull(raw['id']);
+  if (severity === null || id === null) return null;
+  return {
+    id,
+    severity,
+    source: stringOrNull(raw['source']) ?? 'lattice',
+    title: stringOrNull(raw['title']) ?? id,
+    detail: stringOrNull(raw['detail']) ?? '',
+    panel: stringOrNull(raw['panel']) ?? 'overview',
+    sinceUnixMs: numberOrNull(raw['sinceUnixMs']),
+    observedAtUnixMs: numberOrNull(raw['observedAtUnixMs']),
+    evidence: recordOrNull(raw['evidence']),
+  };
+}
+
+/** Normalises the additive `summary.attention` block without inventing findings. */
+export function parseAttention(value: unknown): AttentionInfo | null {
+  const raw = recordOrNull(value);
+  if (raw === null) return null;
+  const countsRaw = recordOrNull(raw['counts']);
+  const findingsRaw = Array.isArray(raw['findings']) ? raw['findings'] : [];
+  const findings = findingsRaw
+    .map(parseAttentionFinding)
+    .filter((finding): finding is AttentionFinding => finding !== null);
+  const levelRaw = typeof raw['level'] === 'string' ? raw['level'].toLowerCase() : '';
+  const level: AttentionLevel =
+    levelRaw === 'ok' ||
+    levelRaw === 'notice' ||
+    levelRaw === 'warning' ||
+    levelRaw === 'critical'
+      ? levelRaw
+      : 'unknown';
+  return {
+    schema: numberOrNull(raw['schema']),
+    level,
+    headline: stringOrNull(raw['headline']),
+    counts: {
+      critical: numberOrNull(countsRaw?.['critical']) ?? 0,
+      warning: numberOrNull(countsRaw?.['warning']) ?? 0,
+      notice: numberOrNull(countsRaw?.['notice']) ?? 0,
+    },
+    findings,
+  };
+}
+
+export function attentionSeverityRank(severity: AttentionSeverity): number {
+  return severity === 'critical' ? 0 : severity === 'warning' ? 1 : 2;
+}
+
+export function attentionTone(level: AttentionLevel): 'bad' | 'warn' | 'default' {
+  if (level === 'critical') return 'bad';
+  if (level === 'warning' || level === 'notice') return 'warn';
+  return 'default';
+}
+
 export function parseSummary(payload: unknown): LatticeSummary {
   if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
     throw new Error('summary returned an unexpected payload');
@@ -227,6 +318,7 @@ export function parseSummary(payload: unknown): LatticeSummary {
     ? featuresRaw.filter((feature): feature is string => typeof feature === 'string')
     : null;
   const storage = parseStorage(raw['storage']);
+  const attention = parseAttention(raw['attention']);
 
   return {
     schema,
@@ -238,6 +330,7 @@ export function parseSummary(payload: unknown): LatticeSummary {
     distinctTraceIds: numberOrNull(raw['distinctTraceIds']),
     stream,
     health,
+    attention,
     version,
     features,
     storage,
@@ -267,9 +360,10 @@ export class SummaryStore {
   private readonly fetchImpl: typeof fetch | null;
   private readonly intervalMs: number;
   private readonly now: () => number;
-  private timer: ReturnType<typeof setInterval> | null = null;
+  private timer: ReturnType<typeof setTimeout> | null = null;
   private controller: AbortController | null = null;
   private inFlight = false;
+  private running = false;
   private disposed = false;
   private visibilityHandler: (() => void) | null = null;
 
@@ -284,16 +378,36 @@ export class SummaryStore {
     this.now = options.now ?? (() => Date.now());
   }
 
+  private scheduleNext(): void {
+    if (this.disposed || !this.running) return;
+    if (this.timer !== null) clearTimeout(this.timer);
+    const delay = adaptivePollDelayMs(this.intervalMs, 15_000, 20_000);
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      if (this.disposed || !this.running) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        this.scheduleNext();
+        return;
+      }
+      void this.refresh(false).finally(() => {
+        this.scheduleNext();
+      });
+    }, delay);
+  }
+
   start(): void {
-    if (this.disposed || this.timer !== null) return;
-    void this.refresh(true);
-    this.timer = setInterval(() => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      void this.refresh(false);
-    }, this.intervalMs);
+    if (this.disposed || this.running) return;
+    this.running = true;
+    void this.refresh(true).finally(() => {
+      this.scheduleNext();
+    });
     if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
       this.visibilityHandler = () => {
-        if (document.visibilityState === 'visible') void this.refresh(false);
+        if (document.visibilityState === 'visible') {
+          void this.refresh(false).finally(() => {
+            this.scheduleNext();
+          });
+        }
       };
       document.addEventListener('visibilitychange', this.visibilityHandler);
     }
@@ -333,12 +447,14 @@ export class SummaryStore {
       if (this.controller === controller) this.controller = null;
       this.inFlight = false;
       this.loading.value = false;
+      if (this.running && !this.disposed) this.scheduleNext();
     }
   }
 
   stop(): void {
+    this.running = false;
     if (this.timer !== null) {
-      clearInterval(this.timer);
+      clearTimeout(this.timer);
       this.timer = null;
     }
     if (this.visibilityHandler !== null && typeof document !== 'undefined') {

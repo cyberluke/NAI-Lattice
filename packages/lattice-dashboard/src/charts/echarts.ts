@@ -6,6 +6,7 @@
 import { use, init, type ECharts, type EChartsCoreOption } from 'echarts/core';
 import { BarChart, CandlestickChart, GraphChart, LineChart } from 'echarts/charts';
 import {
+  DataZoomComponent,
   GridComponent,
   LegendComponent,
   TooltipComponent,
@@ -17,6 +18,7 @@ use([
   CandlestickChart,
   GraphChart,
   LineChart,
+  DataZoomComponent,
   GridComponent,
   LegendComponent,
   TooltipComponent,

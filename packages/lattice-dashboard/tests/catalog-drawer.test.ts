@@ -33,8 +33,10 @@ describe('module catalog drawer', () => {
     const wrapper = mountDrawer(true);
     expect(wrapper.find('.catalog-overlay').exists()).toBe(true);
     expect(wrapper.text()).toContain('MODULE CATALOG');
-    expect(wrapper.text()).toContain('SAIGON WORKSPACE COMPOSITION');
+    expect(wrapper.text()).toContain('WORKSPACE COMPOSITION');
     expect(wrapper.findAll('.catalog-row').length).toBeGreaterThan(5);
+    expect(wrapper.find('.catalog-row-actions .catalog-ctl--primary').exists()).toBe(true);
+    expect(wrapper.find('.catalog-header-actions .catalog-ctl--ghost').text()).toBe('CLOSE');
   });
 
   it('exposes module identity art, family accents and real pointer drag', async () => {
@@ -57,6 +59,14 @@ describe('module catalog drawer', () => {
     const open = wrapper.findAll('button').find((candidate) => candidate.text() === 'OPEN');
     await open?.trigger('click');
     expect(wrapper.emitted('openModule')).toHaveLength(1);
+  });
+
+  it('does not advertise the legacy LUSI AIOps builtin when the package is absent', async () => {
+    const wrapper = mountDrawer(true);
+    const search = wrapper.find('input[type="search"]');
+    await search.setValue('lusi');
+    expect(wrapper.text()).not.toContain('LUSI AIOps');
+    expect(wrapper.text()).toContain('No installed package matches the search.');
   });
 
   it('closes with Escape, leaving no drag surface behind', () => {

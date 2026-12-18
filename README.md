@@ -9,7 +9,7 @@
 _The Ambient Fabric's observability plane — an event store that runs like a real
 backend you own, not a cloud you rent._
 
-[Source](https://github.com/cyberluke/NAI-Lattice) · [NAI OS](https://github.com/cyberluke/NAI-OS) · [Architecture](docs/ARCHITECTURE.md) · [Donate](https://revolut.me/lukalita) · [License](LICENSE)
+[Source](https://github.com/cyberluke/NAI-Lattice) · [NAI OS](https://github.com/cyberluke/NAI-OS) · [Architecture](docs/ARCHITECTURE.md) · [Screenshots](#views) · [Enterprise](#enterprise) · [Donate](https://revolut.me/lukalita) · [License](LICENSE)
 
 </div>
 
@@ -74,6 +74,27 @@ durable substrate:
 
 Integration notes: [docs/NAI-OS.md](docs/NAI-OS.md).
 
+## Views
+
+### LATTICE view
+
+<p align="center">
+  <img src="assets/screenshots/lattice-view.png" alt="NAI Lattice observability terminal: KPI ribbon, query bar, Log Tail and Overview, Health & Stream, Host & GPU and execution traces" width="100%" />
+</p>
+
+The default workspace: live ledger telemetry, the query bar, KPI ribbon, log
+tail, stream health, host/GPU telemetry and execution traces on one screen.
+
+### MARKETS view
+
+<p align="center">
+  <img src="assets/screenshots/markets-view.png" alt="NAI Lattice Markets terminal: watchlist and company rail, AAPL candlestick chart with volume, N-Pilot Research and SIGNAL Peer Mesh" width="100%" />
+</p>
+
+The Markets workspace: a dense terminal grid with the watchlist and company
+facts, chart and volume, research and the SIGNAL peer-mesh field side by side
+(demo data shown).
+
 ## Quick start
 
 ```bash
@@ -133,6 +154,41 @@ never serves reads; a slow reader can never slow a writer. Full detail in
 Active, production hardware in daily use for the NAI Ambient Fabric observability
 plane. Exploratory but honest: the index ships only because its benchmark beats
 a full scan on the query it exists to serve. We measure before we project.
+
+<a id="enterprise"></a>
+
+## Beyond Open Source — Enterprise & Custom Solutions
+
+NAI Lattice is designed to be extended, customized and integrated into your own
+ecosystem.
+
+Whether you are an independent developer, a financial institution, an AI startup
+or an enterprise engineering team, we are open to discussing your requirements.
+
+We can help with:
+
+- **Custom development** — tailored modules, dashboards, workspaces and
+  specialized workflows.
+- **Enterprise integration** — existing infrastructure, internal APIs,
+  proprietary systems and FDC3 interoperability.
+- **AI & AIOps** — agent orchestration, runtime observability, execution tracing
+  and intelligent automation.
+- **Financial intelligence** — market data integrations, research terminals and
+  alternative data sources.
+- **Private deployments** — self-hosted, on-premises and hybrid environments.
+- **Hardware integration** — specialized compute infrastructure, accelerated
+  inference and native system integrations.
+- **Engineering partnerships** — architecture, consulting, long-term development
+  and technical support.
+
+Open source is our foundation, not the limit of what we can build together.
+
+Have an unconventional idea, a complex integration or a requirement that doesn't
+fit into a standard product?
+
+**Let's talk. We like difficult engineering problems.**
+
+📩 [info@nai-haus.com](mailto:info@nai-haus.com)
 
 ## ❤️ Support Independent Development
 

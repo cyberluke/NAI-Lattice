@@ -14,9 +14,15 @@ import { APP_CONTEXT_KEY } from '../app-context';
 import type { ExtensionModuleParams, ModuleParams } from '../workspace/schema';
 import { ExtensionBridge, type ExtensionRuntimeState } from './bridge';
 import type { ExtensionModuleDescriptor } from './catalog';
+import { createHostMetricsReader } from '../host/host-metrics';
+import { getNpilotBridge } from '../npilot/bridge';
 import ModuleConfigForm from './ModuleConfigForm.vue';
 import { extensionEntryUrl } from './protocol';
 import { tickerEngine } from '../ticker/engine';
+
+// Shared across extension panels: one in-flight host-metrics fetch, one short
+// cache. The sandbox never receives a network handle.
+const hostMetricsReader = createHostMetricsReader();
 
 const props = defineProps<{
   panel: IDockviewPanelProps<ModuleParams>;
@@ -138,6 +144,37 @@ function createBridge(frameWindow: Window): ExtensionBridge | null {
     queryClient: context.query,
     ticker: tickerEngine,
     signal: context.signal,
+    hostMetrics: {
+      read: () => hostMetricsReader.read(),
+    },
+    aiops: {
+      status: () => {
+        const bridge = getNpilotBridge();
+        if (bridge === null) {
+          return {
+            available: false,
+            detail: 'N-Pilot bridge is not installed in this WebView',
+          };
+        }
+        if (bridge.aiops === undefined) {
+          return {
+            available: false,
+            detail: 'The injected N-Pilot bridge does not expose aiops()',
+          };
+        }
+        return { available: true, detail: null };
+      },
+      request: async (request) => {
+        const bridge = getNpilotBridge();
+        if (bridge?.aiops === undefined) {
+          return {
+            status: 'unavailable',
+            detail: 'N-Pilot AIOps bridge is unavailable',
+          };
+        }
+        return bridge.aiops(request);
+      },
+    },
     onOpenExternal: (url) => {
       try {
         const anchor = document.createElement('a');

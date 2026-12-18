@@ -667,6 +667,14 @@ onBeforeUnmount(() => {
           {{ formatCount(pausedBehind) }} behind
         </span>
         <span class="toolbar-spacer" />
+        <button
+          type="button"
+          :class="{ 'trace-active': feed.traceEnabled.value }"
+          title="Authoritative NAI Lattice TRACE policy toggle (off by default)"
+          @click="void feed.setTraceEnabled(!feed.traceEnabled.value)"
+        >
+          {{ feed.traceEnabled.value ? 'TRACE: ON' : 'TRACE: OFF' }}
+        </button>
         <button type="button" title="Jump to the newest matching record" @click="scrollToBottom">
           LATEST
         </button>

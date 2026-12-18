@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en" data-nai-module="nai.lusi.aiops">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>LUSI AIOps · models/v1</title>
+    <link rel="stylesheet" href="./app.css" />
+  </head>
+  <body>
+    <section class="aiops-panel" aria-label="LUSI AIOps operational diagnosis">
+      <header class="panel-toolbar">
+        <span class="panel-title">lusi aiops · models/v1</span>
+        <span id="state-chip" class="state-chip state-chip--unknown">unknown</span>
+        <span id="bridge-chip" class="bridge-chip">bridge checking</span>
+        <span class="toolbar-spacer"></span>
+        <span id="fetch-note" class="panel-meta">loading…</span>
+        <button id="refresh" type="button">REFRESH</button>
+      </header>
+
+      <div id="state-unsupported" class="panel-state" role="status" hidden>
+        <strong>host metrics not wired</strong>
+        <span>
+          This host does not serve <code>/lattice/api/host-metrics</code> (HTTP 404). AIOps has no
+          engine or lane evidence and will not invent one.
+        </span>
+      </div>
+
+      <div id="state-error" class="panel-state panel-state--error" role="alert" hidden>
+        <span id="state-error-text"></span>
+        <button id="retry" type="button">RETRY</button>
+      </div>
+
+      <div id="state-loading" class="panel-state" hidden>
+        <span id="state-loading-text">Loading LUSI operational state…</span>
+      </div>
+
+      <div id="content" class="aiops-scroll nai-scroll" hidden>
+        <section class="block" aria-labelledby="aiops-engine-heading">
+          <div class="block-head">
+            <h2 id="aiops-engine-heading">engine</h2>
+            <span id="engine-protocol" class="panel-meta">protocol not reported</span>
+            <span class="toolbar-spacer"></span>
+            <span id="engine-sample" class="panel-meta">sample —</span>
+          </div>
+          <dl class="facts">
+            <div class="fact">
+              <dt>state</dt>
+              <dd id="fact-state" class="tone--warn">unknown</dd>
+            </div>
+            <div class="fact">
+              <dt>version</dt>
+              <dd id="fact-version">not reported</dd>
+            </div>
+            <div class="fact">
+              <dt>sample time</dt>
+              <dd id="fact-sample" class="nai-numbers">—</dd>
+            </div>
+            <div class="fact fact--wide">
+              <dt>loopback endpoint</dt>
+              <dd id="fact-endpoint" class="mono wrap">not reported</dd>
+            </div>
+            <div class="fact">
+              <dt>port / API</dt>
+              <dd>
+                <span id="fact-port">not reported</span>
+                · API <span id="fact-api-version">not reported</span>
+              </dd>
+            </div>
+            <div id="fact-reason-row" class="fact fact--wide" hidden>
+              <dt>host reason</dt>
+              <dd id="fact-reason" class="tone--warn wrap"></dd>
+            </div>
+          </dl>
+          <details class="engine-details">
+            <summary>connection &amp; discovery</summary>
+            <dl class="facts">
+              <div class="fact">
+                <dt>instance / pid</dt>
+                <dd>
+                  <span id="fact-instance">—</span><span id="fact-pid"></span>
+                </dd>
+              </div>
+              <div id="fact-apis-row" class="fact fact--wide" hidden>
+                <dt>known APIs</dt>
+                <dd id="fact-apis" class="api-list"></dd>
+              </div>
+              <div id="fact-ollama-row" class="fact fact--wide" hidden>
+                <dt>ollama-compatible</dt>
+                <dd id="fact-ollama" class="mono wrap"></dd>
+              </div>
+              <div class="fact fact--wide">
+                <dt>discovery path</dt>
+                <dd id="fact-path" class="mono wrap">not reported</dd>
+              </div>
+            </dl>
+          </details>
+          <p id="engine-gap" class="honest-gap" role="status" hidden>
+            Host metrics contain no <code>lusi</code> block. Engine state and every lane are unknown;
+            absence is not proof that LUSI is stopped.
+          </p>
+        </section>
+
+        <section class="block" aria-labelledby="aiops-lanes-heading">
+          <div class="block-head">
+            <h2 id="aiops-lanes-heading">lanes</h2>
+            <span id="lanes-meta" class="panel-meta">0 published · 0 not ready</span>
+            <span class="toolbar-spacer"></span>
+            <span class="panel-meta">evidence, not presence</span>
+          </div>
+          <p id="lanes-empty" class="honest-gap" role="status" hidden>
+            No capability lane was published. Lane availability stays unknown; no model is assumed.
+          </p>
+          <div id="lane-table-wrap" class="lane-table-wrap" hidden>
+            <table class="lane-table">
+              <caption class="caption">
+                LUSI models/v1 lane readiness from the host sample
+              </caption>
+              <thead>
+                <tr>
+                  <th scope="col">lane</th>
+                  <th scope="col">state</th>
+                  <th scope="col">model</th>
+                  <th scope="col">device</th>
+                  <th scope="col">backend / provider</th>
+                  <th scope="col">detail</th>
+                </tr>
+              </thead>
+              <tbody id="lane-body"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="block" aria-labelledby="aiops-diagnosis-heading">
+          <div class="block-head">
+            <h2 id="aiops-diagnosis-heading">diagnosis</h2>
+            <span class="panel-meta">grouped by cause</span>
+          </div>
+          <ul id="diagnosis-list" class="diagnosis" role="status"></ul>
+        </section>
+
+        <section class="block" aria-labelledby="aiops-actions-heading">
+          <div class="block-head">
+            <h2 id="aiops-actions-heading">n-pilot actions</h2>
+            <span class="panel-meta">bounded handoff · no shell, pip or config mutation</span>
+          </div>
+          <p class="boundary-note">
+            Each action sends only <code>nai.npilot.aiops.v1</code> with the small
+            <code>nai.lusi.aiops.context.v1</code> below to the host bridge. Lattice does not invoke
+            Tauri, run shell commands, install packages or edit configuration. The Seelen-UI host owns
+            execution and approval.
+          </p>
+          <div class="action-row">
+            <button id="action-diagnose" type="button" class="btn btn--primary" disabled>
+              DIAGNOSE WITH N-PILOT
+            </button>
+            <button id="action-plan" type="button" class="btn" disabled>PLAN REPAIR</button>
+            <button id="action-apply" type="button" class="btn" disabled>APPLY VIA N-PILOT</button>
+            <span id="busy-note" class="panel-meta" role="status" hidden></span>
+            <span id="apply-hint" class="panel-meta"></span>
+          </div>
+          <p id="bridge-note" class="bridge-note bridge-note--off">
+            <span id="bridge-note-on" hidden>
+              Host injected <code>window.naiNpilot</code> v1 with <code>aiops()</code>. Acceptance
+              means the host queued the bounded request; it is not repair evidence.
+            </span>
+            <span id="bridge-note-off">
+              AIOps execution is unavailable in this WebView. Prepare an action and copy the prompt
+              or request to N-Pilot manually; no success is simulated here.
+            </span>
+          </p>
+
+          <p id="status-alert" class="alert" role="status" hidden></p>
+          <p id="copy-error" class="alert alert--warn" role="alert" hidden></p>
+
+          <div id="prepared" class="prepared" hidden>
+            <div class="prepared-head">
+              <span id="prepared-eyebrow" class="eyebrow">PREPARED</span>
+              <span id="prepared-meta" class="panel-meta"></span>
+            </div>
+            <textarea
+              id="prompt-text"
+              class="prompt"
+              readonly
+              rows="6"
+              spellcheck="false"
+              aria-label="Prepared bounded N-Pilot AIOps prompt"
+            ></textarea>
+            <div class="prepared-actions">
+              <button id="copy-prompt" type="button" class="btn btn--quiet">COPY PROMPT</button>
+              <button id="copy-request" type="button" class="btn btn--quiet">
+                COPY REQUEST JSON
+              </button>
+            </div>
+            <details class="context-details">
+              <summary>context facts</summary>
+              <pre id="context-json" class="context-json"></pre>
+            </details>
+          </div>
+
+          <p class="metrics-pointer">
+            Raw CPU, memory, GPU, NPU and host charts belong to the read-only
+            <strong>Host &amp; GPU</strong> module. This panel does not duplicate them.
+          </p>
+        </section>
+      </div>
+    </section>
+    <script src="./sdk.js"></script>
+    <script src="./app.js"></script>
+  </body>
+</html>

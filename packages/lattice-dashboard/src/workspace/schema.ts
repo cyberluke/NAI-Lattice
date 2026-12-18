@@ -1,10 +1,22 @@
 import type { SerializedDockview } from 'dockview-core';
 import { isValidModuleId, isValidSemver } from '../extensions/manifest';
 import { isApprovedFdc3App, type ApprovedFdc3App } from '../interop/fdc3-web/identity';
+import { INTEROP_PREVIEW_PATH } from '../interop/fdc3-web/policy';
 import { normalizeAppIdentifier } from '../interop/metadata';
 import { validateRemoteAppUrl } from '../interop/remote-url';
+import { MODULE_TYPES, type ModuleType } from '../modules/spec';
+import { MODULE_TITLES } from '../modules/manifests';
 
-export const WORKSPACE_STORAGE_KEY = 'nai.lattice.workspace.v1';
+export { MODULE_TYPES, MODULE_TITLES };
+export type { ModuleType };
+
+/*
+ * v2 is the clean pre-release identity break: v1 layouts can contain removed
+ * LUSI/CyberLuke's BEEHIVE extension versions whose package ids no longer exist. No
+ * migration is performed; the canonical seed is loaded once and the old key is
+ * left untouched for recovery.
+ */
+export const WORKSPACE_STORAGE_KEY = 'nai.lattice.workspace.v2';
 export const WORKSPACE_CORRUPT_KEY = `${WORKSPACE_STORAGE_KEY}.corrupt`;
 /**
  * v4 adds Host & GPU (right group) and Topology (bottom group). A schema bump
@@ -16,53 +28,6 @@ export const WORKSPACE_CORRUPT_KEY = `${WORKSPACE_STORAGE_KEY}.corrupt`;
  * Adding it must not invalidate a saved workspace (§ standalone module contract).
  */
 export const WORKSPACE_VERSION = 4;
-
-export const MODULE_TYPES = [
-  'log-tail',
-  'traces',
-  'components',
-  'health',
-  'storage',
-  'overview',
-  'errors',
-  'discover',
-  'host',
-  'topology',
-  'execution-chain',
-  'interop-directory',
-  'interop-inspector',
-  'remote-app',
-  'fdc3-app',
-  'markets-watchlist',
-  'markets-chart',
-  'markets-company',
-  'markets-news',
-  'markets-research',
-] as const;
-export type ModuleType = (typeof MODULE_TYPES)[number];
-
-export const MODULE_TITLES: Record<ModuleType, string> = {
-  'log-tail': 'Log Tail',
-  traces: 'Request → Response Traces',
-  components: 'Components',
-  health: 'Health & Stream',
-  storage: 'Storage',
-  overview: 'Overview',
-  errors: 'Error Intelligence',
-  discover: 'Discover',
-  host: 'Host & GPU',
-  topology: 'Topology',
-  'execution-chain': 'Execution Chain',
-  'interop-directory': 'FINOS Interop Directory',
-  'interop-inspector': 'FDC3 Interop Inspector',
-  'remote-app': 'Remote FDC3 App',
-  'fdc3-app': 'Approved FDC3 App',
-  'markets-watchlist': 'Markets Watchlist',
-  'markets-chart': 'Markets Chart',
-  'markets-company': 'Company Profile',
-  'markets-news': 'Financial News',
-  'markets-research': 'N-Pilot Research',
-};
 
 export const EXTENSION_MODULE_TYPE = 'extension' as const;
 
@@ -77,6 +42,32 @@ export interface RemoteAppDescriptor {
   title: string;
   url: string;
   origin: string;
+  /**
+   * Optional same-origin host preview document. When present, the panel frames
+   * this document instead of the remote URL, so an unapproved origin can still
+   * be shown display-only without widening the dashboard `frame-src` policy.
+   */
+  previewPath?: string;
+}
+
+/**
+ * Builds the persisted remote descriptor from an interop context. Unknown
+ * fields are not copied; the optional host preview path is validated by
+ * `isRemoteAppDescriptor`.
+ */
+export function remoteAppDescriptorFromContext(
+  incoming: Record<string, unknown>,
+): RemoteAppDescriptor | null {
+  const descriptor = {
+    appId: incoming['appId'],
+    title: incoming['title'],
+    url: incoming['url'],
+    origin: incoming['origin'],
+    ...(incoming['previewPath'] !== undefined
+      ? { previewPath: incoming['previewPath'] }
+      : {}),
+  };
+  return isRemoteAppDescriptor(descriptor) ? descriptor : null;
 }
 
 export function isRemoteAppDescriptor(value: unknown): value is RemoteAppDescriptor {
@@ -91,7 +82,11 @@ export function isRemoteAppDescriptor(value: unknown): value is RemoteAppDescrip
   }
   if (typeof origin !== 'string' || origin.length === 0 || origin.length > 300) return false;
   const checked = validateRemoteAppUrl(url);
-  return checked.ok && checked.origin === origin;
+  if (!checked.ok || checked.origin !== origin) return false;
+  if (raw['previewPath'] !== undefined && raw['previewPath'] !== INTEROP_PREVIEW_PATH) {
+    return false;
+  }
+  return true;
 }
 
 export interface BuiltinModuleParams {

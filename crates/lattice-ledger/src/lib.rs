@@ -25,14 +25,15 @@ pub mod segment;
 pub mod temporal_journal;
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
 
 use nai_lattice_core::{CanonicalEvent, Durability, EventId, GlobalId};
 use nai_lattice_protocol::pb;
 use prost::Message;
 use tokio::sync::Mutex;
 
-use crate::segment::{decode_event, SegmentWriter};
+use crate::segment::{decode_event, FrameReader, SegmentWriter};
 
 #[derive(Debug, thiserror::Error)]
 pub enum LedgerError {
@@ -157,6 +158,52 @@ pub struct Ledger {
     active: Mutex<ActiveWriter>,
     /// Group-commit writer for `BatchedDurable`.
     batched: durability::BatchedDurableWriter,
+    /// READ-SIDE seq→byte-offset accelerator for the active segment. It is
+    /// owned by the read path (never by `active`), is updated by reading only
+    /// newly appended bytes, and lets `scan_events` seek directly to a cursor
+    /// instead of `recover()`-ing the whole 128 MiB active segment.
+    read_index: StdMutex<ActiveReadIndex>,
+    /// Bumped on rotation/truncation so the read index can self-invalidate
+    /// without touching the append mutex.
+    active_generation: AtomicU64,
+    /// Segment-identity gate: readers hold a read guard while resolving an
+    /// offset AND opening the frame handle; rotation holds the write guard for
+    /// the rename + new-writer swap. This closes the race where an old offset
+    /// is applied to the freshly created active file.
+    rotation_gate: StdRwLock<()>,
+}
+
+/// Read-side accelerator over the active segment. `entries` is ascending by
+/// runtime sequence; each entry points at the u32 length prefix of that frame.
+#[derive(Default)]
+struct ActiveReadIndex {
+    generation: u64,
+    indexed_len: u64,
+    entries: Vec<(u64, u64)>,
+    last_refresh_us: u64,
+}
+
+/// Read-only diagnostics for the active-segment offset accelerator.
+#[derive(Debug, Clone, Copy)]
+pub struct ActiveIndexStats {
+    pub generation: u64,
+    pub entries: usize,
+    pub indexed_bytes: u64,
+    /// Approximate resident cost of the offset table itself (not the segment).
+    pub approx_bytes: u64,
+    pub last_refresh_us: u64,
+}
+
+/// Result of an explicit, offline integrity verification. Ordinary tail/query
+/// traffic never scans the whole ledger; this report is for recovery tooling,
+/// release checks and incident diagnostics.
+#[derive(Debug, Clone)]
+pub struct IntegrityReport {
+    pub high_water: u64,
+    pub active_frames: usize,
+    pub active_truncated_at: Option<u64>,
+    pub sealed_segments: usize,
+    pub sealed_frames: usize,
 }
 
 /// One persistent segment writer serialized with the ordered append state.
@@ -197,10 +244,57 @@ impl Ledger {
         let sealed_dir = ledger_dir.join("sealed");
         std::fs::create_dir_all(&sealed_dir)?;
 
-        let (_frames, tail_hash, high_water, truncate) = segment::recover(&active_path)?;
+        // Metadata-only recovery. Startup never needs the frame payloads, and
+        // retaining one allocation per frame is what made an oversized active
+        // segment abort with `io: out of memory`.
+        let recovery = segment::recover_metadata(&active_path)?;
+        let tail_hash = recovery.tail_hash;
+        let high_water = recovery.last_event_sequence;
+        let truncate = recovery.truncate;
         // Crash recovery: truncate only the invalid/incomplete tail.
+        //
+        // Quarantine the tail first (bounded) so a torn/desynchronised region is
+        // never silently destroyed: it is the only forensic evidence for an
+        // ENOSPC/partial-write incident. Quarantine is best-effort; truncation
+        // is what restores service.
         if let Some(offset) = truncate {
-            use std::io::{Seek, SeekFrom};
+            use std::io::{Read, Seek, SeekFrom, Write};
+            let file_len = std::fs::metadata(&active_path)
+                .map(|m| m.len())
+                .unwrap_or(offset);
+            if file_len > offset {
+                const QUARANTINE_MAX: u64 = 4 * 1024 * 1024;
+                let take = (file_len - offset).min(QUARANTINE_MAX) as usize;
+                let ts = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis();
+                let quarantine = active_dir.join(format!("active.segment.corrupt-{ts}.tail"));
+                let mut captured = 0usize;
+                if let Ok(mut src) = std::fs::File::open(&active_path) {
+                    let mut buf = vec![0u8; take];
+                    if src.seek(SeekFrom::Start(offset)).is_ok()
+                        && src.read_exact(&mut buf).is_ok()
+                    {
+                        if std::fs::write(&quarantine, &buf).is_ok() {
+                            captured = take;
+                        }
+                    }
+                }
+                let _ = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(active_dir.join("recovery.log"))
+                    .and_then(|mut log| {
+                        writeln!(
+                            log,
+                            "ts_unix_ms={ts} event=truncate_tail offset={offset} file_len={file_len} tail_bytes={} quarantined={} path={}",
+                            file_len - offset,
+                            captured,
+                            quarantine.display()
+                        )
+                    });
+            }
             let mut f = std::fs::OpenOptions::new().write(true).open(&active_path)?;
             f.set_len(offset)?;
             f.seek(SeekFrom::Start(offset))?;
@@ -214,11 +308,162 @@ impl Ledger {
         let writer = SegmentWriter::open(&active_path)?;
         let next_seq = writer.last_sequence() + 1;
 
-        Ok(Self {
+        let ledger = Self {
             config,
             active_path,
             active: Mutex::new(ActiveWriter { writer, tail_hash, next_seq }),
             batched: durability::BatchedDurableWriter::new(batched_latency_ms),
+            read_index: StdMutex::new(ActiveReadIndex::default()),
+            active_generation: AtomicU64::new(0),
+            rotation_gate: StdRwLock::new(()),
+        };
+        // Build the read-side index ONCE at startup (the active segment was
+        // already recovered above, so this is a bounded cold-start cost). Every
+        // later refresh reads only newly appended bytes.
+        ledger.refresh_active_index()?;
+        Ok(ledger)
+    }
+
+    /// Bring the read-side active-segment offset index up to the current EOF.
+    ///
+    /// This never takes the append mutex: it reads only bytes after
+    /// `indexed_len`, decodes complete frames, and records their start
+    /// offsets. A torn concurrent append is treated as EOF and retried on the
+    /// next scan; a rotation/truncation is detected by generation or by a
+    /// shorter file and resets the index.
+    fn refresh_active_index(&self) -> Result<(), LedgerError> {
+        let generation = self.active_generation.load(AtomicOrdering::Acquire);
+        let mut index = self
+            .read_index
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if index.generation != generation {
+            index.generation = generation;
+            index.indexed_len = 0;
+            index.entries.clear();
+        }
+        let file_len = std::fs::metadata(&self.active_path)
+            .map(|m| m.len())
+            .unwrap_or(0);
+        if file_len < index.indexed_len {
+            // Crash truncation or rotation with a smaller fresh file.
+            index.indexed_len = 0;
+            index.entries.clear();
+        }
+        if file_len == index.indexed_len {
+            return Ok(());
+        }
+        let refresh_started = std::time::Instant::now();
+        let mut reader = FrameReader::open(&self.active_path, index.indexed_len)?;
+        loop {
+            let Some((start, end, frame)) = reader.next_frame()? else {
+                break;
+            };
+            match index.entries.last() {
+                Some((last_seq, _)) if frame.runtime_sequence <= *last_seq => {
+                    // Defensive: a non-monotonic frame is not indexable; keep
+                    // advancing the byte cursor so the index cannot get stuck.
+                }
+                _ => index.entries.push((frame.runtime_sequence, start)),
+            }
+            index.indexed_len = end;
+        }
+        index.last_refresh_us = refresh_started.elapsed().as_micros() as u64;
+        Ok(())
+    }
+
+    /// Resolve the byte offset of the first active-segment frame whose runtime
+    /// sequence is strictly greater than `after`, together with the generation
+    /// the offset belongs to. `None` means either the active segment has nothing
+    /// newer OR the segment rotated while the index was being refreshed; the
+    /// caller must compare the generation and retry in the latter case.
+    fn active_scan_start(
+        &self,
+        after: Option<u64>,
+    ) -> Result<Option<(u64, u64)>, LedgerError> {
+        let generation = self.active_generation.load(AtomicOrdering::Acquire);
+        self.refresh_active_index()?;
+        if self.active_generation.load(AtomicOrdering::Acquire) != generation {
+            return Ok(None);
+        }
+        let index = self
+            .read_index
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if index.generation != generation {
+            return Ok(None);
+        }
+        match after {
+            None => Ok(Some((generation, 0))),
+            Some(cursor) => {
+                let position = index
+                    .entries
+                    .partition_point(|(seq, _)| *seq <= cursor);
+                Ok(index
+                    .entries
+                    .get(position)
+                    .map(|(_, offset)| (generation, *offset)))
+            }
+        }
+    }
+
+    /// Read-only offset-index diagnostics. This does not read the segment.
+    pub fn active_index_stats(&self) -> ActiveIndexStats {
+        let index = self
+            .read_index
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        ActiveIndexStats {
+            generation: index.generation,
+            entries: index.entries.len(),
+            indexed_bytes: index.indexed_len,
+            approx_bytes: (index.entries.len() as u64)
+                .saturating_mul(std::mem::size_of::<(u64, u64)>() as u64),
+            last_refresh_us: index.last_refresh_us,
+        }
+    }
+
+    /// Explicit offline integrity verification over the active segment and every
+    /// sealed segment. Ordinary tail/query traffic never calls this. A torn
+    /// active tail is reported (it is recoverable append interruption), while a
+    /// frame CRC/hash/magic failure or broken chain is returned as an error.
+    pub fn verify_integrity(&self) -> Result<IntegrityReport, LedgerError> {
+        // Verification needs counts and tail metadata, not the frame payloads.
+        let active = segment::recover_metadata(&self.active_path)?;
+        let high_water = active.last_event_sequence;
+        let truncated_at = active.truncate;
+        let active_frames = active.frame_count as usize;
+        let mut sealed_segments = 0usize;
+        let mut sealed_frames = 0usize;
+        let sealed_dir = self.config.root.join("ledger").join("sealed");
+        if sealed_dir.exists() {
+            let mut files = Vec::new();
+            collect_segment_files(&sealed_dir, 0, &mut files)?;
+            files.sort();
+            for path in files {
+                if !path.exists() {
+                    return Err(LedgerError::Io(std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        format!("sealed segment disappeared during verification: {}", path.display()),
+                    )));
+                }
+                let sealed = segment::recover_metadata(&path)?;
+                if sealed.truncate.is_some() {
+                    return Err(LedgerError::Projection(format!(
+                        "sealed segment has a truncated tail: {}",
+                        path.display()
+                    )));
+                }
+                sealed_segments += 1;
+                sealed_frames = sealed_frames.saturating_add(sealed.frame_count as usize);
+            }
+        }
+        Ok(IntegrityReport {
+            high_water,
+            active_frames,
+            active_truncated_at: truncated_at,
+            sealed_segments,
+            sealed_frames,
         })
     }
 
@@ -248,79 +493,133 @@ impl Ledger {
     /// read is only interested in newer events). This makes tail/SSE/API reads
     /// cheap on a high-volume stream instead of O(total ledger).
     pub fn scan_events(&self, filter: &EventScanFilter) -> Result<Vec<CanonicalEvent>, LedgerError> {
-        #[derive(Ord, PartialOrd, Eq, PartialEq, Clone, Copy)]
-        struct SeqKey(u64);
-        // Collect (sequence, event-pb-frame) tuples across all segments.
-        let mut collected: Vec<(u64, pb::Frame)> = Vec::new();
-        // 1) Sealed segments (oldest first). Skip any whose last sequence is <=
-        //    `after` — a cursor/tail read can never need them.
+        // Sealed segments are already ordered oldest-first and are skipped when
+        // their footer high-water is at/before the cursor. The active segment is
+        // read through the read-side seq→offset index, so a tail/cursor scan
+        // touches only the delta — never the whole 128 MiB active file.
+        //
+        // A rotation can invalidate a resolved offset between index lookup and
+        // the file open. We bind both to the active generation and retry the
+        // whole scan if the generation moved; after repeated movement we return
+        // an explicit error rather than silently mixing two segment identities.
+        const MAX_ROTATION_RETRIES: usize = 4;
         let after = filter.after;
         let sealed_dir = self.config.root.join("ledger").join("sealed");
-        if sealed_dir.exists() {
-            let mut files = Vec::new();
-            collect_segment_files(&sealed_dir, 0, &mut files)?;
-            files.sort();
-            for path in files {
-                // Cheap footer peek: if this sealed segment ends at/before the
-                // cursor, it can't contribute post-`after` events. Works for
-                // plain footers and NAIZ envelopes (synthetic source footer).
-                if let Some(hwm) = segment::read_footer_hwm(&path)? {
-                    if after.is_some_and(|a| hwm <= a) {
-                        continue;
+        for _attempt in 0..MAX_ROTATION_RETRIES {
+            let generation = self.active_generation.load(AtomicOrdering::Acquire);
+            let mut out: Vec<CanonicalEvent> = Vec::new();
+            let mut last_emitted: Option<u64> = None;
+
+            if sealed_dir.exists() {
+                let mut files = Vec::new();
+                collect_segment_files(&sealed_dir, 0, &mut files)?;
+                files.sort();
+                for path in files {
+                    if let Some(hwm) = segment::read_footer_hwm(&path)? {
+                        if after.is_some_and(|a| hwm <= a) {
+                            continue;
+                        }
+                    }
+                    let mut reached_limit = false;
+                    segment::scan_frames_until(&path, after, |frame| {
+                        let cont = Self::scan_frame_into(&mut out, &mut last_emitted, &frame, filter)
+                            .map_err(|e| segment::RecoveryError::Corrupt(0, e.to_string()))?;
+                        if !cont {
+                            reached_limit = true;
+                        }
+                        Ok(cont)
+                    })?;
+                    if reached_limit {
+                        return Ok(out);
                     }
                 }
-                let (frames, _tail, _hwm, _trunc) = segment::recover(&path)?;
-                collected.extend(frames.into_iter().map(|f| (f.runtime_sequence, f)));
+            }
+
+            // Resolve the offset and open the frame handle under the segment
+            // identity gate. Rotation cannot rename the active file between
+            // these two steps, so the returned handle is guaranteed to be the
+            // segment whose offsets we just looked up. Once open, the handle
+            // keeps the old file alive even if rotation renames it.
+            let active_reader = {
+                let _gate = self
+                    .rotation_gate
+                    .read()
+                    .unwrap_or_else(|poison| poison.into_inner());
+                match self.active_scan_start(after)? {
+                    Some((start_generation, start)) if start_generation == generation => {
+                        Some(FrameReader::open(&self.active_path, start)?)
+                    }
+                    Some(_) => continue, // rotated between generation load and index lookup
+                    None => {
+                        if self.active_generation.load(AtomicOrdering::Acquire) != generation {
+                            continue;
+                        }
+                        None // no active frames newer than the cursor
+                    }
+                }
+            };
+            if let Some(mut reader) = active_reader {
+                while let Some((_start, _end, frame)) = reader.next_frame()? {
+                    if !Self::scan_frame_into(&mut out, &mut last_emitted, &frame, filter)? {
+                        break;
+                    }
+                }
+            }
+
+            if self.active_generation.load(AtomicOrdering::Acquire) != generation {
+                continue; // rotation happened during the read; discard mixed result
+            }
+            return Ok(out);
+        }
+        Err(LedgerError::Projection(
+            "active ledger segment rotated repeatedly during scan; retry after rotation quiesces".into(),
+        ))
+    }
+
+    /// Apply one frame to an in-progress scan. Returns `false` when the caller's
+    /// result limit has been reached (stop reading immediately).
+    fn scan_frame_into(
+        out: &mut Vec<CanonicalEvent>,
+        last_emitted: &mut Option<u64>,
+        frame: &pb::Frame,
+        filter: &EventScanFilter,
+    ) -> Result<bool, LedgerError> {
+        let Some(ev) = decode_event(frame)? else {
+            return Ok(true);
+        };
+        if let Some(after) = filter.after {
+            if ev.runtime_sequence <= after {
+                return Ok(true);
             }
         }
-        // 2) Active segment (read-side concern; no write-side index leaked here).
-        //    Sealed segments beyond the cursor are skipped above (read-accelerator),
-        //    which is the read-side chunk of the runbook fix. The active segment
-        //    is bounded and small; the live hot-queue projection (LedgerReadModel)
-        //    is what serves the high-frequency dashboard/SSE reads, NOT this
-        //    replay — so the active rescan here is only for rebuilds/replay.
-        let (frames, _tail, _hwm, _trunc) = segment::recover(&self.active_path)?;
-        collected.extend(frames.into_iter().map(|f| (f.runtime_sequence, f)));
-        // Merge-sort by sequence (dedupe identical sequence).
-        collected.sort_by_key(|(seq, _)| SeqKey(*seq));
-        collected.dedup_by_key(|(seq, _)| SeqKey(*seq));
-        // Apply filters + pagination.
-        let mut out = Vec::new();
-        for (_, frame) in collected {
-            let Some(ev) = decode_event(&frame)? else { continue };
-            if let Some(after) = filter.after {
-                if ev.runtime_sequence <= after {
-                    continue;
-                }
-            }
-            if let Some(ns) = &filter.namespace {
-                if ev.namespace != *ns {
-                    continue;
-                }
-            }
-            if let Some(et) = &filter.event_type {
-                if ev.event_type != *et {
-                    continue;
-                }
-            }
-            if let Some(ent) = &filter.entity_id {
-                if ev.entity_id_uri != *ent {
-                    continue;
-                }
-            }
-            if let Some(corr) = &filter.correlation_id {
-                if ev.correlation_id != *corr {
-                    continue;
-                }
-            }
-            out.push(proto_to_canonical(&ev));
-            if let Some(limit) = filter.limit {
-                if out.len() as u64 >= limit {
-                    break;
-                }
+        if let Some(last) = *last_emitted {
+            if ev.runtime_sequence <= last {
+                return Ok(true);
             }
         }
-        Ok(out)
+        if let Some(ns) = &filter.namespace {
+            if ev.namespace != *ns {
+                return Ok(true);
+            }
+        }
+        if let Some(et) = &filter.event_type {
+            if ev.event_type != *et {
+                return Ok(true);
+            }
+        }
+        if let Some(ent) = &filter.entity_id {
+            if ev.entity_id_uri != *ent {
+                return Ok(true);
+            }
+        }
+        if let Some(corr) = &filter.correlation_id {
+            if ev.correlation_id != *corr {
+                return Ok(true);
+            }
+        }
+        *last_emitted = Some(ev.runtime_sequence);
+        out.push(proto_to_canonical(&ev));
+        Ok(filter.limit.map_or(true, |limit| (out.len() as u64) < limit))
     }
 
     /// Append one canonical event with the requested durability. Never
@@ -378,6 +677,13 @@ impl Ledger {
                 active.tail_hash = Some(frame_hash);
             }
         }
+        // Enforce the configured segment bound in the write path. Before this
+        // check the active segment grew without bound because
+        // `rotate_if_needed` had no production caller, and crash recovery had
+        // to materialise every frame in one `Vec`.
+        if active.writer.should_rotate(self.config.target_segment_bytes) {
+            self.rotate_locked(&mut active)?;
+        }
         Ok(event.event_id)
     }
 
@@ -412,7 +718,11 @@ impl Ledger {
             return Ok(());
         }
         let mut active = self.active.lock().await;
-        Self::drain_batched_locked(&self.batched, &mut active)
+        Self::drain_batched_locked(&self.batched, &mut active)?;
+        if active.writer.should_rotate(self.config.target_segment_bytes) {
+            self.rotate_locked(&mut active)?;
+        }
+        Ok(())
     }
 
     /// Seal the active segment and start a fresh one.
@@ -430,6 +740,24 @@ impl Ledger {
         if size < self.config.target_segment_bytes {
             return Ok(false);
         }
+        self.rotate_locked(&mut active)
+    }
+
+    /// Explicit rotation used by tests and maintenance tooling. Production
+    /// appends call `rotate_if_needed`; this shares the exact same locked path.
+    #[cfg(test)]
+    async fn rotate_for_test(&self) -> Result<bool, LedgerError> {
+        let mut active = self.active.lock().await;
+        self.rotate_locked(&mut active)
+    }
+
+    fn rotate_locked(&self, active: &mut ActiveWriter) -> Result<bool, LedgerError> {
+        // Block new offset lookups while the file identity changes. Readers
+        // already holding an old file handle keep reading that file safely.
+        let _rotation = self
+            .rotation_gate
+            .write()
+            .unwrap_or_else(|poison| poison.into_inner());
         // Drain any queued BatchedDurable frames through the SAME writer before
         // rotation so no acknowledged-but-unflushed frame could be stranded.
         self.batched.drain_with(|body| {
@@ -450,6 +778,10 @@ impl Ledger {
         // the active file. Sequence + tail hash continue from the sealed tail.
         let new_writer = SegmentWriter::create_empty(&self.active_path)?;
         active.writer = new_writer;
+        // Invalidate the read-side offset index without taking its lock here:
+        // the next reader observes the new generation and starts from byte 0 of
+        // the fresh active file.
+        self.active_generation.fetch_add(1, AtomicOrdering::AcqRel);
         Ok(true)
     }
 }
@@ -860,5 +1192,344 @@ mod tests {
             })
             .unwrap();
         assert_eq!(typed.len(), 5);
+    }
+
+    /// P0 regression: a cursor/tail scan must seek via the read-side index and
+    /// must NOT recover the whole active segment. The index is built once, then
+    /// refreshed only from newly appended bytes.
+    #[tokio::test]
+    async fn active_read_index_seeks_to_cursor_and_refreshes_only_new_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = LedgerConfig {
+            root: dir.path().to_path_buf(),
+            ..Default::default()
+        };
+        let ledger = Ledger::open(cfg).unwrap();
+        for ts in 1..=2000_i64 {
+            ledger
+                .append(event(0, ts), Durability::ProjectionOnly)
+                .await
+                .unwrap();
+        }
+        let active = dir.path().join("ledger/active/active.segment");
+        let file_len = std::fs::metadata(&active).unwrap().len();
+        // The index is read-side and refreshed lazily by the first scan; the
+        // startup build happened on an empty segment.
+        let (_, start) = ledger
+            .active_scan_start(Some(1990))
+            .unwrap()
+            .expect("cursor is inside the active segment");
+        assert!(start > 0, "tail cursor must not restart at byte 0");
+        {
+            let index = ledger.read_index.lock().unwrap();
+            assert_eq!(index.entries.len(), 2000, "one offset per frame");
+            assert_eq!(index.indexed_len, file_len, "index must reach EOF");
+            assert_eq!(index.entries[0].0, 1);
+            assert!(index.entries[1999].1 > 0);
+        }
+
+        let tail = ledger
+            .scan_events(&EventScanFilter {
+                after: Some(1990),
+                limit: Some(100),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(tail.len(), 10);
+        assert_eq!(tail[0].runtime_sequence, 1991);
+        assert_eq!(tail[9].runtime_sequence, 2000);
+
+        // One new append: the next scan refreshes only the new frame and the
+        // index grows by exactly one entry.
+        ledger
+            .append(event(0, 2001), Durability::ProjectionOnly)
+            .await
+            .unwrap();
+        let one = ledger
+            .scan_events(&EventScanFilter {
+                after: Some(2000),
+                limit: Some(10),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].runtime_sequence, 2001);
+        let index = ledger.read_index.lock().unwrap();
+        assert_eq!(index.entries.len(), 2001);
+        assert_eq!(index.indexed_len, std::fs::metadata(&active).unwrap().len());
+        drop(index);
+        let stats = ledger.active_index_stats();
+        assert_eq!(stats.entries, 2001);
+        assert!(stats.approx_bytes > 0);
+        assert!(stats.last_refresh_us > 0);
+    }
+
+    /// P0 adversarial proof: after the index is warm, corrupting an EARLY frame
+    /// must not affect a tail read. A full-segment `recover()` would fail; the
+    /// incremental reader seeks directly past the corruption.
+    #[tokio::test]
+    async fn tail_read_does_not_touch_corrupted_prefix() {
+        use std::io::{Read, Seek, SeekFrom, Write};
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = LedgerConfig {
+            root: dir.path().to_path_buf(),
+            ..Default::default()
+        };
+        let ledger = Ledger::open(cfg).unwrap();
+        for ts in 1..=200_i64 {
+            ledger
+                .append(event(0, ts), Durability::ProjectionOnly)
+                .await
+                .unwrap();
+        }
+        let active = dir.path().join("ledger/active/active.segment");
+        // Build/warm the read-side index before damaging the prefix.
+        let (_, start) = ledger
+            .active_scan_start(Some(190))
+            .unwrap()
+            .expect("cursor inside active");
+        assert!(start > 0);
+
+        // Flip one body byte in the first frame, preserving the file length.
+        {
+            let mut file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&active)
+                .unwrap();
+            file.seek(SeekFrom::Start(64)).unwrap();
+            let mut byte = [0u8; 1];
+            file.read_exact(&mut byte).unwrap();
+            byte[0] ^= 0xFF;
+            file.seek(SeekFrom::Start(64)).unwrap();
+            file.write_all(&byte).unwrap();
+            file.flush().unwrap();
+        }
+
+        let tail = ledger
+            .scan_events(&EventScanFilter {
+                after: Some(190),
+                limit: Some(20),
+                ..Default::default()
+            })
+            .expect("tail must not read the corrupted prefix");
+        assert_eq!(tail.len(), 10);
+        assert_eq!(tail[0].runtime_sequence, 191);
+        assert_eq!(tail[9].runtime_sequence, 200);
+        // The explicit offline verifier must still detect the damaged prefix:
+        // ordinary requests stay incremental, integrity checks stay honest.
+        assert!(
+            ledger.verify_integrity().is_err(),
+            "explicit verification must detect the corrupted prefix"
+        );
+    }
+
+    /// Rotation safety: a cursor scan running while the active segment rotates
+    /// repeatedly must either return a generation-consistent result or retry;
+    /// it must never mix offsets from two segment identities.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn scan_is_stable_across_concurrent_rotation() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = Arc::new(
+            Ledger::open(LedgerConfig {
+                root: dir.path().to_path_buf(),
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        let writer = {
+            let ledger = Arc::clone(&ledger);
+            tokio::spawn(async move {
+                for ts in 1..=800_i64 {
+                    ledger
+                        .append(event(0, ts), Durability::ProjectionOnly)
+                        .await
+                        .unwrap();
+                    if ts % 20 == 0 {
+                        ledger.rotate_for_test().await.unwrap();
+                    }
+                }
+            })
+        };
+        let reader = {
+            let ledger = Arc::clone(&ledger);
+            tokio::spawn(async move {
+                let mut cursor = 0u64;
+                for _ in 0..200 {
+                    let batch = ledger
+                        .scan_events(&EventScanFilter {
+                            after: Some(cursor),
+                            limit: Some(25),
+                            ..Default::default()
+                        })
+                        .expect("cursor scan during rotation");
+                    if let Some(last) = batch.last() {
+                        assert!(
+                            last.runtime_sequence > cursor,
+                            "cursor must advance monotonically"
+                        );
+                        cursor = last.runtime_sequence;
+                    }
+                    tokio::task::yield_now().await;
+                }
+                cursor
+            })
+        };
+        let (writer_result, reader_result) = tokio::join!(writer, reader);
+        writer_result.unwrap();
+        reader_result.unwrap();
+
+        let all = ledger
+            .scan_events(&EventScanFilter {
+                after: Some(0),
+                ..Default::default()
+            })
+            .expect("full traversal after rotation storm");
+        assert_eq!(all.len(), 800, "every event appears exactly once");
+        assert_eq!(all.first().unwrap().runtime_sequence, 1);
+        assert_eq!(all.last().unwrap().runtime_sequence, 800);
+        for pair in all.windows(2) {
+            assert!(
+                pair[0].runtime_sequence < pair[1].runtime_sequence,
+                "strictly increasing after merge"
+            );
+        }
+    }
+
+    /// Metadata-only recovery must agree with the full frame-returning path.
+    /// The startup path relies on this equivalence: it never retains frames.
+    #[tokio::test]
+    async fn metadata_recovery_matches_full_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = LedgerConfig {
+            root: dir.path().to_path_buf(),
+            ..Default::default()
+        };
+        let ledger = Ledger::open(cfg).unwrap();
+        for i in 0..3u64 {
+            ledger
+                .append(event(i, i as i64 + 1), Durability::ProjectionOnly)
+                .await
+                .unwrap();
+        }
+        let active = dir.path().join("ledger/active/active.segment");
+        let (frames, tail, high_water, truncate) = segment::recover(&active).unwrap();
+        let metadata = segment::recover_metadata(&active).unwrap();
+
+        assert_eq!(metadata.frame_count, frames.len() as u64);
+        assert_eq!(metadata.tail_hash, tail);
+        assert_eq!(metadata.last_event_sequence, high_water);
+        assert_eq!(metadata.truncate, truncate);
+        assert_eq!(metadata.first_frame_sequence, Some(1));
+        assert_eq!(metadata.last_frame_sequence, 3);
+        let mut expected = blake3::Hasher::new();
+        for frame in &frames {
+            expected.update(frame.protobuf_event.as_slice());
+        }
+        assert_eq!(metadata.aggregate.finalize(), expected.finalize());
+    }
+
+    /// Regression: production appends used to grow one active segment forever
+    /// because `rotate_if_needed` had no caller. Recovery then materialised
+    /// every frame in one `Vec` and could abort with `io: out of memory`.
+    #[tokio::test]
+    async fn append_rotates_the_active_segment_at_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = 64 * 1024 * 1024;
+        let ledger = Ledger::open(LedgerConfig {
+            root: dir.path().to_path_buf(),
+            target_segment_bytes: target,
+            ..Default::default()
+        })
+        .unwrap();
+        let payload = vec![0x41u8; 1024 * 1024];
+        for i in 0..70u64 {
+            let mut next = event(i, i as i64 + 1);
+            next.payload_bytes = payload.clone();
+            ledger
+                .append(next, Durability::ProjectionOnly)
+                .await
+                .unwrap();
+        }
+
+        let active = dir.path().join("ledger/active/active.segment");
+        let sealed_dir = dir.path().join("ledger/sealed");
+        let mut sealed = Vec::new();
+        collect_segment_files(&sealed_dir, 0, &mut sealed).unwrap();
+        assert_eq!(sealed.len(), 1, "one sealed segment expected after rotation");
+        assert!(
+            std::fs::metadata(&active).unwrap().len() < target,
+            "active segment must restart below the target after rotation"
+        );
+
+        let scanned = ledger.scan_events(&EventScanFilter::default()).unwrap();
+        assert_eq!(scanned.len(), 70);
+        assert_eq!(scanned.first().unwrap().runtime_sequence, 1);
+        assert_eq!(scanned.last().unwrap().runtime_sequence, 70);
+    }
+
+    /// Startup repair path: a legacy active segment that predates automatic
+    /// rotation is sealed by the same `rotate_if_needed` call the runtime makes
+    /// once after opening the ledger.
+    #[tokio::test]
+    async fn rotate_if_needed_seals_a_legacy_oversized_segment() {
+        let dir = tempfile::tempdir().unwrap();
+        let payload = vec![0x42u8; 1024 * 1024];
+        {
+            let ledger = Ledger::open(LedgerConfig {
+                root: dir.path().to_path_buf(),
+                ..Default::default()
+            })
+            .unwrap();
+            for i in 0..70u64 {
+                let mut next = event(i, i as i64 + 1);
+                next.payload_bytes = payload.clone();
+                ledger
+                    .append(next, Durability::ProjectionOnly)
+                    .await
+                    .unwrap();
+            }
+        }
+
+        let active = dir.path().join("ledger/active/active.segment");
+        assert!(std::fs::metadata(&active).unwrap().len() > 64 * 1024 * 1024);
+
+        let ledger = Ledger::open(LedgerConfig {
+            root: dir.path().to_path_buf(),
+            target_segment_bytes: 64 * 1024 * 1024,
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(ledger.rotate_if_needed().await.unwrap());
+        assert!(std::fs::metadata(&active).unwrap().len() < 64 * 1024 * 1024);
+
+        let mut sealed = Vec::new();
+        collect_segment_files(&dir.path().join("ledger/sealed"), 0, &mut sealed).unwrap();
+        assert_eq!(sealed.len(), 1);
+        assert_eq!(ledger.scan_events(&EventScanFilter::default()).unwrap().len(), 70);
+    }
+
+    /// The read-side index must expose a `None` start when the cursor is at the
+    /// active high-water, so a quiet tail scan performs no active-segment read.
+    #[tokio::test]
+    async fn active_read_index_skips_segment_when_cursor_is_at_high_water() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = Ledger::open(LedgerConfig {
+            root: dir.path().to_path_buf(),
+            ..Default::default()
+        })
+        .unwrap();
+        ledger
+            .append(event(0, 1), Durability::ProjectionOnly)
+            .await
+            .unwrap();
+        assert!(ledger.active_scan_start(Some(1)).unwrap().is_none());
+        let empty = ledger
+            .scan_events(&EventScanFilter {
+                after: Some(1),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(empty.is_empty());
     }
 }

@@ -2,7 +2,7 @@
 import { computed, inject, onMounted, ref } from 'vue';
 import { APP_CONTEXT_KEY } from '../../app-context';
 import type { MarketProviderConfig } from '../../markets/provider';
-import { formatDelta, formatPrice } from './provenance';
+import { formatCompact, formatDelta, formatPrice } from './provenance';
 import ProvenanceBadge from './ProvenanceBadge.vue';
 
 defineProps<{ instanceId?: string }>();
@@ -27,9 +27,15 @@ const rows = computed(() =>
     quote: store.quotes.value.find((entry) => entry.symbol === symbol) ?? null,
   })),
 );
+const selectedQuote = store.selectedQuote;
 
 function applyProvider(): void {
   configMessage.value = null;
+  if (mode.value === 'signal') {
+    const result = store.setProviderConfig({ mode: 'signal' });
+    configMessage.value = result.ok ? 'NAI SIGNAL provider applied' : result.error;
+    return;
+  }
   if (mode.value === 'demo') {
     const result = store.setProviderConfig({ mode: 'demo' });
     configMessage.value = result.ok ? 'demo provider applied' : result.error;
@@ -84,6 +90,7 @@ onMounted(() => {
       <label class="field">
         <span>DATA SOURCE</span>
         <select v-model="mode">
+          <option value="signal">NAI SIGNAL (LIVE)</option>
           <option value="demo">DEMO (LOCAL)</option>
           <option value="http">HTTP PROVIDER</option>
         </select>
@@ -111,8 +118,8 @@ onMounted(() => {
         type="text"
         maxlength="32"
         spellcheck="false"
-        placeholder="ADD SYMBOL"
-        aria-label="Add symbol to watchlist"
+        placeholder="SEARCH / ADD SYMBOL"
+        aria-label="Search for a symbol and add it to the watchlist"
         @keydown.enter="addSymbol"
       />
       <button class="btn" @click="addSymbol">ADD</button>
@@ -177,6 +184,32 @@ onMounted(() => {
       </table>
     </div>
 
+    <section v-if="selectedQuote" class="selected-quote" aria-label="Selected instrument detail">
+      <div class="selected-head">
+        <span class="label">SELECTED</span>
+        <strong class="mono">{{ selectedQuote.symbol }}</strong>
+        <span class="selected-name">{{ selectedQuote.name }}</span>
+      </div>
+      <dl class="selected-grid">
+        <dt>LAST</dt>
+        <dd class="mono">{{ formatPrice(selectedQuote.price, selectedQuote.currency) }}</dd>
+        <dt>CHANGE</dt>
+        <dd
+          class="mono"
+          :class="{
+            'change--up': selectedQuote.change > 0,
+            'change--down': selectedQuote.change < 0,
+          }"
+        >
+          {{ formatDelta(selectedQuote.change, selectedQuote.changePct) }}
+        </dd>
+        <dt>VOLUME</dt>
+        <dd class="mono">{{ formatCompact(selectedQuote.volume) }}</dd>
+        <dt>CCY</dt>
+        <dd class="mono">{{ selectedQuote.currency }}</dd>
+      </dl>
+    </section>
+
     <p v-if="store.lastError.value" class="alert" role="alert">{{ store.lastError.value }}</p>
     <footer class="panel-footer">
       <span>Read-only market data. No trading, brokerage or order submission.</span>
@@ -195,14 +228,17 @@ onMounted(() => {
   height: 100%;
   min-height: 0;
   padding: var(--nai-space-4);
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
   background: var(--nai-panel);
+  container-type: inline-size;
 }
 
 .panel-head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: var(--nai-space-4);
 }
 
@@ -243,6 +279,7 @@ onMounted(() => {
 .add-row {
   display: flex;
   align-items: flex-end;
+  flex-wrap: wrap;
   gap: var(--nai-space-2);
   padding: var(--nai-space-2) 0;
   border-top: 1px solid var(--nai-line);
@@ -256,6 +293,7 @@ onMounted(() => {
 .field {
   display: flex;
   flex-direction: column;
+  min-width: 0;
   gap: 2px;
 }
 
@@ -266,8 +304,8 @@ onMounted(() => {
 }
 
 .field--grow {
-  flex: 1;
-  min-width: 180px;
+  flex: 1 1 180px;
+  min-width: 0;
 }
 
 select,
@@ -420,6 +458,55 @@ input::placeholder {
   white-space: nowrap;
 }
 
+.selected-quote {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border: 1px solid var(--nai-line);
+  background: var(--nai-panel-2);
+}
+
+.selected-head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.selected-head .label {
+  color: var(--nai-dim);
+  font-family: var(--nai-font-mono);
+  font-size: 8px;
+  letter-spacing: 0.5px;
+}
+
+.selected-name {
+  overflow: hidden;
+  color: var(--nai-muted);
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.selected-grid {
+  display: grid;
+  margin: 0;
+  gap: 2px 8px;
+  grid-template-columns: auto 1fr auto 1fr;
+}
+
+.selected-grid dt {
+  color: var(--nai-dim);
+  font-family: var(--nai-font-mono);
+  font-size: 8px;
+}
+
+.selected-grid dd {
+  margin: 0;
+  font-size: 11px;
+}
+
 .remove-cell {
   width: 28px;
   text-align: center !important;
@@ -453,9 +540,66 @@ input::placeholder {
 .panel-footer {
   display: flex;
   justify-content: space-between;
-  gap: var(--nai-space-4);
+  flex-wrap: wrap;
+  gap: var(--nai-space-1) var(--nai-space-4);
   color: var(--nai-dim);
   font-size: var(--nai-font-size-xs);
+}
+
+@container (max-width: 520px) {
+  .panel-head {
+    flex-direction: column;
+  }
+
+  .head-meta {
+    flex-direction: row;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--nai-space-2);
+  }
+
+  .provider-row,
+  .add-row {
+    align-items: stretch;
+  }
+
+  .field--grow {
+    flex-basis: 100%;
+  }
+
+  .symbol-input {
+    flex: 1 1 auto;
+    width: auto;
+  }
+
+  .quote-table th:nth-child(4),
+  .quote-table td:nth-child(4) {
+    display: none;
+  }
+
+  .panel-footer {
+    flex-direction: column;
+  }
+}
+
+@container (max-width: 360px) {
+  .subtle {
+    display: none;
+  }
+
+  .panel-head h2 {
+    font-size: 14px;
+  }
+
+  .quote-table th,
+  .quote-table td {
+    padding-right: 4px;
+    padding-left: 4px;
+  }
+
+  .quote-table {
+    font-size: 10.5px;
+  }
 }
 
 .visually-hidden {

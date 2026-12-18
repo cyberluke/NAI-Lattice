@@ -41,7 +41,13 @@ function scheduleResize(): void {
   if (resizeFrame !== null) return;
   const run = (): void => {
     resizeFrame = null;
-    if (chart !== null && !disposed && hasLayout()) chart.resize();
+    const element = host.value;
+    if (chart !== null && !disposed && element !== null && hasLayout()) {
+      // Pass the measured box explicitly. A panel can be resized from a
+      // 0-sized or stale surface during a Dockview reflow; ECharts otherwise
+      // sometimes keeps the old canvas width and the chart looks truncated.
+      chart.resize({ width: element.clientWidth, height: element.clientHeight });
+    }
   };
   if (typeof requestAnimationFrame === 'function') {
     resizeFrame = requestAnimationFrame(run);

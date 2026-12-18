@@ -13,6 +13,15 @@
  */
 
 import type { LogRecord } from '../telemetry/types';
+import {
+  HostMetricsUnavailableError,
+  type HostMetricsReadResult,
+} from '../host/host-metrics';
+import {
+  validateNpilotAIOpsRequest,
+  type NpilotAIOpsRequest,
+  type NpilotAIOpsResult,
+} from '../npilot/bridge';
 import type { TickerPublicHost, TickerPublicState } from '../ticker/public';
 import { LOG_LEVELS } from '../telemetry/types';
 import type { QueryClient } from '../query/client';
@@ -29,6 +38,7 @@ import type {
 import { LATTICE_CONTEXTS, isValidContextType, isValidIntentName, validateContext } from './contracts';
 import type { ExtensionManifest } from './manifest';
 import { validateModuleConfig } from './manifest';
+import { WidgetPublishError, publishWidgetValues, validateWidgetPublish } from './widgets';
 import {
   MAX_TELEMETRY_BATCH,
   MAX_TELEMETRY_ROWS,
@@ -58,6 +68,17 @@ export interface ExtensionRuntimeState {
   detail: string | null;
 }
 
+/** Shell-owned provider for the sanitised `/lattice/api/host-metrics` sample. */
+export interface HostMetricsProvider {
+  read(): Promise<HostMetricsReadResult>;
+}
+
+/** Shell-owned N-Pilot AIOps handoff. The extension never owns the bridge. */
+export interface AiopsProvider {
+  status(): { available: boolean; detail: string | null };
+  request(request: NpilotAIOpsRequest): Promise<NpilotAIOpsResult>;
+}
+
 export interface ExtensionBridgeOptions {
   frameWindow: Window;
   hostWindow: Window;
@@ -70,6 +91,10 @@ export interface ExtensionBridgeOptions {
   ticker: TickerPublicHost;
   /** Shared same-origin SIGNAL client; the host owns HTTPS and credentials. */
   signal: SignalClient;
+  /** Optional shell capability; absence is an explicit `unavailable` response. */
+  hostMetrics?: HostMetricsProvider;
+  /** Optional shell capability; absence is an explicit `unavailable` response. */
+  aiops?: AiopsProvider;
   onConfigSaved: (config: Record<string, unknown>) => void;
   onOpenModule: (moduleId: string) => void;
   /** Opens a validated https source in the user's browser (no host fetch). */
@@ -105,6 +130,28 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function clampInt(value: unknown, min: number, max: number, fallback: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
   return Math.min(max, Math.max(min, Math.trunc(value)));
+}
+
+/**
+ * Bound a shell-owned promise. A stuck host sampler or N-Pilot bridge must
+ * surface as an explicit `timeout`, never leave the sandboxed panel pending.
+ */
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new BridgeError('timeout', `${label} did not answer within ${timeoutMs} ms`));
+    }, timeoutMs);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
 }
 
 function parseFilter(raw: unknown): TelemetryFilter {
@@ -461,7 +508,7 @@ export class ExtensionBridge {
       const code =
         error instanceof BridgeError
           ? error.code
-          : error instanceof SignalError
+          : error instanceof SignalError || error instanceof WidgetPublishError
             ? error.code
             : 'internal_error';
       const messageText = error instanceof Error ? error.message : 'request failed';
@@ -615,6 +662,10 @@ export class ExtensionBridge {
         this.options.ticker.setGlobalPaused(params['paused']);
         return { paused: this.options.ticker.isGlobalPaused() };
       }
+      case 'widgets.publish': {
+        const parsed = validateWidgetPublish(params, this.options.manifest);
+        return publishWidgetValues(this.options.manifest.id, parsed);
+      }
       case 'signal.request': {
         const input = params as SignalRequestParams;
         if (!isRecord(input) || typeof input.endpoint !== 'string') {
@@ -729,6 +780,61 @@ export class ExtensionBridge {
         }
         const opened = this.options.onOpenExternal(validated.url.toString());
         return { opened, origin: validated.origin };
+      }
+      case 'host.metrics': {
+        if (this.options.hostMetrics === undefined) {
+          throw new BridgeError('unavailable', 'host metrics are not available in this shell');
+        }
+        try {
+          return await withTimeout(
+            this.options.hostMetrics.read(),
+            8_000,
+            'host metrics',
+          );
+        } catch (error) {
+          if (error instanceof BridgeError) throw error;
+          if (error instanceof HostMetricsUnavailableError) {
+            throw new BridgeError('unsupported', error.message);
+          }
+          throw new BridgeError(
+            'unavailable',
+            error instanceof Error ? error.message : 'host metrics are unavailable',
+          );
+        }
+      }
+      case 'aiops.status':
+        return (
+          this.options.aiops?.status() ?? {
+            available: false,
+            detail: 'N-Pilot AIOps bridge is not available in this shell',
+          }
+        );
+      case 'aiops.request': {
+        if (this.options.aiops === undefined) {
+          throw new BridgeError('unavailable', 'N-Pilot AIOps bridge is not available in this shell');
+        }
+        if (!isRecord(params) || params['request'] === undefined) {
+          throw new BridgeError('invalid_params', 'request is required');
+        }
+        const validated = validateNpilotAIOpsRequest(params['request']);
+        if (!validated.ok) throw new BridgeError('invalid_params', validated.error);
+        const status = this.options.aiops.status();
+        if (!status.available) {
+          throw new BridgeError('unavailable', status.detail ?? 'N-Pilot AIOps bridge is unavailable');
+        }
+        try {
+          return await withTimeout(
+            this.options.aiops.request(validated.request),
+            20_000,
+            'N-Pilot AIOps',
+          );
+        } catch (error) {
+          if (error instanceof BridgeError) throw error;
+          throw new BridgeError(
+            'unavailable',
+            error instanceof Error ? error.message : 'N-Pilot AIOps is unavailable',
+          );
+        }
       }
       case 'host.status':
         return {

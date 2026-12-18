@@ -55,6 +55,7 @@ function makeGraph(
     edges,
     events,
     diagnostics: [],
+    truncated: false,
   };
 }
 
@@ -449,3 +450,4 @@ describe('waterfall rows and geometry', () => {
     expect(waterfallTone('internal', 'log.write', 'nai-os.observability', 'error')).toBe('error');
   });
 });
+

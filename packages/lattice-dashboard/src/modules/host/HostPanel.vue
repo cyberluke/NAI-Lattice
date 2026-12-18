@@ -10,11 +10,14 @@ import {
   memoryUsedPercent,
   type HostAvailability,
   type HostGpuMetrics,
+  type HostLusiLane,
+  type HostLusiMetrics,
   type HostNpuMetrics,
 } from '../../host/host-metrics';
 import { useNow } from '../../shell/useNow';
 import NaiTickerText from '../../ticker/NaiTickerText.vue';
 import LazyChart from '../../ui/LazyChart.vue';
+import CpuObservability from './CpuObservability.vue';
 import {
   formatAge,
   formatBytes,
@@ -50,7 +53,42 @@ const gpuDevices = computed<HostGpuMetrics[]>(() => {
   return legacy === null || legacy === undefined ? [] : [legacy];
 });
 const npu = computed<HostNpuMetrics | null>(() => metrics.value?.npu ?? null);
-const cpuPct = computed(() => metrics.value?.cpu?.utilizationPct ?? null);
+const lusi = computed<HostLusiMetrics | null>(() => metrics.value?.lusi ?? null);
+const lusiLanes = computed(() =>
+  Object.entries(lusi.value?.capabilities ?? {})
+    .map(([lane, capability]) => ({ lane, ...capability }))
+    .sort((left, right) => left.lane.localeCompare(right.lane)),
+);
+const lusiBaseUrl = computed(() => {
+  if (lusi.value?.baseUrl !== null && lusi.value?.baseUrl !== undefined) {
+    return lusi.value.baseUrl;
+  }
+  const port = lusi.value?.port;
+  return typeof port === 'number' ? `http://127.0.0.1:${port}` : null;
+});
+const lusiApis = computed(() => lusi.value?.apis ?? []);
+const lusiLaneErrors = computed(() => Object.entries(lusi.value?.laneErrors ?? {}));
+const lusiOrchestrator = computed(() => lusi.value?.orchestrator ?? null);
+const lusiReadinessSummary = computed(() => {
+  const readiness = lusi.value?.readiness;
+  if (!readiness || typeof readiness !== 'object') return null;
+  const overall = (readiness as Record<string, unknown>)['overall'];
+  if (overall && typeof overall === 'object') {
+    const rec = overall as Record<string, unknown>;
+    const state = typeof rec['state'] === 'string' ? rec['state'] : rec['ok'] === true ? 'ready' : rec['ok'] === false ? 'degraded' : null;
+    if (state) return state;
+  }
+  return typeof (readiness as Record<string, unknown>)['state'] === 'string'
+    ? ((readiness as Record<string, unknown>)['state'] as string)
+    : null;
+});
+
+function lusiLaneState(lane: HostLusiLane): 'ready' | 'unavailable' | 'stale' | 'unknown' {
+  if (lusi.value?.state !== 'live') return 'stale';
+  if (lane.available === true) return 'ready';
+  if (lane.available === false) return 'unavailable';
+  return 'unknown';
+}
 const ramPct = computed(() => memoryUsedPercent(metrics.value?.memory ?? null));
 const memoryUsedBytes = computed(() => {
   const memory = metrics.value?.memory;
@@ -623,18 +661,172 @@ onBeforeUnmount(() => store.dispose());
         </article>
       </section>
 
-      <section class="block">
-        <h2>cpu</h2>
-        <div class="card-grid">
-          <article class="metric-card">
-            <span class="metric-label">utilization</span>
-            <span class="metric-value nai-numbers">{{ formatPercent(cpuPct) }}</span>
-            <span class="meter" aria-hidden="true">
-              <i :style="{ width: percentWidth(cpuPct) }" />
-            </span>
-          </article>
+      <section v-if="lusi !== null" class="block block--lusi">
+        <div class="block-head">
+          <h2>lusi engine</h2>
+          <span class="panel-meta">{{ lusi.state }} · {{ lusi.source ?? 'no discovery source' }}</span>
+          <span class="toolbar-spacer" />
+          <span class="panel-meta">sample {{ generatedLabel }}</span>
         </div>
+        <article class="device-block device-block--lusi">
+          <div class="device-head">
+            <span class="device-name">
+              {{ lusi.product ?? 'lusi' }} {{ lusi.version ?? '' }}
+            </span>
+            <span class="device-status" :class="`lusi-state--${lusi.state}`">{{ lusi.state }}</span>
+            <span v-if="lusiBaseUrl !== null" class="device-meta mono" :title="lusiBaseUrl">
+              {{ lusiBaseUrl }}
+            </span>
+          </div>
+          <p v-if="lusi.reason !== null" class="device-detail">{{ lusi.reason }}</p>
+          <div v-if="lusiLanes.length > 0" class="lusi-lanes">
+            <article
+              v-for="lane in lusiLanes"
+              :key="lane.lane"
+              class="lusi-lane"
+              :class="{
+                'lusi-lane--ready': lusiLaneState(lane) === 'ready',
+                'lusi-lane--stale': lusiLaneState(lane) === 'stale',
+                'lusi-lane--npu': lane.device === 'NPU',
+              }"
+            >
+              <div class="lusi-lane-head">
+                <span class="lusi-lane-name">{{ lane.lane }}</span>
+                <span class="lusi-lane-state">{{ lusiLaneState(lane) }}</span>
+              </div>
+              <span class="lusi-lane-model">{{ lane.model ?? 'model not reported' }}</span>
+              <span class="lusi-lane-meta">
+                {{ lane.device ?? 'device not reported' }}
+                <template v-if="lane.backend !== null"> · {{ lane.backend }}</template>
+                <template v-else-if="lane.provider !== null"> · {{ lane.provider }}</template>
+              </span>
+              <span v-if="lane.policy !== null || lane.policyAllowed !== null" class="lusi-lane-meta">
+                policy: {{ lane.policy ?? 'default' }}
+                <template v-if="lane.policyAllowed === false"> · blocked</template>
+                <template v-else-if="lane.policyAllowed === true"> · allowed</template>
+                <template v-if="lane.policyReason !== null"> ({{ lane.policyReason }})</template>
+              </span>
+              <span v-if="lane.detail !== null" class="lusi-lane-detail">{{ lane.detail }}</span>
+            </article>
+          </div>
+          <p v-else-if="lusi.state === 'live'" class="honest-gap">
+            LUSI is live but did not publish a capability lane; no model is assumed.
+          </p>
+          <div v-if="lusiLaneErrors.length > 0" class="lusi-apis">
+            <h3>lane errors</h3>
+            <ul>
+              <li v-for="[laneName, errMsg] in lusiLaneErrors" :key="laneName">
+                <code>{{ laneName }}</code>
+                <span class="lusi-lane-detail">{{ errMsg }}</span>
+              </li>
+            </ul>
+          </div>
+          <dl class="device-facts">
+            <div class="device-fact">
+              <dt>started</dt>
+              <dd>{{ lusi.startedAt ?? 'not reported' }}</dd>
+            </div>
+            <div class="device-fact">
+              <dt>port / API</dt>
+              <dd>
+                {{ lusi.port ?? 'not reported' }}
+                <template v-if="lusi.apiVersion !== null"> · API {{ lusi.apiVersion }}</template>
+              </dd>
+            </div>
+            <div class="device-fact">
+              <dt>instance / pid</dt>
+              <dd>
+                {{ lusi.instanceId ?? 'not reported' }}
+                <template v-if="lusi.pid !== null"> · pid {{ lusi.pid }}</template>
+              </dd>
+            </div>
+            <div class="device-fact">
+              <dt>{{ lusi.state === 'live' ? 'NPU models' : 'NPU models (published)' }}</dt>
+              <dd>{{ lusi.npuModels.length }}</dd>
+            </div>
+            <div v-if="lusi.policyMode !== null || lusi.policyVersion !== null" class="device-fact">
+              <dt>policy</dt>
+              <dd>
+                {{ lusi.policyMode ?? 'default' }}
+                <template v-if="lusi.policyVersion !== null"> · v{{ lusi.policyVersion }}</template>
+              </dd>
+            </div>
+            <div v-if="lusiReadinessSummary !== null" class="device-fact">
+              <dt>readiness</dt>
+              <dd>{{ lusiReadinessSummary }}</dd>
+            </div>
+            <div class="device-fact">
+              <dt>discovery</dt>
+              <dd :title="lusi.discoveryPath ?? ''">{{ lusi.discoveryPath ?? 'not reported' }}</dd>
+            </div>
+            <div v-if="lusi.contractHash !== null" class="device-fact">
+              <dt>contract</dt>
+              <dd class="mono" :title="lusi.contractHash">{{ lusi.contractHash.slice(0, 16) }}…</dd>
+            </div>
+          </dl>
+
+          <div v-if="lusiOrchestrator !== null" class="lusi-apis">
+            <h3>
+              kelvin orchestrator ({{ lusiOrchestrator.schema }} · {{ lusiOrchestrator.authority ?? 'lusi.host.kelvin' }})
+            </h3>
+            <ul>
+              <li v-for="dev in lusiOrchestrator.physicalDevices" :key="`dev-${dev.id}`">
+                <code>{{ dev.id }}</code>
+                <span class="panel-meta">
+                  {{ dev.name }} · {{ dev.class }} · {{ dev.status }}
+                  <template v-if="dev.utilizationPct !== null"> · {{ dev.utilizationPct.toFixed(0) }}%</template>
+                </span>
+              </li>
+              <li v-for="lane in lusiOrchestrator.priorityLanes" :key="`lane-${lane.workload}`">
+                <code>{{ lane.workload }}</code>
+                <span class="panel-meta">
+                  {{ lane.label }} · {{ lane.activeModel ?? 'unassigned' }}
+                  @ {{ lane.activeDevice ?? 'standby' }}
+                  <template v-if="lane.activeProvider !== null"> ({{ lane.activeProvider }})</template>
+                </span>
+              </li>
+              <li v-for="model in lusiOrchestrator.loadedModels" :key="`model-${model.id}`">
+                <code>{{ model.id }}</code>
+                <span class="panel-meta">
+                  {{ model.residency }} · {{ model.deviceClass ?? 'n/a' }} · {{ model.provider ?? model.runtime ?? 'n/a' }}
+                </span>
+              </li>
+              <li v-for="(ep, idx) in lusiOrchestrator.browserEndpoints" :key="`ep-${ep.client}-${idx}`">
+                <code>{{ ep.client }}</code>
+                <span class="panel-meta">
+                  {{ ep.adapterName ?? ep.adapterLuid ?? 'adapter unknown' }}
+                  <template v-if="ep.webgpuActive === true"> · WebGPU active</template>
+                </span>
+              </li>
+            </ul>
+          </div>
+
+          <div v-if="lusiApis.length > 0" class="lusi-apis">
+            <h3>known apis</h3>
+            <ul>
+              <li v-for="api in lusiApis" :key="`${api.method} ${api.path}`">
+                <code>{{ api.method }} {{ api.path }}</code>
+                <span v-if="api.description !== null" class="panel-meta">{{ api.description }}</span>
+                <span v-if="api.source !== null" class="panel-meta">· {{ api.source }}</span>
+              </li>
+            </ul>
+          </div>
+          <p v-else-if="lusi.state === 'live'" class="honest-gap">
+            The gateway did not publish an API path; no endpoint is inferred beyond the
+            <code>GET /v1/models</code> liveness probe.
+          </p>
+
+          <p v-if="lusi.ollamaCompat !== null" class="device-detail">
+            Ollama-compatible API:
+            <code>{{ lusi.ollamaCompat.baseUrl ?? 'base URL not reported' }}</code>
+            <template v-if="lusi.ollamaCompat.model !== null">
+              · model {{ lusi.ollamaCompat.model }}
+            </template>
+          </p>
+        </article>
       </section>
+
+      <CpuObservability :cpu="metrics.cpu" :generated-label="generatedLabel" />
 
       <section class="block">
         <h2>memory</h2>
@@ -837,6 +1029,132 @@ button:disabled {
 
 .device-block--npu {
   border-left: 2px solid var(--nai-accent);
+}
+
+.device-block--lusi {
+  border-left: 2px solid var(--nai-module-hive-accent, var(--nai-warn));
+}
+
+.lusi-lanes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: var(--nai-space-2);
+  margin-top: var(--nai-space-3);
+}
+
+.lusi-lane {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nai-space-1);
+  min-width: 0;
+  padding: var(--nai-space-3);
+  border: var(--nai-hairline) solid var(--nai-line);
+  border-left: 2px solid var(--nai-line-strong);
+  background: var(--nai-panel-2);
+}
+
+.lusi-lane--ready {
+  border-left-color: var(--nai-ok);
+}
+
+.lusi-lane--npu {
+  border-color: color-mix(in srgb, var(--nai-module-execution-accent, var(--nai-accent)) 45%, var(--nai-line));
+}
+
+.lusi-apis {
+  margin-top: var(--nai-space-3);
+}
+
+.lusi-apis h3 {
+  margin: 0 0 var(--nai-space-2);
+  color: var(--nai-muted);
+  font-size: 9px;
+  letter-spacing: 0.8px;
+  text-transform: uppercase;
+}
+
+.lusi-apis ul {
+  display: grid;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.lusi-apis li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--nai-space-2);
+}
+
+.lusi-apis code {
+  color: var(--nai-accent);
+  font-family: var(--nai-font-mono);
+  font-size: 10px;
+}
+
+.lusi-lane-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--nai-space-2);
+}
+
+.lusi-lane-name {
+  color: var(--nai-fg);
+  font-family: var(--nai-font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+}
+
+.lusi-lane-state {
+  color: var(--nai-muted);
+  font-family: var(--nai-font-mono);
+  font-size: 8px;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+}
+
+.lusi-lane--ready .lusi-lane-state {
+  color: var(--nai-ok);
+}
+
+.lusi-lane--stale .lusi-lane-state {
+  color: var(--nai-warn);
+}
+
+.lusi-lane-model {
+  color: var(--nai-fg-soft);
+  font-family: var(--nai-font-mono);
+  font-size: 10px;
+  overflow-wrap: anywhere;
+}
+
+.lusi-lane-meta,
+.lusi-lane-detail {
+  color: var(--nai-muted);
+  font-family: var(--nai-font-mono);
+  font-size: 9px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.lusi-lane-detail {
+  color: var(--nai-warn);
+}
+
+.lusi-state--live {
+  border-color: var(--nai-ok);
+  color: var(--nai-ok);
+}
+
+.lusi-state--unreachable,
+.lusi-state--not_running {
+  border-color: var(--nai-warn);
+  color: var(--nai-warn);
 }
 
 .device-head {

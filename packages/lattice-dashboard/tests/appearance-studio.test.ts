@@ -93,12 +93,12 @@ describe('Layout & Appearance studio', () => {
     const wrapper = mountStudio();
     await wrapper.find('#studio-graphical-titles').setValue(false);
     expect(appearanceController.settings.value.tabs.graphicalTitles).toBe(false);
-    await wrapper.find('#studio-wordmark-scale').setValue('1.15');
-    expect(appearanceController.settings.value.tabs.graphicalTitleScale).toBe(1.15);
-    expect(document.documentElement.style.getPropertyValue('--nai-tab-artwork-scale')).toBe('1.15');
-    await wrapper.find('#studio-wordmark-max-width').setValue('168');
-    expect(appearanceController.settings.value.tabs.graphicalTitleMaxWidthPx).toBe(168);
-    expect(document.documentElement.style.getPropertyValue('--nai-tab-artwork-max-width')).toBe('168px');
+    await wrapper.find('#studio-wordmark-height').setValue('22');
+    expect(appearanceController.settings.value.tabs.graphicalTitleHeightPx).toBe(22);
+    expect(document.documentElement.style.getPropertyValue('--nai-tab-artwork-height')).toBe('22px');
+    expect(document.documentElement.style.getPropertyValue('--nai-tab-artwork-width')).toBe(
+      'calc(var(--nai-tab-artwork-height) * 5)',
+    );
     await wrapper.find('#studio-wordmark-gap').setValue('9');
     expect(appearanceController.settings.value.tabs.graphicalTitleGapPx).toBe(9);
     expect(document.documentElement.style.getPropertyValue('--nai-tab-artwork-gap')).toBe('9px');

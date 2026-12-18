@@ -1,7 +1,7 @@
 # NAI Lattice analytical extension contract (`nai.module.v1`)
 
 Status: **v1** (2026-11-25). Owner: NAI-Lattice.
-Consumers: independently packaged NAI products (LUSI Engine, Beehive Runtime,
+Consumers: independently packaged NAI products (LUSI Engine, CyberLuke's BEEHIVE,
 third-party vendors) and the NAI OS installer.
 
 This is the public contract for an analytical module that appears in Lattice's
@@ -15,7 +15,8 @@ The reference packages in `extensions/` exercise this contract:
 | Package | Purpose |
 |---|---|
 | `nai.lusi.engine` | LUSI fabric inference, provider and runtime intelligence |
-| `nai.beehive.runtime` | Beehive-attributed execution and optimization evidence |
+| `nai.lusi.aiops` | LUSI models/v1 lane readiness and bounded N-Pilot AIOps handoff |
+| `nai.cyberlukes-beehive.runtime` | Execution and optimization evidence from CyberLuke's BEEHIVE |
 | `nai.sample.runtime-pulse` | Minimal independent third-party sample |
 
 ## 1. What Lattice owns, and what the extension owns
@@ -320,14 +321,45 @@ implement the protocol directly; the wire format is the contract.
 | `config.save` | `workspace.config` | Validate and persist instance config |
 | `catalog.open` | `catalog.open` | Open another directory app/module |
 | `host.status` | — | Feed connection and cursor |
+| `host.metrics` | `host.metrics.read` | Sanitised host sample, including the LUSI models/v1 block |
+| `aiops.status` | — | Whether the injected N-Pilot AIOps bridge is present |
+| `aiops.request` | `aiops.request` | Bounded `nai.npilot.aiops.v1` handoff; the shell re-validates and forwards |
 | `ticker.state` | `ticker.read` | Current ticker config, global pause and phase reference |
 | `ticker.setPaused` | `ticker.control` | Pause/resume every Lattice ticker globally |
+| `widgets.publish` | `widgets.publish` | Publish bounded typed values for a declared toolbar widget |
 
 Every method is capability-gated. `context.type` must be declared in
 `fdc3.contexts.publishes`; an intent must be declared in
 `fdc3.intents.raises`. A request without its capability is rejected with
 `capability_denied`; an undeclared context/intent with `context_denied` /
 `intent_denied`.
+
+### Host observation and N-Pilot AIOps
+
+`host.metrics` lets a signed module request the same sanitised sample as
+`GET /lattice/api/host-metrics` (CPU, memory, adapters, NPU and the LUSI block).
+The shell performs the same-origin fetch, applies the existing
+`parseHostMetrics` bounds and returns `{ metrics, fetchedAt }`. The sandbox still
+has `connect-src 'none'`; it never receives a URL, credential or network handle.
+The reference implementation is `nai.lusi.aiops` 1.0.0.
+
+`aiops.status` is read-only availability for the host-injected
+`window.naiNpilot.aiops()` bridge. `aiops.request` accepts exactly
+`{ request: <nai.npilot.aiops.v1> }` and is capability-gated by
+`aiops.request`. The shell reconstructs the request from declared fields after
+re-validating:
+
+- `product = lusi`, `skill = lusi-aiops`;
+- `intent` ∈ `diagnose | plan | apply`;
+- prompt ≤ 2,000 characters;
+- context ≤ 12 KiB, ≤ 32 lanes, ≤ 16 diagnosis entries, bounded strings and
+  keys (no proto/constructor keys);
+- 8 s host-metrics timeout and 20 s N-Pilot timeout.
+
+The N-Pilot result is sanitised to `{status: accepted|unavailable, executionId?,
+detail?}`. Acceptance means the host queued the bounded request; it is not
+repair evidence. If the injected bridge lacks `aiops()`, the panel may prepare
+and copy the request but must not simulate execution.
 
 ### Ticker configuration, pause and phase reference
 
@@ -394,7 +426,7 @@ Lattice has one bounded telemetry plane:
 - `/lattice/api/query` — bounded server-side history.
 - `nai.lattice.fabric` — product-neutral fabric events. The host projects them
   into the bounded log record shape (`component`, `level`, `message`,
-  `trace_id`, `extras`, and the original `payload`), so LUSI/Beehive/other
+  `trace_id`, `extras`, and the original `payload`), so LUSI/CyberLuke's BEEHIVE/other
   producers are visible without a second consumer stack.
 
 Adding ten LUSI instances does **not** create ten upstream subscriptions. The
@@ -412,7 +444,7 @@ expose a metric:
 
 The reference LUSI module labels device assignment, queue pressure, prefill,
 decode and context utilisation as not instrumented in fabric telemetry v1; it
-does not derive them from latency. The Beehive module shows verbatim engine
+does not derive them from latency. The CyberLuke's BEEHIVE module shows verbatim engine
 preprocessing fields and refuses to convert them into “savings”.
 
 ## 8. FDC3 subset and local hub
@@ -443,8 +475,8 @@ Contexts:
 - `nai.lusi.model`
 - `nai.lusi.inference`
 - `nai.lusi.provider`
-- `nai.beehive.execution`
-- `nai.beehive.cache`
+- `nai.cyberlukes-beehive.execution`
+- `nai.cyberlukes-beehive.cache`
 
 Intents:
 
@@ -533,7 +565,7 @@ listeners. Package files are never deleted by the dashboard.
 
 ## 11. One-click product provisioning (NAI OS)
 
-The combined LUSI + Lattice + Beehive installation remains owned by NAI OS:
+The combined LUSI + Lattice + CyberLuke's BEEHIVE installation remains owned by NAI OS:
 
 1. install/stage each product artifact;
 2. install the analytical packages with `install-extension.ps1` (or the
@@ -677,8 +709,57 @@ Rules:
   Verified artwork is shown by default.
 - The iframe, sandbox and docking lifecycle are untouched.
 
-Reference implementations: all `nai.signal.*` 1.0.1 packages and
-`nai.lusi.engine` 1.1.3 ship `branding/tab-artwork.png`; the SIGNAL 1.0.0
-packages remain the frozen pre-wordmark release. Prepare a vendor image
+Reference implementations: all `nai.signal.*` 1.0.1 packages,
+`nai.lusi.engine` 1.1.3 and `nai.lusi.aiops` 1.0.0 ship
+`branding/tab-artwork.png`; the two LUSI packages intentionally share the same
+full-aspect LUSI artwork. The SIGNAL 1.0.0 packages remain the frozen
+pre-wordmark release. Prepare a vendor image
 with `scripts/extensions/prepare-tab-artwork.ps1` (crops transparent padding,
 preserves alpha, caps height), then seal and sign the package.
+
+## 16. Toolbar widgets (v1 additive)
+
+Capability `widgets.publish` lets a module declare composable desktop widgets
+and push their typed values. The desktop renders them natively; the sandbox
+never supplies HTML, CSS or JavaScript to the toolbar.
+
+```json
+"capabilities": ["telemetry.read", "widgets.publish"],
+"widgets": [
+  {
+    "id": "nai.alpaca.markets.ticker",
+    "title": "Alpaca",
+    "description": "Latest market and news headlines.",
+    "category": "market",
+    "presentation": ["ticker"],
+    "channels": ["nai.alpaca.headlines"],
+    "primaryChannel": "nai.alpaca.headlines",
+    "sizing": { "minWidth": 140, "preferredWidth": 280, "priority": 50 }
+  }
+]
+```
+
+Rules:
+
+- Declaring widgets requires `widgets.publish`; ids are namespaced under the
+  module id and must be unique.
+- `presentation` ⊆ `metric|status|ticker|sparkline|counter`; `channels` are
+  bounded (≤ 16), and `primaryChannel` must be declared.
+- `actions.kind` is `open-dashboard` or `open-module`; no arbitrary command or
+  external navigation is representable.
+- Values are published with `nai.widgets.publish(widgetId, values, options)`:
+
+```js
+await nai.widgets.publish('nai.alpaca.markets.ticker', {
+  channels: { 'nai.alpaca.headlines': ['NVDA ▲ 2.14%', 'Semiconductor market update…'] },
+  label: 'NVDA ▲ 2.14%',
+  messages: ['NVDA ▲ 2.14%', 'Semiconductor market update…'],
+  ttlMs: 15000,
+});
+```
+
+- The host accepts values only for a loadable package and a declared widget;
+  channels must be declared; payload ≤ 32 KiB; TTL 1–60 s. Expired values are
+  `unavailable`, never stale-but-shown-as-fresh.
+- The bridge method is `widgets.publish`; the host route is
+  `POST /lattice/api/widgets/publish`. Full contract: `docs/WIDGET-FABRIC.md`.

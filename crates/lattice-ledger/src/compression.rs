@@ -71,7 +71,7 @@
 //! and only then atomically renames it over the plain segment. The active
 //! segment is never eligible.
 
-use std::io::{Read, Write as _};
+use std::io::{Read, Seek, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 
 use nai_lattice_protocol::pb;
@@ -318,6 +318,479 @@ pub fn envelope_hwm(bytes: &[u8]) -> Result<u64, RecoveryError> {
         ));
     }
     Ok(last_sequence)
+}
+
+/// O(1)-memory header read for [`crate::segment::SegmentWriter::read_footer`].
+pub fn read_source_footer_from_file(path: &Path) -> Result<SegmentFooter, RecoveryError> {
+    let mut file = std::fs::File::open(path)?;
+    let mut header_bytes = [0u8; HEADER_LEN];
+    file.read_exact(&mut header_bytes).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::UnexpectedEof {
+            RecoveryError::Corrupt(0, "file too small for NAIZ header".into())
+        } else {
+            RecoveryError::Io(error)
+        }
+    })?;
+    read_source_footer(&header_bytes)
+}
+
+/// O(1) header + tail bounds check for read-only scans (`envelope_hwm_from_file`,
+/// `scan_envelope_until`). Full recovery/audit still verifies the whole-file
+/// BLAKE3 digest via [`verify_envelope_file_digest_and_table`], and every read
+/// block in `scan_envelope_until` still verifies its own `raw_hash`.
+fn read_envelope_header_and_table(
+    file: &mut std::fs::File,
+) -> Result<(Header, u64, u64, usize), RecoveryError> {
+    let file_len = file.metadata()?.len();
+    if file_len < (HEADER_LEN + TAIL_LEN) as u64 {
+        return Err(RecoveryError::Corrupt(
+            0,
+            "file too small for NAIZ envelope".into(),
+        ));
+    }
+    file.seek(SeekFrom::Start(0))?;
+    let mut header_bytes = [0u8; HEADER_LEN];
+    file.read_exact(&mut header_bytes)?;
+    let header = header_from_bytes(&header_bytes)?;
+
+    let tail_start = file_len - TAIL_LEN as u64;
+    file.seek(SeekFrom::Start(tail_start))?;
+    let mut tail = [0u8; TAIL_LEN];
+    file.read_exact(&mut tail)?;
+    let table_offset = read_u64(&tail, 0);
+    let table_len = read_u32(&tail, 8) as usize;
+    let tail_frame_count = read_u64(&tail, 12);
+    if tail_frame_count != header.frame_count {
+        return Err(RecoveryError::Corrupt(
+            0,
+            format!(
+                "frame_count mismatch: header {}, tail {}",
+                header.frame_count, tail_frame_count
+            ),
+        ));
+    }
+    let expected_table_len = (header.block_count as usize)
+        .checked_mul(BLOCK_ENTRY_LEN)
+        .ok_or_else(|| RecoveryError::Corrupt(0, "block table length overflow".into()))?;
+    if table_len != expected_table_len
+        || table_offset < HEADER_LEN as u64
+        || table_offset
+            .checked_add(table_len as u64)
+            .and_then(|end| end.checked_add(TAIL_LEN as u64))
+            != Some(file_len)
+    {
+        return Err(RecoveryError::Corrupt(
+            0,
+            "envelope table/tail metadata is inconsistent".into(),
+        ));
+    }
+    Ok((header, file_len, table_offset, table_len))
+}
+
+/// Stream-hash `[0..file_len - 32)` and verify the trailing whole-file BLAKE3
+/// without allocating a full-segment buffer in memory.
+fn verify_envelope_file_digest_and_table(
+    file: &mut std::fs::File,
+) -> Result<(Header, u64, u64, usize), RecoveryError> {
+    let (header, file_len, table_offset, table_len) = read_envelope_header_and_table(file)?;
+    file.seek(SeekFrom::Start(0))?;
+    let mut hasher = blake3::Hasher::new();
+    let mut remaining = file_len - 32;
+    let mut buf = [0u8; 64 * 1024];
+    while remaining > 0 {
+        let take = remaining.min(buf.len() as u64) as usize;
+        file.read_exact(&mut buf[..take])?;
+        hasher.update(&buf[..take]);
+        remaining -= take as u64;
+    }
+    let mut stored_whole = [0u8; 32];
+    file.read_exact(&mut stored_whole)?;
+    if hasher.finalize().as_bytes() != &stored_whole {
+        return Err(RecoveryError::Corrupt(
+            0,
+            "whole-envelope blake3 mismatch".into(),
+        ));
+    }
+    Ok((header, file_len, table_offset, table_len))
+}
+
+/// Verified high-water mark of an envelope file in bounded O(1) memory and O(1) I/O.
+pub fn envelope_hwm_from_file(path: &Path) -> Result<u64, RecoveryError> {
+    let mut file = std::fs::File::open(path)?;
+    let (header, _file_len, table_offset, _table_len) =
+        read_envelope_header_and_table(&mut file)?;
+    if header.block_count == 0 {
+        if header.frame_count != 0 {
+            return Err(RecoveryError::Corrupt(
+                0,
+                "envelope has frames but no blocks".into(),
+            ));
+        }
+        return Ok(header.last_sequence);
+    }
+    let last_entry_offset = table_offset + (header.block_count as u64 - 1) * BLOCK_ENTRY_LEN as u64;
+    file.seek(SeekFrom::Start(last_entry_offset))?;
+    let mut last_entry = [0u8; BLOCK_ENTRY_LEN];
+    file.read_exact(&mut last_entry)?;
+    let payload_offset = read_u64(&last_entry, 0);
+    let compressed_len = read_u32(&last_entry, 8) as usize;
+    let raw_len = read_u32(&last_entry, 12) as usize;
+    if raw_len == 0
+        || raw_len > MAX_RAW_BLOCK_BYTES
+        || payload_offset < HEADER_LEN as u64
+        || payload_offset
+            .checked_add(compressed_len as u64)
+            .map(|end| end > table_offset)
+            .unwrap_or(true)
+    {
+        return Err(RecoveryError::Corrupt(
+            0,
+            "envelope last block is outside the block region".into(),
+        ));
+    }
+    let last_sequence = read_u64(&last_entry, 24);
+    if last_sequence != header.last_sequence {
+        return Err(RecoveryError::Corrupt(
+            0,
+            "envelope last block sequence does not match its header".into(),
+        ));
+    }
+    Ok(last_sequence)
+}
+
+/// Streaming, bounded-memory verification & frame emission over a `NAIZ` file.
+/// Peak memory is one block (~256 KiB) + the block table rather than the full file.
+pub fn decode_envelope_streaming_for_path(
+    path: &Path,
+    mut on_frame: impl FnMut(pb::Frame) -> Result<(), RecoveryError>,
+) -> Result<(Option<String>, u64, SegmentFooter), RecoveryError> {
+    let mut file = std::fs::File::open(path)?;
+    let (header, _file_len, table_offset, table_len) =
+        verify_envelope_file_digest_and_table(&mut file)?;
+
+    let dictionary = load_dictionary_for_header(path, &header)?;
+    let mut decompressor = match header.codec {
+        SealedCodec::Zstd => Some(match dictionary.as_deref() {
+            Some(dict) => zstd::bulk::Decompressor::with_dictionary(dict)?,
+            None => zstd::bulk::Decompressor::new()?,
+        }),
+        SealedCodec::None => None,
+    };
+
+    file.seek(SeekFrom::Start(table_offset))?;
+    let mut table_bytes = vec![0u8; table_len];
+    file.read_exact(&mut table_bytes)?;
+
+    let mut aggregate = blake3::Hasher::new();
+    let mut byte_count = 0u64;
+    let mut event_count = 0u64;
+    let mut previous_hash: Option<String> = None;
+    let mut tail_hash: Option<String> = None;
+    let mut last_sequence = 0u64;
+    let mut last_block_seq: Option<u64> = None;
+    let mut first_sequence_seen: Option<u64> = None;
+    let mut first_timestamp_seen: Option<i64> = None;
+    let mut last_timestamp_seen: i64 = 0;
+
+    for index in 0..header.block_count as usize {
+        let entry = &table_bytes[index * BLOCK_ENTRY_LEN..(index + 1) * BLOCK_ENTRY_LEN];
+        let payload_offset = read_u64(entry, 0);
+        let compressed_len = read_u32(entry, 8) as usize;
+        let raw_len = read_u32(entry, 12) as usize;
+        let first_seq = read_u64(entry, 16);
+        let last_seq = read_u64(entry, 24);
+        let first_ts = read_u64(entry, 32) as i64;
+        let last_ts = read_u64(entry, 40) as i64;
+        let raw_hash: [u8; 32] = entry[48..80].try_into().expect("32 bytes");
+
+        if raw_len == 0 || raw_len > MAX_RAW_BLOCK_BYTES {
+            return Err(RecoveryError::Corrupt(
+                payload_offset,
+                format!("block {index}: invalid raw length {raw_len}"),
+            ));
+        }
+        let payload_end = payload_offset.checked_add(compressed_len as u64);
+        if payload_offset < HEADER_LEN as u64
+            || payload_end.is_none()
+            || payload_end.expect("checked") > table_offset
+        {
+            return Err(RecoveryError::Corrupt(
+                payload_offset,
+                format!("block {index}: payload is outside the block region"),
+            ));
+        }
+        file.seek(SeekFrom::Start(payload_offset))?;
+        let mut payload = vec![0u8; compressed_len];
+        file.read_exact(&mut payload)?;
+
+        let raw = match header.codec {
+            SealedCodec::None => {
+                if compressed_len != raw_len {
+                    return Err(RecoveryError::Corrupt(
+                        payload_offset,
+                        format!("block {index}: raw codec length mismatch"),
+                    ));
+                }
+                payload
+            }
+            SealedCodec::Zstd => {
+                let decompressor = decompressor.as_mut().expect("zstd decompressor");
+                let raw = decompressor.decompress(&payload, raw_len).map_err(|error| {
+                    RecoveryError::Corrupt(
+                        payload_offset,
+                        format!("block {index}: zstd decompress: {error}"),
+                    )
+                })?;
+                if raw.len() != raw_len {
+                    return Err(RecoveryError::Corrupt(
+                        payload_offset,
+                        format!(
+                            "block {index}: decompressed {} bytes, table says {raw_len}",
+                            raw.len()
+                        ),
+                    ));
+                }
+                raw
+            }
+        };
+        if blake3::hash(&raw).as_bytes() != &raw_hash {
+            return Err(RecoveryError::Corrupt(
+                payload_offset,
+                format!("block {index}: raw block blake3 mismatch"),
+            ));
+        }
+        let parsed = parse_block_frames(&raw, payload_offset)?;
+        let Some(first) = parsed.first() else {
+            return Err(RecoveryError::Corrupt(
+                payload_offset,
+                format!("block {index}: no frames"),
+            ));
+        };
+        let last = parsed.last().expect("non-empty");
+        if first.sequence != first_seq
+            || last.sequence != last_seq
+            || first.timestamp != first_ts
+            || last.timestamp != last_ts
+        {
+            return Err(RecoveryError::Corrupt(
+                payload_offset,
+                format!("block {index}: sequence/timestamp table mismatch"),
+            ));
+        }
+        for RawFrame { sequence, timestamp, frame, .. } in parsed {
+            if let Some(previous) = last_block_seq {
+                if sequence <= previous {
+                    return Err(RecoveryError::Corrupt(
+                        payload_offset,
+                        format!("frame order broken: sequence {sequence} after {previous}"),
+                    ));
+                }
+            }
+            last_block_seq = Some(sequence);
+            if first_sequence_seen.is_none() {
+                first_sequence_seen = Some(sequence);
+                first_timestamp_seen = Some(timestamp);
+            }
+            last_timestamp_seen = timestamp;
+            let own_hash = normalized_frame_hash(&frame)?;
+            if let Ok(Some(event)) = decode_event(&frame) {
+                if let Some(parent) = &previous_hash {
+                    if !event.previous_hash.is_empty() && &event.previous_hash != parent {
+                        return Err(RecoveryError::Corrupt(
+                            payload_offset,
+                            format!("hash chain break at sequence {sequence}"),
+                        ));
+                    }
+                }
+                previous_hash = Some(own_hash.clone());
+                last_sequence = event.runtime_sequence;
+            }
+            tail_hash = Some(own_hash);
+            aggregate.update(&frame.protobuf_event);
+            byte_count = byte_count.saturating_add(frame.encoded_len() as u64);
+            event_count = event_count.saturating_add(1);
+            if byte_count > MAX_TOTAL_RAW_BYTES as u64 {
+                return Err(RecoveryError::Corrupt(
+                    payload_offset,
+                    "decompressed segment exceeds the raw size sanity bound".into(),
+                ));
+            }
+            on_frame(frame)?;
+        }
+    }
+
+    if header.frame_count != event_count {
+        return Err(RecoveryError::Corrupt(
+            0,
+            format!(
+                "frame_count mismatch: header {}, decoded {}",
+                header.frame_count, event_count
+            ),
+        ));
+    }
+    let first_sequence = first_sequence_seen.unwrap_or(0);
+    let first_timestamp = first_timestamp_seen.unwrap_or(0);
+    let last_timestamp = last_timestamp_seen;
+    let aggregate = aggregate.finalize();
+    let mut segment_hasher = blake3::Hasher::new();
+    segment_hasher.update(aggregate.as_bytes());
+    segment_hasher.update(&last_sequence.to_le_bytes());
+    segment_hasher.update(&byte_count.to_le_bytes());
+    let segment_hash = segment_hasher.finalize();
+
+    if header.source_format != SEGMENT_FORMAT_VERSION
+        || header.event_count != event_count
+        || header.first_sequence != first_sequence
+        || header.last_sequence != last_sequence
+        || header.first_timestamp != first_timestamp
+        || header.last_timestamp != last_timestamp
+        || header.byte_count != byte_count
+        || header.aggregate_blake3 != *aggregate.as_bytes()
+        || header.segment_hash != *segment_hash.as_bytes()
+    {
+        return Err(RecoveryError::Corrupt(
+            0,
+            "envelope header manifest does not match the decoded frames".into(),
+        ));
+    }
+
+    let footer = SegmentFooter {
+        first_sequence,
+        last_sequence,
+        first_timestamp,
+        last_timestamp,
+        event_count,
+        byte_count,
+        aggregate_blake3: *aggregate.as_bytes(),
+        segment_hash: *segment_hash.as_bytes(),
+        format_version: header.source_format,
+    };
+
+    Ok((tail_hash, last_sequence, footer))
+}
+
+/// Streaming read over a `NAIZ` envelope, stopping early as soon as `on_frame`
+/// returns `Ok(false)` and skipping blocks whose `last_seq <= after`.
+pub fn scan_envelope_until(
+    path: &Path,
+    after: Option<u64>,
+    mut on_frame: impl FnMut(pb::Frame) -> Result<bool, RecoveryError>,
+) -> Result<(), RecoveryError> {
+    let mut file = std::fs::File::open(path)?;
+    let (header, _file_len, table_offset, table_len) =
+        read_envelope_header_and_table(&mut file)?;
+    let dictionary = load_dictionary_for_header(path, &header)?;
+    let mut decompressor = match header.codec {
+        SealedCodec::Zstd => Some(match dictionary.as_deref() {
+            Some(dict) => zstd::bulk::Decompressor::with_dictionary(dict)?,
+            None => zstd::bulk::Decompressor::new()?,
+        }),
+        SealedCodec::None => None,
+    };
+    file.seek(SeekFrom::Start(table_offset))?;
+    let mut table_bytes = vec![0u8; table_len];
+    file.read_exact(&mut table_bytes)?;
+
+    for index in 0..header.block_count as usize {
+        let entry = &table_bytes[index * BLOCK_ENTRY_LEN..(index + 1) * BLOCK_ENTRY_LEN];
+        let payload_offset = read_u64(entry, 0);
+        let compressed_len = read_u32(entry, 8) as usize;
+        let raw_len = read_u32(entry, 12) as usize;
+        let last_seq = read_u64(entry, 24);
+        if after.is_some_and(|cursor| last_seq <= cursor) {
+            continue;
+        }
+        let raw_hash: [u8; 32] = entry[48..80].try_into().expect("32 bytes");
+        if raw_len == 0 || raw_len > MAX_RAW_BLOCK_BYTES {
+            return Err(RecoveryError::Corrupt(
+                payload_offset,
+                format!("block {index}: invalid raw length {raw_len}"),
+            ));
+        }
+        let payload_end = payload_offset.checked_add(compressed_len as u64);
+        if payload_offset < HEADER_LEN as u64
+            || payload_end.is_none()
+            || payload_end.expect("checked") > table_offset
+        {
+            return Err(RecoveryError::Corrupt(
+                payload_offset,
+                format!("block {index}: payload is outside the block region"),
+            ));
+        }
+        file.seek(SeekFrom::Start(payload_offset))?;
+        let mut payload = vec![0u8; compressed_len];
+        file.read_exact(&mut payload)?;
+        let raw = match header.codec {
+            SealedCodec::None => payload,
+            SealedCodec::Zstd => decompressor
+                .as_mut()
+                .expect("zstd decompressor")
+                .decompress(&payload, raw_len)
+                .map_err(|error| {
+                    RecoveryError::Corrupt(
+                        payload_offset,
+                        format!("block {index}: zstd decompress: {error}"),
+                    )
+                })?,
+        };
+        if blake3::hash(&raw).as_bytes() != &raw_hash {
+            return Err(RecoveryError::Corrupt(
+                payload_offset,
+                format!("block {index}: raw block blake3 mismatch"),
+            ));
+        }
+        for RawFrame { frame, .. } in parse_block_frames(&raw, payload_offset)? {
+            if !on_frame(frame)? {
+                return Ok(());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn load_dictionary_for_header(path: &Path, header: &Header) -> Result<Option<Vec<u8>>, RecoveryError> {
+    if header.dict_hash == DICT_HASH_ZERO {
+        if header.dict_id != 0 {
+            return Err(RecoveryError::Corrupt(
+                0,
+                "dictionary id is set but dictionary blake3 is zero".into(),
+            ));
+        }
+        return Ok(None);
+    }
+    if header.codec != SealedCodec::Zstd {
+        return Err(RecoveryError::Corrupt(
+            0,
+            "dictionary is declared for a non-zstd codec".into(),
+        ));
+    }
+    let dict_path = dictionary_path_for_segment(path).ok_or_else(|| {
+        RecoveryError::Corrupt(
+            0,
+            format!(
+                "segment {} declares a compression dictionary but is not under \
+                 <base>/ledger and no {COMPRESSION_DICT_FILE} can be located",
+                path.display()
+            ),
+        )
+    })?;
+    let dictionary = std::fs::read(&dict_path).map_err(|error| {
+        RecoveryError::Corrupt(
+            0,
+            format!(
+                "segment {} requires the compression dictionary {}: {error}",
+                path.display(),
+                dict_path.display()
+            ),
+        )
+    })?;
+    if blake3::hash(&dictionary).as_bytes() != &header.dict_hash {
+        return Err(RecoveryError::Corrupt(
+            0,
+            "compression dictionary blake3 mismatch".into(),
+        ));
+    }
+    Ok(Some(dictionary))
 }
 
 /// Decode + verify an envelope for a segment path, loading

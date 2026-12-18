@@ -18,8 +18,10 @@
 //! its acceptance gate; its wire shape (`search`/`log`/`stats` SSE events and
 //! the legacy JSON keys) is kept compatible.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde_json::Value;
 
@@ -36,6 +38,30 @@ static ACTIVE_SSE: AtomicUsize = AtomicUsize::new(0);
 /// Connections are capped by the shared broker (one SSE connection = one
 /// subscriber). Reported as `maxSseClients` for compatibility.
 const MAX_SSE_CLIENTS: usize = crate::lattice_broker::MAX_SUBSCRIBERS;
+/// Authoritative, Lattice-owned switch for verbose `TRACE` ingestion & client
+/// emission. Default `false` so no producer emits or floods TRACE unless an
+/// operator explicitly toggles it ON in NAI Lattice.
+static TRACE_ENABLED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn trace_enabled() -> bool {
+    TRACE_ENABLED.load(Ordering::Acquire)
+}
+
+pub(crate) fn policy_json() -> Value {
+    serde_json::json!({
+        "schema": "lattice.observability-policy/v1",
+        "traceEnabled": trace_enabled(),
+    })
+}
+
+pub(crate) fn set_trace_enabled(enabled: bool) -> Value {
+    let previous = TRACE_ENABLED.swap(enabled, Ordering::AcqRel);
+    let policy = policy_json();
+    if previous != enabled {
+        crate::lattice_broker::broker().broadcast_policy(Arc::from(policy.to_string()));
+    }
+    policy
+}
 
 /// Counts one live SSE connection for the dashboard; the broker enforces the
 /// hard subscriber cap and answers `503 + Retry-After` over it.
@@ -77,9 +103,11 @@ pub(crate) fn latest_logs_on(rt: &nai_lattice_runtime::LatticeRuntime, limit: us
     // mutating stored records; once every producer sits under the canonical
     // namespace the `default` bucket simply falls out of the recent window.
     let mut out: Vec<serde_json::Value> = Vec::new();
+    let fabric_ns = crate::lattice_query::FABRIC_NAMESPACE.to_string();
     for ns in [
         crate::gastown_orto::lattice_obs_namespace().to_string(),
         "default".to_string(),
+        fabric_ns.clone(),
     ] {
         let args = serde_json::json!({
             "namespace": ns,
@@ -98,10 +126,19 @@ pub(crate) fn latest_logs_on(rt: &nai_lattice_runtime::LatticeRuntime, limit: us
         };
         if let Some(events) = v.get("events").and_then(|e| e.as_array()) {
             for ev in events {
+                let seq = ev.get("runtime_sequence").and_then(|s| s.as_u64());
+                if ns == fabric_ns {
+                    if let Some(seq) = seq {
+                        if let Some(rec) = crate::lattice_query::fabric_event_to_record(ev, seq) {
+                            out.push(rec);
+                            continue;
+                        }
+                    }
+                }
                 // The payload already carries {ts_ms, level, component, trace_id,
                 // caller, message, extras}; add cursor + correlation for the UI.
                 let mut rec = ev.get("payload").cloned().unwrap_or(serde_json::json!({}));
-                if let Some(seq) = ev.get("runtime_sequence").and_then(|s| s.as_u64()) {
+                if let Some(seq) = seq {
                     rec["runtime_sequence"] = serde_json::json!(seq);
                 }
                 rec["timestamp_utc_ms"] = ev
@@ -247,7 +284,19 @@ pub(crate) fn search(opts: &SearchOpts) -> Value {
 
 /// Testable core of [`search`] against an explicit runtime.
 pub(crate) fn search_on(rt: &nai_lattice_runtime::LatticeRuntime, opts: &SearchOpts) -> Value {
-    search_over(latest_logs_on(rt, 6000), opts)
+    // Keep the read within `READ_MODEL_TAIL_CAPACITY` (2048) so steady-state
+    // `/lattice/api` polls serve directly from the in-memory CQRS ring instead
+    // of triggering full disk ledger scans on every refresh.
+    let has_filter = opts.level_min.is_some()
+        || opts.component.is_some()
+        || opts.trace.is_some()
+        || opts.contains.is_some();
+    let fetch_limit = if has_filter {
+        2048
+    } else {
+        opts.limit.unwrap_or(100).clamp(1, 500)
+    };
+    search_over(latest_logs_on(rt, fetch_limit), opts)
 }
 
 fn search_over(mut logs: Vec<Value>, opts: &SearchOpts) -> Value {
@@ -383,6 +432,10 @@ pub(crate) const HOST_FEATURES: &[&str] = &[
     // Installed analytical extensions (`nai.module.v1`) and the bounded
     // `nai.lattice.fabric` projection into the log plane.
     "extensions_api",
+    // Lattice-owned built-in module manifest (`/lattice/api/modules`) and the
+    // bounded dashboard-owned ticker publish channel.
+    "modules_api",
+    "module_publish",
     "fabric_log_projection",
     // NAI SIGNAL remote intelligence adapter: JSON, bounded NDJSON streaming,
     // explicit pinned evidence, and the SHA-256-pinned peer-mesh renderer.
@@ -390,6 +443,10 @@ pub(crate) const HOST_FEATURES: &[&str] = &[
     "signal_stream",
     "signal_pins",
     "signal_renderer",
+    // Declarative toolbar widget descriptors, typed live values and the
+    // capability-gated extension publish channel (NAI OS composes them).
+    "widgets_api",
+    "widget_publish",
 ];
 
 fn health_summary(health: &Value) -> Value {
@@ -453,11 +510,352 @@ fn storage_summary(rt: Option<&nai_lattice_runtime::LatticeRuntime>) -> Option<V
     serde_json::from_slice(&raw).ok()
 }
 
+// ===========================================================================
+// Canonical attention findings (additive summary surface)
+//
+// A condition, not a log volume: every finding is derived from a measured
+// subsystem state (storage pressure, runtime health). Raw warn/error records
+// stay in `errors` and are never promoted to "issues". The first time this host
+// process observes a finding is retained so the UI can say since-when; the
+// tracker also gives us one transition record per real level edge instead of
+// one per poll.
+// ===========================================================================
+
+#[derive(Default)]
+struct AttentionTracker {
+    first_seen: BTreeMap<String, u64>,
+    last_level: Option<String>,
+}
+
+static ATTENTION_TRACKER: OnceLock<Mutex<AttentionTracker>> = OnceLock::new();
+
+fn severity_rank(severity: &str) -> u8 {
+    match severity {
+        "critical" => 0,
+        "warning" => 1,
+        "notice" => 2,
+        _ => 3,
+    }
+}
+
+fn human_bytes(bytes: u64) -> String {
+    const GIB: f64 = 1_073_741_824.0;
+    const MIB: f64 = 1_048_576.0;
+    let value = bytes as f64;
+    if value >= GIB {
+        format!("{:.2} GiB", value / GIB)
+    } else if value >= MIB {
+        format!("{:.0} MiB", value / MIB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+/// Why the storage verdict is what it is, in words a person can act on.
+fn storage_attention_detail(storage: &Value) -> String {
+    let used = storage.get("usedBytes").and_then(Value::as_u64);
+    let budget = storage.get("budgetBytes").and_then(Value::as_u64);
+    let free = storage.get("freeBytes").and_then(Value::as_u64);
+    let reserve = storage.get("reserveBytes").and_then(Value::as_u64);
+    let mut parts: Vec<String> = Vec::new();
+    if let (Some(used), Some(budget)) = (used, budget) {
+        if budget > 0 {
+            parts.push(format!(
+                "{} used against the {} headroom budget ({:.0}%)",
+                human_bytes(used),
+                human_bytes(budget),
+                used as f64 * 100.0 / budget as f64
+            ));
+        }
+    }
+    match (free, reserve) {
+        (Some(free), Some(reserve)) if free < reserve => parts.push(format!(
+            "the volume has {} free, below the {} reserve, so the budget is clamped to the {} floor",
+            human_bytes(free),
+            human_bytes(reserve),
+            human_bytes(budget.unwrap_or(0))
+        )),
+        (Some(free), Some(reserve)) => parts.push(format!(
+            "the volume has {} free against a {} reserve",
+            human_bytes(free),
+            human_bytes(reserve)
+        )),
+        _ => {}
+    }
+    parts.push(
+        if storage
+            .pointer("/lastPrune/runUnixMs")
+            .and_then(Value::as_u64)
+            .is_some()
+        {
+            "a prune audit record exists"
+        } else {
+            "no prune audit record exists"
+        }
+        .to_string(),
+    );
+    let mut out = parts.join("; ");
+    let mut chars = out.chars();
+    if let Some(first) = chars.next() {
+        out = first.to_uppercase().collect::<String>() + chars.as_str();
+    }
+    out.push('.');
+    out
+}
+
+/// Build the canonical attention block from measured state only.
+fn attention_from(
+    health: &Value,
+    storage: Option<&Value>,
+    now: u64,
+    tracker: &mut AttentionTracker,
+) -> Value {
+    let mut findings: Vec<Value> = Vec::new();
+
+    if let Some(storage) = storage {
+        let pressure = storage
+            .get("pressure")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        let mapping = match pressure {
+            "critical" => Some(("critical", "Storage over budget")),
+            "elevated" => Some(("warning", "Storage pressure elevated")),
+            _ => None,
+        };
+        if let Some((severity, title)) = mapping {
+            findings.push(serde_json::json!({
+                "id": "storage.pressure",
+                "severity": severity,
+                "source": "storage",
+                "title": title,
+                "detail": storage_attention_detail(storage),
+                "panel": "storage",
+                "evidence": {
+                    "pressure": pressure,
+                    "usedBytes": storage.get("usedBytes").cloned().unwrap_or(Value::Null),
+                    "budgetBytes": storage.get("budgetBytes").cloned().unwrap_or(Value::Null),
+                    "freeBytes": storage.get("freeBytes").cloned().unwrap_or(Value::Null),
+                    "reserveBytes": storage.get("reserveBytes").cloned().unwrap_or(Value::Null),
+                    "lastPruneRunUnixMs": storage.pointer("/lastPrune/runUnixMs").cloned().unwrap_or(Value::Null),
+                },
+            }));
+        } else if pressure == "normal" {
+            if let (Some(free), Some(reserve)) = (
+                storage.get("freeBytes").and_then(Value::as_u64),
+                storage.get("reserveBytes").and_then(Value::as_u64),
+            ) {
+                if free < reserve {
+                    findings.push(serde_json::json!({
+                        "id": "storage.volume_reserve",
+                        "severity": "warning",
+                        "source": "storage",
+                        "title": "Volume low free space (external)",
+                        "detail": format!(
+                            "Lattice is within its {} floor ({} used), but the host volume has only {} free (below the {} reserve) due to other disk consumers.",
+                            human_bytes(storage.get("budgetBytes").and_then(Value::as_u64).unwrap_or(512 * 1024 * 1024)),
+                            human_bytes(storage.get("usedBytes").and_then(Value::as_u64).unwrap_or(0)),
+                            human_bytes(free),
+                            human_bytes(reserve),
+                        ),
+                        "panel": "storage",
+                        "evidence": {
+                            "pressure": pressure,
+                            "usedBytes": storage.get("usedBytes").cloned().unwrap_or(Value::Null),
+                            "budgetBytes": storage.get("budgetBytes").cloned().unwrap_or(Value::Null),
+                            "freeBytes": free,
+                            "reserveBytes": reserve,
+                        },
+                    }));
+                }
+            }
+        }
+    }
+
+    let health_state = health
+        .get("state")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    let state_lower = health_state.to_ascii_lowercase();
+    let mapping = match state_lower.as_str() {
+        "failed" | "unhealthy" | "error" => Some(("critical", "Fabric health failed")),
+        "degraded" | "draining" => Some(("warning", "Fabric health degraded")),
+        "starting" => Some(("notice", "Fabric starting")),
+        _ => None,
+    };
+    if let Some((severity, title)) = mapping {
+        let detail = health
+            .get("detail")
+            .and_then(Value::as_str)
+            .filter(|detail| !detail.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("The runtime reports health state \"{health_state}\"."));
+        findings.push(serde_json::json!({
+            "id": "health.state",
+            "severity": severity,
+            "source": "health",
+            "title": title,
+            "detail": detail,
+            "panel": "health",
+            "evidence": {
+                "state": health_state,
+                "lastError": health.get("lastError").cloned().unwrap_or(Value::Null),
+                "sinceUnixMs": health.get("sinceUnixMs").cloned().unwrap_or(Value::Null),
+            },
+        }));
+    }
+
+    findings.sort_by(|left, right| {
+        let left_rank = severity_rank(left.get("severity").and_then(Value::as_str).unwrap_or(""));
+        let right_rank = severity_rank(right.get("severity").and_then(Value::as_str).unwrap_or(""));
+        left_rank.cmp(&right_rank).then_with(|| {
+            left.get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .cmp(right.get("id").and_then(Value::as_str).unwrap_or(""))
+        })
+    });
+
+    let mut active = BTreeSet::new();
+    for finding in &mut findings {
+        let id = finding
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        if id.is_empty() {
+            continue;
+        }
+        active.insert(id.clone());
+        let since = *tracker.first_seen.entry(id).or_insert(now);
+        finding["sinceUnixMs"] = serde_json::json!(since);
+        finding["observedAtUnixMs"] = serde_json::json!(now);
+    }
+    tracker.first_seen.retain(|id, _| active.contains(id));
+
+    let critical = findings
+        .iter()
+        .filter(|finding| finding.get("severity").and_then(Value::as_str) == Some("critical"))
+        .count();
+    let warning = findings
+        .iter()
+        .filter(|finding| finding.get("severity").and_then(Value::as_str) == Some("warning"))
+        .count();
+    let notice = findings
+        .iter()
+        .filter(|finding| finding.get("severity").and_then(Value::as_str) == Some("notice"))
+        .count();
+    let level = if critical > 0 {
+        "critical"
+    } else if warning > 0 {
+        "warning"
+    } else if notice > 0 {
+        "notice"
+    } else {
+        "ok"
+    };
+    let headline = findings
+        .first()
+        .and_then(|finding| finding.get("title"))
+        .and_then(Value::as_str)
+        .unwrap_or("healthy");
+
+    serde_json::json!({
+        "schema": 1,
+        "level": level,
+        "headline": headline,
+        "counts": {
+            "critical": critical,
+            "warning": warning,
+            "notice": notice,
+        },
+        "findings": findings,
+        "generatedAt": now,
+    })
+}
+
+/// Update one explicit tracker; returns the attention block plus the level edge
+/// (if any). Testable without the process-wide tracker.
+fn attention_update(
+    health: &Value,
+    storage: Option<&Value>,
+    now: u64,
+    tracker: &mut AttentionTracker,
+) -> (Value, Option<(String, String)>) {
+    let value = attention_from(health, storage, now, tracker);
+    let level = value
+        .get("level")
+        .and_then(Value::as_str)
+        .unwrap_or("ok")
+        .to_string();
+    let previous = tracker
+        .last_level
+        .clone()
+        .unwrap_or_else(|| "ok".to_string());
+    let transition = if previous != level {
+        Some((previous, level.clone()))
+    } else {
+        None
+    };
+    tracker.last_level = Some(level);
+    (value, transition)
+}
+
+/// One shared tracker for the process; returns the attention block plus the
+/// level edge (if any) so the caller can append exactly one transition record.
+fn attention_snapshot(
+    health: &Value,
+    storage: Option<&Value>,
+    now: u64,
+) -> (Value, Option<(String, String)>) {
+    let tracker = ATTENTION_TRACKER.get_or_init(|| Mutex::new(AttentionTracker::default()));
+    let mut guard = match tracker.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    attention_update(health, storage, now, &mut guard)
+}
+
+/// Append one real log record per attention-level edge. Resolves to an info
+/// record; a rise to warning/critical is a warn/error record so the shared
+/// ledger carries the evidence.
+fn record_attention_transition(
+    rt: &nai_lattice_runtime::LatticeRuntime,
+    from: &str,
+    to: &str,
+    attention: &Value,
+) {
+    let level = match to {
+        "critical" => "error",
+        "warning" => "warn",
+        _ => "info",
+    };
+    let headline = attention
+        .get("headline")
+        .and_then(Value::as_str)
+        .unwrap_or("attention changed");
+    let args = serde_json::json!({
+        "namespace": crate::gastown_orto::lattice_obs_namespace(),
+        "event_type": "log.record",
+        "producer_app": "nai-fabric-host",
+        "payload": {
+            "level": level,
+            "component": "lattice.attention",
+            "message": format!("lattice attention {from} -> {to}: {headline}"),
+            "extras": { "attention": attention },
+        },
+    });
+    let Ok(bytes) = serde_json::to_vec(&args) else {
+        return;
+    };
+    let _ = rt.dispatch("event.append", &bytes, "lattice-attention", None);
+}
+
 fn summary_from(
     agg: &WindowAggregate,
     health: Value,
     features: Value,
     storage: Option<Value>,
+    attention: Value,
 ) -> Value {
     let mut out = serde_json::json!({
         "schema": 1,
@@ -469,12 +867,19 @@ fn summary_from(
         "distinctTraceIds": agg.distinct_trace_ids,
         "stream": stream_stats(),
         "health": health,
+        "attention": attention,
         "version": version_summary(),
         "features": features,
     });
     if let Some(storage) = storage {
         if let Some(object) = out.as_object_mut() {
             object.insert("storage".to_string(), storage);
+        }
+    }
+    let self_heal = crate::self_heal::last_report_json();
+    if !self_heal.is_null() {
+        if let Some(object) = out.as_object_mut() {
+            object.insert("selfHeal".to_string(), self_heal);
         }
     }
     out
@@ -485,12 +890,17 @@ fn summary_from(
 pub(crate) fn summary() -> Value {
     match crate::gastown_orto::RUNTIME.get() {
         Some(rt) => summary_on(rt),
-        None => summary_from(
-            &aggregate_window(&[]),
-            health_summary(&Value::Null),
-            features_summary(None),
-            None,
-        ),
+        None => {
+            let health = health_summary(&Value::Null);
+            let (attention, _) = attention_snapshot(&health, None, crate::now_unix_ms() as u64);
+            summary_from(
+                &aggregate_window(&[]),
+                health,
+                features_summary(None),
+                None,
+                attention,
+            )
+        }
     }
 }
 
@@ -498,12 +908,14 @@ pub(crate) fn summary() -> Value {
 pub(crate) fn summary_on(rt: &nai_lattice_runtime::LatticeRuntime) -> Value {
     let logs = latest_logs_on(rt, 2000);
     let agg = aggregate_window(&logs);
-    summary_from(
-        &agg,
-        health_summary(&rt.health()),
-        features_summary(Some(rt)),
-        storage_summary(Some(rt)),
-    )
+    let health = health_summary(&rt.health());
+    let storage = storage_summary(Some(rt));
+    let (attention, transition) =
+        attention_snapshot(&health, storage.as_ref(), crate::now_unix_ms() as u64);
+    if let Some((from, to)) = transition {
+        record_attention_transition(rt, &from, &to, &attention);
+    }
+    summary_from(&agg, health, features_summary(Some(rt)), storage, attention)
 }
 
 // ===========================================================================
@@ -577,6 +989,10 @@ fn write_broker_msg<W: Write>(
         }
         BrokerMsg::State(payload) => {
             write!(w, "event: state\r\ndata: {payload}\r\n\r\n")?;
+            LIVE_PUSHES.fetch_add(1, Ordering::Relaxed);
+        }
+        BrokerMsg::Policy(payload) => {
+            write!(w, "event: policy\r\ndata: {payload}\r\n\r\n")?;
             LIVE_PUSHES.fetch_add(1, Ordering::Relaxed);
         }
         BrokerMsg::Status {
@@ -667,7 +1083,7 @@ button{background:var(--accent);border:0;color:#041;border-radius:4px;padding:5p
   <div class="kpi"><div class="lab">SSE pushes</div><div class="val" id="k-push">–</div></div>
   <div class="kpi"><div class="lab">Active streams</div><div class="val" id="k-active">–</div></div>
 </div>
-<div class="searchbar"><button onclick="refresh()">↻</button><button id="pause" onclick="togglePause()">Ⅱ PAUSE</button><button onclick="clearTail()">CLEAR</button>
+<div class="searchbar"><button onclick="refresh()">↻</button><button id="pause" onclick="togglePause()">Ⅱ PAUSE</button><button id="trace-toggle" onclick="toggleTrace()">TRACE: OFF</button><button onclick="clearTail()">CLEAR</button>
   <input id="q" placeholder="grep message / error code" onkeydown="if(event.key==='Enter')refresh()"/>
   <input id="component" placeholder="component (exact)" onkeydown="if(event.key==='Enter')refresh()" />
   <input id="trace" placeholder="traceId (exact)" onkeydown="if(event.key==='Enter')refresh()" />
@@ -686,7 +1102,21 @@ const fmtTs=ms=>{const d=new Date(Number(ms));if(!Number.isFinite(d.getTime()))r
 const seen=new Set();
 const MAX_ROWS=1400;
 let paused=false;
+let traceEnabled=false;
 let stream=null;
+function renderTraceToggle(){
+ const btn=$('trace-toggle');if(!btn)return;
+ btn.textContent=traceEnabled?'TRACE: ON':'TRACE: OFF';
+ btn.style.background=traceEnabled?'var(--warn)':'';
+ btn.style.color=traceEnabled?'#090b10':'';
+}
+async function toggleTrace(){
+ try{
+  const r=await fetch('/lattice/api/observability/policy',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({traceEnabled:!traceEnabled})});
+  const j=await r.json();
+  traceEnabled=!!j.traceEnabled;renderTraceToggle();
+ }catch(e){console.warn('[lattice] trace toggle failed',e);}
+}
 function clearTail(){seen.clear();$('tail').replaceChildren();$('tail-meta').textContent='cleared';}
 function togglePause(){paused=!paused;$('pause').textContent=paused?'▶ RESUME':'Ⅱ PAUSE';$('pause').style.background=paused?'var(--warn)':'var(--accent)';}
 function filters(){
@@ -863,11 +1293,12 @@ function connect(){
  stream=new EventSource('/lattice/events');
  stream.onopen=()=>{$('conn').textContent='● live';$('conn').style.color='var(--ok)';};
  stream.onerror=()=>{$('conn').textContent='↻ reconnecting';$('conn').style.color='var(--warn)';};
- for(const kind of ['log','search','stats']){
+ for(const kind of ['log','search','stats','policy']){
   stream.addEventListener(kind,event=>{
    try{
     const data=JSON.parse(event.data);
-    if(kind==='stats')renderStats(data);
+    if(kind==='policy'){traceEnabled=!!data.traceEnabled;renderTraceToggle();}
+    else if(kind==='stats')renderStats(data);
     else renderTail(kind==='search'?data:(data.hits||[]));
    }catch(e){console.warn('[lattice] malformed SSE',kind,e);}
   });
@@ -1101,11 +1532,18 @@ mod dashboard_parser_tests {
             "distinctTraceIds",
             "stream",
             "health",
+            "attention",
             "version",
             "features",
             "storage",
         ] {
             assert!(out.get(key).is_some(), "summary exposes {key}");
+        }
+        for key in ["schema", "level", "headline", "counts", "findings", "generatedAt"] {
+            assert!(
+                out["attention"].get(key).is_some(),
+                "attention exposes {key}"
+            );
         }
         assert_eq!(out["schema"], 1);
         assert_eq!(out["window"], 2 + baseline);
@@ -1170,6 +1608,103 @@ mod dashboard_parser_tests {
     }
 
     #[test]
+    fn attention_reports_storage_critical_with_causal_detail_and_since() {
+        let mut tracker = AttentionTracker::default();
+        let health = serde_json::json!({ "state": "healthy" });
+        let storage = serde_json::json!({
+            "pressure": "critical",
+            "usedBytes": 1_360_496_307u64,
+            "budgetBytes": 536_870_912u64,
+            "freeBytes": 6_092_337_152u64,
+            "reserveBytes": 21_474_836_480u64,
+            "lastPrune": null,
+        });
+        let (out, transition) = attention_update(&health, Some(&storage), 1_000, &mut tracker);
+        assert_eq!(out["level"], "critical");
+        assert_eq!(out["headline"], "Storage over budget");
+        assert_eq!(out["counts"]["critical"], 1);
+        let finding = &out["findings"][0];
+        assert_eq!(finding["id"], "storage.pressure");
+        assert_eq!(finding["panel"], "storage");
+        assert_eq!(finding["sinceUnixMs"], 1_000);
+        let detail = finding["detail"].as_str().expect("detail");
+        assert!(detail.contains("below the 20.00 GiB reserve"), "{detail}");
+        assert!(detail.contains("512 MiB floor"), "{detail}");
+        assert_eq!(
+            transition,
+            Some(("ok".to_string(), "critical".to_string())),
+            "first observation is a real edge from the tracker default"
+        );
+
+        // A second observation keeps the original since and moves observedAt.
+        let (out, transition) = attention_update(&health, Some(&storage), 2_000, &mut tracker);
+        assert_eq!(transition, None, "no new edge without a level change");
+        let finding = &out["findings"][0];
+        assert_eq!(finding["sinceUnixMs"], 1_000);
+        assert_eq!(finding["observedAtUnixMs"], 2_000);
+    }
+
+    #[test]
+    fn attention_orders_worst_first_and_clears_resolved_findings() {
+        let mut tracker = AttentionTracker::default();
+        let degraded = serde_json::json!({ "state": "degraded", "detail": "queue lag" });
+        let critical = serde_json::json!({ "pressure": "critical" });
+        let (out, _) = attention_update(&degraded, Some(&critical), 10, &mut tracker);
+        assert_eq!(out["level"], "critical");
+        let findings = out["findings"].as_array().expect("findings");
+        assert_eq!(findings.len(), 2);
+        assert_eq!(findings[0]["severity"].as_str(), Some("critical"));
+        assert_eq!(findings[1]["severity"].as_str(), Some("warning"));
+
+        let healthy = serde_json::json!({ "state": "healthy" });
+        let normal = serde_json::json!({ "pressure": "normal" });
+        let (out, transition) = attention_update(&healthy, Some(&normal), 20, &mut tracker);
+        assert_eq!(out["level"], "ok");
+        assert_eq!(out["findings"].as_array().unwrap().len(), 0);
+        assert_eq!(transition, Some(("critical".to_string(), "ok".to_string())));
+        assert!(tracker.first_seen.is_empty(), "resolved findings drop since");
+    }
+
+    #[test]
+    fn attention_surfaces_unhealthy_runtime_and_never_invents_findings() {
+        let mut tracker = AttentionTracker::default();
+        let (out, _) = attention_update(
+            &serde_json::json!({ "state": "failed", "lastError": "ledger offline" }),
+            None,
+            5,
+            &mut tracker,
+        );
+        assert_eq!(out["level"], "critical");
+        assert_eq!(out["findings"][0]["panel"], "health");
+        assert!(out["findings"][0]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("failed"));
+
+        let mut tracker = AttentionTracker::default();
+        let (out, _) = attention_update(&serde_json::json!({ "state": "healthy" }), None, 6, &mut tracker);
+        assert_eq!(out["level"], "ok");
+        assert_eq!(out["findings"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn attention_separates_external_volume_shortfall_when_lattice_is_normal() {
+        let mut tracker = AttentionTracker::default();
+        let health = serde_json::json!({ "state": "healthy" });
+        let storage = serde_json::json!({
+            "pressure": "normal",
+            "usedBytes": 180_000_000u64,
+            "budgetBytes": 536_870_912u64,
+            "freeBytes": 17_000_000_000u64,
+            "reserveBytes": 21_474_836_480u64,
+        });
+        let (out, _) = attention_update(&health, Some(&storage), 100, &mut tracker);
+        assert_eq!(out["level"], "warning");
+        assert_eq!(out["headline"], "Volume low free space (external)");
+        assert_eq!(out["findings"][0]["id"], "storage.volume_reserve");
+    }
+
+    #[test]
     fn summary_and_runtime_describe_share_the_same_host_feature_set() {
         let (_dir, rt) = open_runtime();
         rt.register_host_features(HOST_FEATURES);
@@ -1189,6 +1724,47 @@ mod dashboard_parser_tests {
         assert_eq!(
             summary["features"], describe["features"],
             "summary.features and runtime.describe.features must be the same host set"
+        );
+    }
+
+    #[test]
+    fn latest_logs_includes_fabric_lusi_events_with_component() {
+        let (_dir, rt) = open_runtime();
+        let ev = serde_json::json!({
+            "namespace": crate::lattice_query::FABRIC_NAMESPACE,
+            "event_type": "inference.completed",
+            "producer_app": "lusi",
+            "payload": {
+                "source": "lusi",
+                "level": "info",
+                "message": "AION Instruct turn completed in 1200ms",
+                "model": "AION Instruct",
+            }
+        });
+        rt.dispatch(
+            "event.append",
+            &serde_json::to_vec(&ev).unwrap(),
+            "lusi",
+            None,
+        )
+        .expect("append fabric event");
+
+        let logs = latest_logs_on(&rt, 50);
+        let lusi_log = logs
+            .iter()
+            .find(|r| r.get("component").and_then(|v| v.as_str()) == Some("lusi"))
+            .expect("fabric LUSI record must appear in latest_logs_on");
+        assert_eq!(
+            lusi_log.get("level").and_then(|v| v.as_str()),
+            Some("info")
+        );
+        assert!(
+            lusi_log
+                .get("message")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .contains("inference.completed"),
+            "projected record should preserve fabric event_type/message: {lusi_log}"
         );
     }
 }
