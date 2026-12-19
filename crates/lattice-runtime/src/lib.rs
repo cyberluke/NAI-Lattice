@@ -16,8 +16,8 @@ use nai_lattice_core::{CanonicalEvent, Durability, EventId, GlobalId};
 use nai_lattice_hotstore::{HotKey, HotValue, HotStore};
 use nai_lattice_ledger::{EventScanFilter, Ledger};
 use nai_lattice_storage::{
-    apply_prune_items, safe_prune_plan, storage_status, Paths as StoragePaths, PruneItem,
-    StorageConfig,
+    apply_prune_items, safe_prune_plan, storage_status_with_cas_bytes, Paths as StoragePaths,
+    PruneItem, StorageConfig,
 };
 use tracing::info;
 use tracing::warn;
@@ -247,6 +247,9 @@ pub struct LatticeRuntime {
     append_notify: std::sync::Arc<tokio::sync::Notify>,
     /// Internal async executor owned by the runtime. Async work runs on this
     /// runtime from a dedicated thread so callers never see a runtime conflict.
+    /// Short-TTL cache for `runtime.storage.status` so rapid dashboard/widget
+    /// polls share one sub-millisecond snapshot and never stampede disk stats.
+    storage_status_cache: Mutex<Option<(std::time::Instant, serde_json::Value)>>,
     rt: tokio::runtime::Runtime,
 }
 
@@ -269,8 +272,11 @@ impl LatticeRuntime {
         // writer via `Ledger::flush_batched` — one authoritative write path
         // (LEDGER-002/003). No external flush hook is installed.
 
-        // Content-addressed object store.
+        // Content-addressed object store. Kick off the one-time background
+        // footprint seed so subsequent `runtime.storage.status` polls resolve
+        // `<root>/cas` in O(1) via live atomic delta tracking.
         let cas = Arc::new(ObjectStore::new(local.join("cas"))?);
+        cas.start_disk_bytes_warmup();
 
         // SurrealKV hot store (production adapter).
         let sk_opts = nai_lattice_hotstore_surrealkv::SurrealKvOptions::new(local.join("hot"));
@@ -357,6 +363,7 @@ impl LatticeRuntime {
             dashboard_version: OnceLock::new(),
             host_features: Mutex::new(BTreeSet::new()),
             append_notify: std::sync::Arc::new(tokio::sync::Notify::new()),
+            storage_status_cache: Mutex::new(None),
             rt,
         };
         this.start_projection_worker();
@@ -1671,13 +1678,55 @@ impl LatticeRuntime {
         Ok(serde_json::to_vec(&outcome.to_json()).unwrap())
     }
 
+    /// Cached, O(1)-CAS storage status payload (`docs/DASHBOARD_API.md` §1).
+    ///
+    /// Uses `self.cas.disk_bytes_or_wait()` (a single atomic load once the
+    /// one-time startup seed finishes) so `<root>/cas` is never re-walked on
+    /// summary polls, and caches the full payload for 5 s unless
+    /// `force_refresh` is set (e.g. immediately after prune/self-heal).
+    pub fn storage_status_snapshot(&self, force_refresh: bool) -> serde_json::Value {
+        const STORAGE_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(5);
+        if !force_refresh {
+            let guard = self
+                .storage_status_cache
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if let Some((at, ref value)) = *guard {
+                if at.elapsed() < STORAGE_CACHE_TTL {
+                    return value.clone();
+                }
+            }
+        }
+        let cas_bytes = self.cas.disk_bytes_or_wait();
+        let paths = StoragePaths::from_root(self.config.root.clone());
+        let status = storage_status_with_cas_bytes(
+            &paths,
+            &StorageConfig::default(),
+            Some(cas_bytes),
+        );
+        let mut guard = self
+            .storage_status_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        *guard = Some((std::time::Instant::now(), status.clone()));
+        status
+    }
+
+    /// Invalidate the cached storage status snapshot (e.g. after safe prune).
+    pub fn invalidate_storage_status_cache(&self) {
+        let mut guard = self
+            .storage_status_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        *guard = None;
+    }
+
     /// `runtime.storage.status {}` — the frozen `docs/DASHBOARD_API.md` §1
     /// `storage` payload for this runtime root. Read-only: sizes are measured
-    /// from disk, missing classes are 0, and an unavailable free-space probe is
-    /// `null` + `"unknown"` pressure.
+    /// from disk (with O(1) live CAS tracking), missing classes are 0, and an
+    /// unavailable free-space probe is `null` + `"unknown"` pressure.
     fn on_storage_status(&self) -> Result<Vec<u8>, RuntimeError> {
-        let paths = StoragePaths::from_root(self.config.root.clone());
-        let status = storage_status(&paths, &StorageConfig::default());
+        let status = self.storage_status_snapshot(false);
         Ok(serde_json::to_vec(&status).unwrap())
     }
 
@@ -1731,6 +1780,9 @@ impl LatticeRuntime {
         let plan = safe_prune_plan(&paths, &cfg);
         let report = apply_prune_items(&paths, &cfg, &plan, !apply, None)
             .map_err(|error| RuntimeError::Backend(format!("{METHOD}: {error}")))?;
+        if apply {
+            self.invalidate_storage_status_cache();
+        }
         let plan_json: Vec<serde_json::Value> = plan
             .iter()
             .map(|item: &PruneItem| {

@@ -56,14 +56,27 @@ impl ManifestStore {
     }
 
     pub fn write(&self, hash: &str, manifest: &ArtifactManifest) -> Result<(), CasError> {
+        self.write_with_delta(hash, manifest).map(|_| ())
+    }
+
+    /// Persist a manifest and return the signed on-disk byte delta
+    /// (`new_size - previous_size`) so `ObjectStore` can maintain its live
+    /// footprint counter in O(1).
+    pub fn write_with_delta(
+        &self,
+        hash: &str,
+        manifest: &ArtifactManifest,
+    ) -> Result<i64, CasError> {
         let path = self.path_for(hash);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        let prev_len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) as i64;
         let json = serde_json::to_string_pretty(manifest)
             .map_err(|e| CasError::Manifest(e.to_string()))?;
+        let new_len = json.len() as i64;
         std::fs::write(&path, json)?;
-        Ok(())
+        Ok(new_len - prev_len)
     }
 
     pub fn read(&self, hash: &str) -> Result<Option<ArtifactManifest>, CasError> {
@@ -135,11 +148,17 @@ impl ManifestStore {
     }
 
     pub fn delete(&self, hash: &str) -> Result<bool, CasError> {
+        self.delete_reclaimed(hash).map(|(removed, _)| removed)
+    }
+
+    /// Delete a manifest and return `(removed, reclaimed_bytes)`.
+    pub fn delete_reclaimed(&self, hash: &str) -> Result<(bool, u64), CasError> {
         let path = self.path_for(hash);
         if !path.exists() {
-            return Ok(false);
+            return Ok((false, 0));
         }
+        let len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         std::fs::remove_file(&path)?;
-        Ok(true)
+        Ok((true, len))
     }
 }

@@ -53,7 +53,11 @@ pub(crate) fn serve<W: Write>(writer: &mut W, method: &str, body: &[u8]) {
     let config = StorageConfig::default();
     match apply_safe_prune(&paths, &config, dry_run) {
         Ok(report) => {
-            let status = storage_status(&paths, &config);
+            let status = match crate::gastown_orto::RUNTIME.get() {
+                Some(rt) if rt.config.root == paths.root => rt.storage_status_snapshot(true),
+                _ => storage_status(&paths, &config),
+            };
+            crate::lattice_dashboard::invalidate_summary_cache();
             write_json(
                 writer,
                 200,

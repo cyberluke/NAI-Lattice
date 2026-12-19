@@ -30,7 +30,7 @@
 
 pub mod pins;
 
-use std::io::{BufRead, BufReader, Write as _};
+use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -183,10 +183,30 @@ pub fn directory_size(path: &Path) -> u64 {
     if !md.is_dir() {
         return md.len();
     }
-    let Ok(rd) = std::fs::read_dir(path) else {
+    directory_size_inner(path)
+}
+
+fn directory_size_inner(dir: &Path) -> u64 {
+    let Ok(rd) = std::fs::read_dir(dir) else {
         return 0;
     };
-    rd.flatten().map(|e| directory_size(&e.path())).sum()
+    let mut total = 0u64;
+    for entry in rd.flatten() {
+        // On Windows `DirEntry::metadata()` extracts attributes + size from
+        // `WIN32_FIND_DATAW` directly without an extra kernel syscall per file.
+        let Ok(md) = entry.metadata() else {
+            continue;
+        };
+        if is_reparse_point(&md) {
+            continue;
+        }
+        if md.is_dir() {
+            total = total.saturating_add(directory_size_inner(&entry.path()));
+        } else {
+            total = total.saturating_add(md.len());
+        }
+    }
+    total
 }
 
 /// The frozen `docs/DASHBOARD_API.md` §1 `storage` payload.
@@ -196,7 +216,19 @@ pub fn directory_size(path: &Path) -> u64 {
 /// fields and `pressure: "unknown"`.
 pub fn storage_status(paths: &Paths, cfg: &StorageConfig) -> serde_json::Value {
     let free = free_space_bytes(&probe_dir(paths));
-    storage_status_with_free(paths, cfg, free)
+    storage_status_with_free_and_cas(paths, cfg, free, None)
+}
+
+/// [`storage_status`] with an authoritative pre-measured `cas` directory size
+/// (e.g. from `ObjectStore`'s live `AtomicU64` tracker), eliminating O(N)
+/// filesystem traversal over `<root>/cas` on summary polls.
+pub fn storage_status_with_cas_bytes(
+    paths: &Paths,
+    cfg: &StorageConfig,
+    cas_bytes_override: Option<u64>,
+) -> serde_json::Value {
+    let free = free_space_bytes(&probe_dir(paths));
+    storage_status_with_free_and_cas(paths, cfg, free, cas_bytes_override)
 }
 
 /// [`storage_status`] with an injected free-space value. Used by unit tests and
@@ -207,11 +239,16 @@ pub fn storage_status_with_free(
     cfg: &StorageConfig,
     free_bytes: Option<u64>,
 ) -> serde_json::Value {
-    let classes = ClassSizes::measure(paths);
-    let audit_bytes = file_size(&audit_path(paths));
-    let used_bytes = directory_size(&paths.root)
-        .saturating_add(directory_size(&paths.base.join(BACKUP_DIR)))
-        .saturating_add(audit_bytes);
+    storage_status_with_free_and_cas(paths, cfg, free_bytes, None)
+}
+
+fn storage_status_with_free_and_cas(
+    paths: &Paths,
+    cfg: &StorageConfig,
+    free_bytes: Option<u64>,
+    cas_bytes_override: Option<u64>,
+) -> serde_json::Value {
+    let (classes, used_bytes) = measure_inventory(paths, cas_bytes_override);
     let budget = derive_budget(free_bytes);
     serde_json::json!({
         "schema": 1,
@@ -644,26 +681,87 @@ struct ClassSizes {
     audit: u64,
 }
 
-impl ClassSizes {
-    fn measure(paths: &Paths) -> Self {
-        let read_models = file_size(&paths.root.join("read-model.json"))
-            .saturating_add(file_size(&paths.root.join("multi-dim-index.json")));
-        let logs = direct_entries(&paths.root, &["log", "tmp", "partial"])
-            .iter()
-            .map(|entry| entry.bytes)
-            .sum();
-        Self {
-            ledger: directory_size(&paths.root.join("ledger")),
-            cas: directory_size(&paths.root.join("cas")),
-            hot: directory_size(&paths.root.join("hot")),
-            search: directory_size(&paths.root.join("search")),
-            vector: directory_size(&paths.root.join("vector")),
-            read_models,
-            logs,
-            backups: directory_size(&paths.base.join(BACKUP_DIR)),
-            audit: file_size(&audit_path(paths)),
+/// Measure per-class sizes and total managed `used_bytes` in a SINGLE pass.
+///
+/// Each subdirectory under `paths.root` and `<base>/backups` is walked at most
+/// once (never double-walked). When `cas_bytes_override` is supplied by the
+/// runtime's live `ObjectStore` byte tracker, `<root>/cas` is resolved in O(1)
+/// without traversing the filesystem at all.
+fn measure_inventory(paths: &Paths, cas_bytes_override: Option<u64>) -> (ClassSizes, u64) {
+    let mut classes = ClassSizes::default();
+    let mut root_bytes = 0u64;
+
+    if let Ok(root_md) = std::fs::symlink_metadata(&paths.root) {
+        if !is_reparse_point(&root_md) {
+            if !root_md.is_dir() {
+                root_bytes = root_md.len();
+            } else if let Ok(rd) = std::fs::read_dir(&paths.root) {
+                for entry in rd.flatten() {
+                    let Ok(md) = entry.metadata() else {
+                        continue;
+                    };
+                    if is_reparse_point(&md) {
+                        continue;
+                    }
+                    let name = entry.file_name();
+                    let name_str = name.to_string_lossy();
+                    if md.is_dir() {
+                        let sz = if name_str.eq_ignore_ascii_case("cas") {
+                            let cas_sz = cas_bytes_override
+                                .unwrap_or_else(|| directory_size_inner(&entry.path()));
+                            classes.cas = cas_sz;
+                            cas_sz
+                        } else if name_str.eq_ignore_ascii_case("ledger") {
+                            let s = directory_size_inner(&entry.path());
+                            classes.ledger = s;
+                            s
+                        } else if name_str.eq_ignore_ascii_case("hot") {
+                            let s = directory_size_inner(&entry.path());
+                            classes.hot = s;
+                            s
+                        } else if name_str.eq_ignore_ascii_case("search") {
+                            let s = directory_size_inner(&entry.path());
+                            classes.search = s;
+                            s
+                        } else if name_str.eq_ignore_ascii_case("vector") {
+                            let s = directory_size_inner(&entry.path());
+                            classes.vector = s;
+                            s
+                        } else {
+                            // Uncategorized runtime subtrees (e.g. `fjall`, `cache`)
+                            // contribute once to `usedBytes` without a second root walk.
+                            directory_size_inner(&entry.path())
+                        };
+                        root_bytes = root_bytes.saturating_add(sz);
+                    } else {
+                        let sz = md.len();
+                        root_bytes = root_bytes.saturating_add(sz);
+                        if name_str == "read-model.json" || name_str == "multi-dim-index.json" {
+                            classes.read_models = classes.read_models.saturating_add(sz);
+                        }
+                        if let Some(ext) = Path::new(name_str.as_ref())
+                            .extension()
+                            .and_then(|e| e.to_str())
+                        {
+                            if ext.eq_ignore_ascii_case("log")
+                                || ext.eq_ignore_ascii_case("tmp")
+                                || ext.eq_ignore_ascii_case("partial")
+                            {
+                                classes.logs = classes.logs.saturating_add(sz);
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
+
+    classes.backups = directory_size(&paths.base.join(BACKUP_DIR));
+    classes.audit = file_size(&audit_path(paths));
+    let used_bytes = root_bytes
+        .saturating_add(classes.backups)
+        .saturating_add(classes.audit);
+    (classes, used_bytes)
 }
 
 #[derive(Debug, Clone)]
@@ -815,34 +913,74 @@ fn audit_path(paths: &Paths) -> PathBuf {
     paths.base.join(AUDIT_FILE)
 }
 
+fn parse_prune_record(line: &str) -> Option<serde_json::Value> {
+    if !line.contains("\"prune\"") {
+        return None;
+    }
+    let value = serde_json::from_str::<serde_json::Value>(line).ok()?;
+    if value.get("action").and_then(serde_json::Value::as_str) != Some("prune")
+        || value.get("result").and_then(serde_json::Value::as_str) != Some("ok")
+    {
+        return None;
+    }
+    let run_unix_ms = value.get("ts_ms").and_then(serde_json::Value::as_u64)?;
+    let bytes_freed = value
+        .get("detail")
+        .and_then(|detail| detail.get("bytes"))
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    Some(serde_json::json!({
+        "runUnixMs": run_unix_ms,
+        "bytesFreed": bytes_freed,
+    }))
+}
+
 fn last_prune(paths: &Paths) -> serde_json::Value {
-    let Ok(file) = std::fs::File::open(audit_path(paths)) else {
+    let Ok(mut file) = std::fs::File::open(audit_path(paths)) else {
         return serde_json::Value::Null;
     };
-    let mut last = serde_json::Value::Null;
-    for line in BufReader::new(file).lines().map_while(Result::ok) {
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
-            continue;
-        };
-        if value.get("action").and_then(serde_json::Value::as_str) != Some("prune")
-            || value.get("result").and_then(serde_json::Value::as_str) != Some("ok")
-        {
-            continue;
-        }
-        let Some(run_unix_ms) = value.get("ts_ms").and_then(serde_json::Value::as_u64) else {
-            continue;
-        };
-        let bytes_freed = value
-            .get("detail")
-            .and_then(|detail| detail.get("bytes"))
-            .and_then(serde_json::Value::as_u64)
-            .unwrap_or(0);
-        last = serde_json::json!({
-            "runUnixMs": run_unix_ms,
-            "bytesFreed": bytes_freed,
-        });
+    let Ok(file_len) = file.metadata().map(|m| m.len()) else {
+        return serde_json::Value::Null;
+    };
+    if file_len == 0 {
+        return serde_json::Value::Null;
     }
-    last
+
+    // Scan backward from EOF in expanding tail windows (64 KiB -> 256 KiB ->
+    // 1 MiB -> full file) so a multi-megabyte `maintenance.audit.jsonl` resolves
+    // `lastPrune` in O(1) without parsing every historical record from byte 0.
+    let mut window = 64 * 1024u64;
+    loop {
+        let read_len = window.min(file_len) as usize;
+        let offset = file_len.saturating_sub(read_len as u64);
+        if file.seek(SeekFrom::Start(offset)).is_err() {
+            return serde_json::Value::Null;
+        }
+        let mut buf = vec![0u8; read_len];
+        if file.read_exact(&mut buf).is_err() {
+            return serde_json::Value::Null;
+        }
+        let text = String::from_utf8_lossy(&buf);
+        let mut lines = text.lines().rev();
+        // If our window started mid-line (offset > 0), skip the first partial
+        // line at the top of the slice (which is the LAST item of `.rev()`).
+        let skip_top = offset > 0;
+        let collected: Vec<&str> = lines.by_ref().collect();
+        let usable = if skip_top && !collected.is_empty() {
+            &collected[..collected.len() - 1]
+        } else {
+            &collected[..]
+        };
+        for line in usable {
+            if let Some(found) = parse_prune_record(line) {
+                return found;
+            }
+        }
+        if offset == 0 {
+            return serde_json::Value::Null;
+        }
+        window = window.saturating_mul(4);
+    }
 }
 
 fn append_audit(paths: &Paths, record: &serde_json::Value) -> Result<(), String> {

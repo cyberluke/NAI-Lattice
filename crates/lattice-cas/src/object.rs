@@ -9,6 +9,8 @@
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 
 use nai_lattice_core::{ArtifactManifest, Blake3Hash, ChunkDescriptor, ChunkManifest};
 use nai_lattice_guard::{
@@ -28,12 +30,164 @@ enum SealerState {
     Locked(String),
 }
 
+const DISK_BYTES_UNSEEDED: u64 = u64::MAX;
+
+#[cfg(windows)]
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+
+struct CasDiskState {
+    seeded: bool,
+    bytes: u64,
+    pending_delta: i64,
+}
+
+/// Authoritative, single-flight on-disk byte tracker for `<cas_root>`.
+///
+/// Performs at most one recursive tree scan per `ObjectStore` instance (using
+/// `DirEntry::metadata()` to avoid redundant per-file `GetFileAttributesExW`
+/// syscalls on Windows), then maintains the byte total in O(1) across every
+/// `put`, manifest write, and `delete`.
+struct CasDiskTracker {
+    cached: AtomicU64,
+    warmup_started: AtomicBool,
+    state: Mutex<CasDiskState>,
+    ready_cv: Condvar,
+}
+
+impl CasDiskTracker {
+    fn new() -> Self {
+        Self {
+            cached: AtomicU64::new(DISK_BYTES_UNSEEDED),
+            warmup_started: AtomicBool::new(false),
+            state: Mutex::new(CasDiskState {
+                seeded: false,
+                bytes: 0,
+                pending_delta: 0,
+            }),
+            ready_cv: Condvar::new(),
+        }
+    }
+
+    #[inline]
+    fn fast_bytes(&self) -> Option<u64> {
+        let value = self.cached.load(Ordering::Acquire);
+        if value == DISK_BYTES_UNSEEDED {
+            None
+        } else {
+            Some(value)
+        }
+    }
+
+    fn record_delta(&self, delta: i64) {
+        if delta == 0 {
+            return;
+        }
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.seeded {
+            guard.bytes = apply_signed_delta(guard.bytes, delta);
+            self.cached.store(guard.bytes, Ordering::Release);
+        } else {
+            guard.pending_delta = guard.pending_delta.saturating_add(delta);
+        }
+    }
+
+    fn reset_pending_for_scan(&self) {
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if !guard.seeded {
+            guard.pending_delta = 0;
+        }
+    }
+
+    fn finish_baseline(&self, measured: u64) -> u64 {
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let total = apply_signed_delta(measured, guard.pending_delta);
+        guard.bytes = total;
+        guard.pending_delta = 0;
+        guard.seeded = true;
+        self.cached.store(total, Ordering::Release);
+        self.ready_cv.notify_all();
+        total
+    }
+
+    fn wait_seeded(&self) -> u64 {
+        if let Some(bytes) = self.fast_bytes() {
+            return bytes;
+        }
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        while !guard.seeded {
+            guard = self
+                .ready_cv
+                .wait(guard)
+                .unwrap_or_else(|p| p.into_inner());
+        }
+        guard.bytes
+    }
+}
+
+#[inline]
+fn apply_signed_delta(base: u64, delta: i64) -> u64 {
+    if delta >= 0 {
+        base.saturating_add(delta as u64)
+    } else {
+        base.saturating_sub(delta.unsigned_abs())
+    }
+}
+
+fn is_reparse_point(md: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        (md.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        md.file_type().is_symlink()
+    }
+}
+
+fn walk_dir_bytes(path: &Path) -> u64 {
+    let Ok(md) = std::fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if is_reparse_point(&md) {
+        return 0;
+    }
+    if !md.is_dir() {
+        return md.len();
+    }
+    walk_dir_bytes_inner(path)
+}
+
+fn walk_dir_bytes_inner(dir: &Path) -> u64 {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in rd.flatten() {
+        // On Windows `DirEntry::metadata()` reads `WIN32_FIND_DATAW` directly
+        // with zero extra `GetFileAttributesExW` kernel syscalls per file.
+        let Ok(md) = entry.metadata() else {
+            continue;
+        };
+        if is_reparse_point(&md) {
+            continue;
+        }
+        if md.is_dir() {
+            total = total.saturating_add(walk_dir_bytes_inner(&entry.path()));
+        } else {
+            total = total.saturating_add(md.len());
+        }
+    }
+    total
+}
+
 /// Owned object store rooted at `<cas_root>`.
 pub struct ObjectStore {
     cas_root: PathBuf,
     /// After `put`, a manifest writer is expected to record the artifact.
     manifest: crate::manifest::ManifestStore,
     sealer: SealerState,
+    disk_tracker: Arc<CasDiskTracker>,
 }
 
 impl ObjectStore {
@@ -45,6 +199,7 @@ impl ObjectStore {
             cas_root,
             manifest,
             sealer,
+            disk_tracker: Arc::new(CasDiskTracker::new()),
         })
     }
 
@@ -61,6 +216,7 @@ impl ObjectStore {
             cas_root,
             manifest,
             sealer: SealerState::Unlocked(sealer),
+            disk_tracker: Arc::new(CasDiskTracker::new()),
         })
     }
 
@@ -72,6 +228,7 @@ impl ObjectStore {
             cas_root,
             manifest,
             sealer: SealerState::Unlocked(sealer),
+            disk_tracker: Arc::new(CasDiskTracker::new()),
         })
     }
 
@@ -92,7 +249,56 @@ impl ObjectStore {
             cas_root,
             manifest,
             sealer,
+            disk_tracker: Arc::new(CasDiskTracker::new()),
         })
+    }
+
+    /// Start the one-time background baseline scan for `<cas_root>`. Idempotent:
+    /// subsequent calls are a single atomic check and never spawn extra walks.
+    pub fn start_disk_bytes_warmup(&self) {
+        if self
+            .disk_tracker
+            .warmup_started
+            .swap(true, Ordering::AcqRel)
+        {
+            return;
+        }
+        let tracker = Arc::clone(&self.disk_tracker);
+        let root = self.cas_root.clone();
+        let spawned = std::thread::Builder::new()
+            .name("lattice-cas-size-seed".to_string())
+            .spawn(move || {
+                tracker.reset_pending_for_scan();
+                let measured = walk_dir_bytes(&root);
+                tracker.finish_baseline(measured);
+            });
+        if spawned.is_err() {
+            // Fall back to synchronous seeding on thread spawn failure so waiters
+            // can never deadlock.
+            self.disk_tracker.reset_pending_for_scan();
+            let measured = walk_dir_bytes(&self.cas_root);
+            self.disk_tracker.finish_baseline(measured);
+        }
+    }
+
+    /// Return the tracked on-disk byte footprint in O(1) once seeded, or `None`
+    /// while the one-time startup scan is still in progress.
+    pub fn disk_bytes_cached(&self) -> Option<u64> {
+        self.disk_tracker.fast_bytes()
+    }
+
+    /// Return the authoritative tracked on-disk byte footprint of `<cas_root>`.
+    ///
+    /// After the single startup scan completes, this is a single `AtomicU64`
+    /// load (zero filesystem I/O). If called before seeding finishes, coalesces
+    /// all callers onto the single background scan via a `Condvar` (zero
+    /// stampede).
+    pub fn disk_bytes_or_wait(&self) -> u64 {
+        if let Some(bytes) = self.disk_tracker.fast_bytes() {
+            return bytes;
+        }
+        self.start_disk_bytes_warmup();
+        self.disk_tracker.wait_seeded()
     }
 
     /// True when newly written objects are encrypted with `"NLSE\x01"`.
@@ -166,7 +372,8 @@ impl ObjectStore {
                     vec![],
                     vec![],
                 )?;
-                self.manifest.write(&hash, &manifest)?;
+                let delta = self.manifest.write_with_delta(&hash, &manifest)?;
+                self.disk_tracker.record_delta(delta);
             }
             return Ok((Blake3Hash(hash), true));
         }
@@ -208,6 +415,7 @@ impl ObjectStore {
             true
         } else {
             std::fs::rename(&tmp, &path)?;
+            self.disk_tracker.record_delta(write_slice.len() as i64);
             false
         };
 
@@ -221,7 +429,8 @@ impl ObjectStore {
             vec![],
             vec![],
         )?;
-        self.manifest.write(&hash, &manifest)?;
+        let manifest_delta = self.manifest.write_with_delta(&hash, &manifest)?;
+        self.disk_tracker.record_delta(manifest_delta);
         Ok((Blake3Hash(hash), deduplicated))
     }
 
@@ -421,7 +630,16 @@ impl ObjectStore {
             }
             let _ = std::fs::remove_file(&path);
         }
-        let _ = self.manifest.delete(hash);
+        let manifest_reclaimed = self
+            .manifest
+            .delete_reclaimed(hash)
+            .map(|(_, bytes)| bytes)
+            .unwrap_or(0);
+        let total_reclaimed = reclaimed.saturating_add(manifest_reclaimed);
+        if total_reclaimed > 0 {
+            let delta = -(total_reclaimed.min(i64::MAX as u64) as i64);
+            self.disk_tracker.record_delta(delta);
+        }
         Ok(reclaimed)
     }
 }

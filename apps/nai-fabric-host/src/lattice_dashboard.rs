@@ -499,15 +499,11 @@ fn features_summary(rt: Option<&nai_lattice_runtime::LatticeRuntime>) -> Value {
 }
 
 /// Contract §1 `storage`: produced by the runtime's shared storage policy
-/// (`runtime.storage.status`), passed through verbatim. Omitted only when the
-/// method fails, so an older runtime degrades to the previous summary shape
-/// instead of inventing numbers.
+/// (`storage_status_snapshot`), passed through verbatim without redundant JSON
+/// serialization or O(N) CAS directory re-walks.
 fn storage_summary(rt: Option<&nai_lattice_runtime::LatticeRuntime>) -> Option<Value> {
     let rt = rt?;
-    let raw = rt
-        .dispatch("runtime.storage.status", b"{}", "lattice-summary", None)
-        .ok()?;
-    serde_json::from_slice(&raw).ok()
+    Some(rt.storage_status_snapshot(false))
 }
 
 // ===========================================================================
@@ -885,11 +881,37 @@ fn summary_from(
     out
 }
 
+static SUMMARY_CACHE: OnceLock<Mutex<Option<(std::time::Instant, Value)>>> = OnceLock::new();
+const SUMMARY_CACHE_TTL: std::time::Duration = std::time::Duration::from_millis(1_000);
+
+pub(crate) fn invalidate_summary_cache() {
+    let cache = SUMMARY_CACHE.get_or_init(|| Mutex::new(None));
+    let mut guard = cache.lock().unwrap_or_else(|p| p.into_inner());
+    *guard = None;
+}
+
 /// Compact summary for the NAI OS toolbar / shell header. Bounded recent
 /// window only; every count is measured, every unknown is `null`.
+///
+/// Coalesces rapid concurrent polls (`/lattice/api/summary` + toolbar widgets)
+/// behind a 1 s TTL cache so repeated reads never stampede log/storage scans.
 pub(crate) fn summary() -> Value {
     match crate::gastown_orto::RUNTIME.get() {
-        Some(rt) => summary_on(rt),
+        Some(rt) => {
+            let cache = SUMMARY_CACHE.get_or_init(|| Mutex::new(None));
+            {
+                let guard = cache.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some((at, ref cached)) = *guard {
+                    if at.elapsed() < SUMMARY_CACHE_TTL {
+                        return cached.clone();
+                    }
+                }
+            }
+            let fresh = summary_on(rt);
+            let mut guard = cache.lock().unwrap_or_else(|p| p.into_inner());
+            *guard = Some((std::time::Instant::now(), fresh.clone()));
+            fresh
+        }
         None => {
             let health = health_summary(&Value::Null);
             let (attention, _) = attention_snapshot(&health, None, crate::now_unix_ms() as u64);

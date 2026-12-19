@@ -36,7 +36,7 @@ use nai_lattice_ledger::compression::{
 use nai_lattice_runtime::lifecycle::LockInspection;
 use nai_lattice_runtime::{LatticeRuntime, RuntimeConfig, RuntimeError};
 use nai_lattice_storage::{
-    append_self_heal_audit, apply_prune_items, apply_safe_prune, reclaim_decision, storage_status,
+    append_self_heal_audit, apply_prune_items, apply_safe_prune, reclaim_decision,
     superseded_runtime_prune_plan, Paths, ReclaimDecision, StorageConfig,
 };
 use serde::Serialize;
@@ -217,7 +217,7 @@ pub fn run_pass(rt: &LatticeRuntime, reason: &str, force: bool) -> SelfHealRepor
     let paths = Paths::from_root(rt.config.root.clone());
     let cfg = StorageConfig::default();
 
-    let status_before = storage_status(&paths, &cfg);
+    let status_before = rt.storage_status_snapshot(true);
     let pressure_before = status_str(&status_before, "pressure");
     let used_bytes_before = status_u64(&status_before, &["usedBytes"]);
     let hot_bytes_before = status_u64(&status_before, &["classes", "hot"]);
@@ -395,7 +395,8 @@ pub fn run_pass(rt: &LatticeRuntime, reason: &str, force: bool) -> SelfHealRepor
     report.quarantine_tails_pruned = q_count;
     report.quarantine_bytes_freed = q_bytes;
 
-    let status_after = storage_status(&paths, &cfg);
+    let status_after = rt.storage_status_snapshot(true);
+    crate::lattice_dashboard::invalidate_summary_cache();
     report.pressure_after = status_str(&status_after, "pressure");
     report.used_bytes_after = status_u64(&status_after, &["usedBytes"]);
     report.hot_bytes_after = status_u64(&status_after, &["classes", "hot"]);

@@ -2000,7 +2000,7 @@ checksum = "a8afc6df942f4c022d70c5725e18df1a705773870e5b7f96fde94ca0334ce77a"
 
 [[package]]
 name = "nai-fabric-host"
-version = "0.1.46"
+version = "0.1.48"
 dependencies = [
  "blake3",
  "bytes",
